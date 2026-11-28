@@ -184,6 +184,8 @@
   "owner migrate": "2026-07-06",
   "owner reload": "2026-03-27",
   "owner restart": "2026-07-08",
+  "owner scamflags forget": "2026-11-28",
+  "owner scamflags show": "2026-11-28",
   "owner scamlinks allow": "2026-11-28",
   "owner scamlinks block": "2026-11-28",
   "owner scamlinks check": "2026-11-28",

@@ -10,11 +10,12 @@ from discord.ext import commands, tasks
 
 from utils.numbers import is_digits
 from utils import automod as rules
+from utils import scamflags
 from utils import scamlinks
 from utils import scamposts
 from utils.durations import parse_duration
 from utils.modules import enabled_in
-from utils.settings import get_guild_settings
+from utils.settings import get_guild_settings, get_logging_channel_id, get_mod_log_channel_id
 from utils.warnings import add_warning, count_warnings
 
 LOGGER = logging.getLogger(__name__)
@@ -68,11 +69,12 @@ class Automod(commands.Cog):
         except Exception:  # noqa: BLE001 - try again next hour
             LOGGER.exception("Syncing the scam link feed failed")
         try:
+            scamflags.prune(self.bot.storage_path)
             forgotten = scamposts.prune(self.bot.storage_path)
             if forgotten:
                 LOGGER.info("Forgot %s scam message fingerprints nobody has seen for a long time", forgotten)
         except Exception:  # noqa: BLE001
-            LOGGER.exception("Pruning scam message fingerprints failed")
+            LOGGER.exception("Pruning the scam lists failed")
 
     @_sync_scam_links.before_loop
     async def _before_sync(self) -> None:
@@ -113,10 +115,14 @@ class Automod(commands.Cog):
             await self.learn_scam_post(message, "scam", settings)
         if rule is None and rules.rule_action(settings, "scampost") != "off" and await self._known_scam_post(message):
             rule = "scampost"
+        if rule in ("scam", "scampost"):
+            await self.flag_scam_account(message, rule)
         if rule is None and not edited and rules.rule_action(settings, "crosspost") != "off":
             crosspost = self._crosspost(message, settings)
             if crosspost is not None:
                 await self.learn_scam_post(message, "crosspost", settings)
+                if not crosspost.repeat:
+                    await self.flag_scam_account(message, "crosspost")
                 # One warning or mute for the whole burst; later copies are only removed.
                 await self._enforce(message, "crosspost", "delete" if crosspost.repeat else rules.rule_action(settings, "crosspost"), settings)
                 await self._delete_copies(message.guild, crosspost.copies)
@@ -209,6 +215,61 @@ class Automod(commands.Cog):
                 LOGGER.info("Scam message from guild %s (%s) on the shared list: %s", message.guild.id, source, ", ".join(learned))
         except Exception:  # noqa: BLE001 - learning must never get in the way of removing the message
             LOGGER.exception("Could not add a scam message to the shared list")
+
+    # ---------- scam account alerts ----------
+
+    def _shares_scam_flags(self, guild_id: int, settings: dict | None = None) -> bool:
+        if settings is None:
+            settings = get_guild_settings(self.bot.storage_path, guild_id)
+        return enabled_in(settings, "automod") and bool(settings.get("automod_scam_alerts"))
+
+    async def flag_scam_account(self, message: discord.Message, source: str) -> None:
+        """A strong rule caught this member here. If this server takes part,
+        note it and tell the other taking-part servers the member is in."""
+        try:
+            guild, member = message.guild, message.author
+            if not self._shares_scam_flags(guild.id):
+                return
+            scamflags.flag(self.bot.storage_path, member.id, guild.id, source)
+            for other in self.bot.guilds:
+                if other.id != guild.id and self._shares_scam_flags(other.id):
+                    there = other.get_member(member.id)
+                    if there is not None:
+                        await self._alert_scam_account(other, there)
+        except Exception:  # noqa: BLE001 - an alert must never get in the way of removing the message
+            LOGGER.exception("Could not flag a scam account")
+
+    async def _alert_scam_account(self, guild: discord.Guild, member: discord.Member, *, joined: bool = False) -> None:
+        """Tell a server's moderators that other servers caught this member.
+        Information only: nothing is done to the member."""
+        flags = scamflags.flags_elsewhere(self.bot.storage_path, member.id, guild.id)
+        if not flags:
+            return
+        channel_id = get_mod_log_channel_id(self.bot.storage_path, guild.id) or get_logging_channel_id(self.bot.storage_path, guild.id)
+        channel = guild.get_channel(channel_id) if channel_id else None
+        if channel is None or not scamflags.claim_alert(self.bot.storage_path, member.id, guild.id):
+            return
+        newest = flags[0]
+        servers = "another server" if len(flags) == 1 else f"{len(flags)} other servers"
+        text = (
+            f"{member.mention} (`{member.id}`) {'just joined. They were' if joined else 'was'} caught by the scam filters of {servers} "
+            f"in the last {scamflags.KEEP_SECONDS // 86400} days, most recently <t:{int(newest['flagged_at'])}:R> for "
+            f"{scamflags.SOURCE_LABELS.get(newest['source'], 'a scam rule')}.\n\n"
+            "Accounts that do this are usually hacked, and their owners often get them back. **Nothing was done to this member**; "
+            "this is so you can keep an eye on them."
+        )
+        try:
+            await channel.send(embed=self.bot.embeds.warning_embed("Possible Scam Account", text))
+        except discord.HTTPException:
+            pass
+
+    @commands.Cog.listener()
+    async def on_member_join(self, member: discord.Member) -> None:
+        try:
+            if not member.bot and self._shares_scam_flags(member.guild.id):
+                await self._alert_scam_account(member.guild, member, joined=True)
+        except Exception:  # noqa: BLE001
+            LOGGER.exception("Scam account check failed for a join in guild %s", member.guild.id)
 
     async def _delete_copies(self, guild: discord.Guild, copies: list[tuple[int, int]]) -> None:
         for channel_id, message_id in copies:

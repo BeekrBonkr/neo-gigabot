@@ -55,6 +55,9 @@ DEFAULT_GUILD_SETTINGS: dict[str, Any] = {
     # Messages matching a scam other servers caught (utils/scamposts.py). A server
     # with this on also adds what its own rules catch to that shared list.
     "automod_scampost_action": "off",
+    # Tell this server's moderators when another server's scam rules caught one of its
+    # members (utils/scamflags.py). A server with this on also reports its own catches.
+    "automod_scam_alerts": False,
     "automod_invites_action": "off",
     "automod_words_action": "off",
     "automod_banned_words": "",
@@ -154,7 +157,7 @@ MODULE_TRIGGERS: dict[str, tuple[str, ...]] = {
     "welcome_enabled": ("welcome_channel_ids", "welcome_dm_message"),
     "leave_enabled": ("leave_channel_ids", "leave_message"),
     "member_roles_enabled": ("autoroles", "sticky_roles"),
-    "automod_enabled": ("automod_scam_action", "automod_scampost_action", "automod_invites_action", "automod_words_action", "automod_mentions_action", "automod_crosspost_action", "automod_spam_action"),
+    "automod_enabled": ("automod_scam_action", "automod_scampost_action", "automod_scam_alerts", "automod_invites_action", "automod_words_action", "automod_mentions_action", "automod_crosspost_action", "automod_spam_action"),
     "raid_protection_enabled": ("antiraid_enabled", "antiraid_min_account_age_days"),
     "verify_enabled": ("verify_role_id",),
     "honeypot_enabled": ("honeypot_channel_id",),

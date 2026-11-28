@@ -104,6 +104,9 @@ old bot's data (see [Migrating from legacy gigabot](#migrating-from-legacy-gigab
   the servers that turn the rule on: one becomes active once two servers caught the same text
   or picture (reworded text and re-saved pictures still match) or the owner approves it with
   `/owner scamposts`.
+  Scam account alerts tell a server's moderators when one of its members (or someone joining)
+  was caught by another server's scam rules in the last 30 days. They are information only:
+  the bot never acts on them (`/owner scamflags show|forget`).
   Moderators are left alone unless a server applies a rule to everyone
 - **Anti-raid**: a burst of joins starts a lockdown (`/lockdown on|off|status`), plus a minimum
   account age for new members
