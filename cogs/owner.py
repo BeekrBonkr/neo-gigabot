@@ -15,9 +15,12 @@ from discord import app_commands
 from discord.ext import commands
 
 from utils.command_log import log_path_for_date, parse_day, parse_entry, summarize_log
+from utils import scamlinks
 from utils.db import backup_database
 from utils.migration import default_legacy_path, migrate_all
 from utils.settings import get_guild_settings, guild_settings_exists
+
+LOGGER = logging.getLogger(__name__)
 
 LOG_LEVEL_CHOICES = [
     app_commands.Choice(name=name, value=name)
@@ -566,6 +569,74 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
         name = guild.name
         await guild.leave()
         await self.bot.embeds.success_interaction(interaction, "Left Server", f"Left **{name}** (`{guild.id}`).", ephemeral=True)
+
+    # ---------- scam links ----------
+
+    scam_group = app_commands.Group(name="scamlinks", description="The shared list of scam domains automod checks links against.")
+
+    async def _scam_domain(self, interaction: discord.Interaction, text: str) -> str | None:
+        domain = scamlinks.normalize_domain(text)
+        if domain is None:
+            await self.bot.embeds.error_interaction(interaction, "Not a Domain", "Give a domain such as `example.com`, or a link.", ephemeral=True)
+        return domain
+
+    @scam_group.command(name="status", description="Show how many scam domains are listed and when the feed was last fetched.")
+    async def scamlinks_status(self, interaction: discord.Interaction) -> None:
+        status = scamlinks.status(self.bot.storage_path)
+        feed_url = getattr(self.bot.config, "scam_feed_url", "")
+        fetched = f"<t:{int(status['last_sync'])}:R>" if status["last_sync"] else "never"
+        lines = [
+            f"**From the feed:** {int(status['feed']):,}",
+            f"**Added by you:** {int(status['owner']):,}",
+            f"**Allowed by you:** {int(status['allowed']):,}",
+            f"**Feed:** {feed_url or 'off'}",
+            f"**Last fetched:** {fetched}",
+        ]
+        await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed("Scam Links", "\n".join(lines)), ephemeral=True)
+
+    @scam_group.command(name="check", description="Check whether a link or message would be caught as a scam link.")
+    @app_commands.describe(text="A link, a domain or a whole message")
+    async def scamlinks_check(self, interaction: discord.Interaction, text: str) -> None:
+        scam_list = scamlinks.load(self.bot.storage_path)
+        domains = scamlinks.domains_in(text)
+        if not domains:
+            await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed("Scam Links", "No domains found in that."), ephemeral=True)
+            return
+        lines = [f"`{domain}`: {'**listed as a scam**' if scam_list.is_scam(domain) else 'not listed'}" for domain in domains[:20]]
+        await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed("Scam Links", "\n".join(lines)), ephemeral=True)
+
+    @scam_group.command(name="block", description="Add a domain to the scam list for every server.")
+    @app_commands.describe(domain="The domain, such as example.com (its subdomains are covered too)")
+    async def scamlinks_block(self, interaction: discord.Interaction, domain: str) -> None:
+        name = await self._scam_domain(interaction, domain)
+        if name is None:
+            return
+        scamlinks.block(self.bot.storage_path, name)
+        await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed("Scam Links", f"`{name}` is now listed as a scam domain."), ephemeral=True)
+
+    @scam_group.command(name="allow", description="Mark a domain as safe, even if the feed lists it.")
+    @app_commands.describe(domain="The domain, such as example.com (its subdomains are covered too)")
+    async def scamlinks_allow(self, interaction: discord.Interaction, domain: str) -> None:
+        name = await self._scam_domain(interaction, domain)
+        if name is None:
+            return
+        scamlinks.allow(self.bot.storage_path, name)
+        await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed("Scam Links", f"`{name}` will never be treated as a scam domain."), ephemeral=True)
+
+    @scam_group.command(name="sync", description="Fetch the scam link feed now.")
+    async def scamlinks_sync(self, interaction: discord.Interaction) -> None:
+        automod = self.bot.get_cog("Automod")
+        if automod is None or not getattr(self.bot.config, "scam_feed_url", ""):
+            await self.bot.embeds.error_interaction(interaction, "No Feed", "The scam link feed is switched off (SCAM_FEED_URL).", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        try:
+            added, removed = await automod.sync_scam_links()
+        except Exception as error:  # noqa: BLE001 - whatever went wrong, the owner should see it
+            LOGGER.exception("Manual scam link sync failed")
+            await interaction.followup.send(embed=self.bot.embeds.error_embed("Sync Failed", f"The list is unchanged.\n`{error}`"), ephemeral=True)
+            return
+        await interaction.followup.send(embed=self.bot.embeds.info_embed("Scam Links", f"Feed fetched: {added:,} added, {removed:,} removed."), ephemeral=True)
 
     def _resolve_guild(self, server_id: str) -> discord.Guild | None:
         try:

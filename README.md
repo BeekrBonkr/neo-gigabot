@@ -95,8 +95,10 @@ old bot's data (see [Migrating from legacy gigabot](#migrating-from-legacy-gigab
 - Role hierarchy enforced everywhere: mods can't act on (or warn) members ranked at/above them
 - Mass tools: `/role` (add/remove for everyone), `/autorole` (+ apply now), `/prune`
 - Channel tools: `/purge`, `/clean`, `/lock`, `/unlock`, `/say`, `/nick`
-- **Automod**: invite links, banned words, mass mentions and message spam, each with its own
-  action (delete, warn or mute); automatic warnings feed the same escalation
+- **Automod**: known scam links, invite links, banned words, mass mentions and message spam, each
+  with its own action (delete, warn or mute); automatic warnings feed the same escalation. Scam
+  links come from a shared list of phishing domains that is refreshed every 6 hours
+  (`SCAM_FEED_URL`) and that the owner can correct with `/owner scamlinks`
 - **Anti-raid**: a burst of joins starts a lockdown (`/lockdown on|off|status`), plus a minimum
   account age for new members
 - **Verification gate** (`/verification …`): a Verify button that grants a role, with an optional
