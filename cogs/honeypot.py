@@ -86,6 +86,9 @@ class Honeypot(commands.Cog):
     async def spring(self, message: discord.Message, action: str) -> None:
         guild, member = message.guild, message.author
         outcome, title, event = ACTIONS.get(action, ACTIONS["ban"])
+        automod = self.bot.get_cog("Automod")
+        if automod is not None:  # what lands here is as sure a scam as the bot ever sees
+            automod.learn_scam_post(message, "honeypot")
         reason = f"Posted in the honeypot channel #{getattr(message.channel, 'name', message.channel.id)}"
         try:
             await message.delete()

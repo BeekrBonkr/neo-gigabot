@@ -52,6 +52,9 @@ DEFAULT_GUILD_SETTINGS: dict[str, Any] = {
     # Automod: each rule is off, or deletes the message and optionally warns or mutes.
     "automod_scam_action": "off",
     "automod_scam_allowed_domains": "",
+    # Messages matching a scam other servers caught (utils/scamposts.py). A server
+    # with this on also adds what its own rules catch to that shared list.
+    "automod_scampost_action": "off",
     "automod_invites_action": "off",
     "automod_words_action": "off",
     "automod_banned_words": "",
@@ -151,7 +154,7 @@ MODULE_TRIGGERS: dict[str, tuple[str, ...]] = {
     "welcome_enabled": ("welcome_channel_ids", "welcome_dm_message"),
     "leave_enabled": ("leave_channel_ids", "leave_message"),
     "member_roles_enabled": ("autoroles", "sticky_roles"),
-    "automod_enabled": ("automod_scam_action", "automod_invites_action", "automod_words_action", "automod_mentions_action", "automod_crosspost_action", "automod_spam_action"),
+    "automod_enabled": ("automod_scam_action", "automod_scampost_action", "automod_invites_action", "automod_words_action", "automod_mentions_action", "automod_crosspost_action", "automod_spam_action"),
     "raid_protection_enabled": ("antiraid_enabled", "antiraid_min_account_age_days"),
     "verify_enabled": ("verify_role_id",),
     "honeypot_enabled": ("honeypot_channel_id",),
@@ -190,11 +193,12 @@ def derive_module_flags(data: dict[str, Any]) -> dict[str, Any]:
 # (cogs/panel_bridge.py validate_settings). Declared here, next to the
 # defaults, so adding a setting is one edit in one file.
 AUTOMOD_ACTIONS = ("off", "delete", "warn", "mute")
-AUTOMOD_RULES = ("scam", "invites", "words", "mentions", "crosspost", "spam")  # utils/automod.py RULES
+AUTOMOD_RULES = ("scam", "scampost", "invites", "words", "mentions", "crosspost", "spam")  # utils/automod.py RULES
 WELCOME_STYLES = ("text", "embed", "image")
 SETTING_CHOICES: dict[str, tuple[str, ...]] = {
     **{key: site_access.PERMISSIONS for key in site_access.KEYS},
     "automod_scam_action": AUTOMOD_ACTIONS,
+    "automod_scampost_action": AUTOMOD_ACTIONS,
     "automod_invites_action": AUTOMOD_ACTIONS,
     "automod_words_action": AUTOMOD_ACTIONS,
     "automod_mentions_action": AUTOMOD_ACTIONS,

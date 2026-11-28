@@ -16,6 +16,7 @@ from discord.ext import commands
 
 from utils.command_log import log_path_for_date, parse_day, parse_entry, summarize_log
 from utils import scamlinks
+from utils import scamposts
 from utils.db import backup_database
 from utils.migration import default_legacy_path, migrate_all
 from utils.settings import get_guild_settings, guild_settings_exists
@@ -637,6 +638,43 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
             await interaction.followup.send(embed=self.bot.embeds.error_embed("Sync Failed", f"The list is unchanged.\n`{error}`"), ephemeral=True)
             return
         await interaction.followup.send(embed=self.bot.embeds.info_embed("Scam Links", f"Feed fetched: {added:,} added, {removed:,} removed."), ephemeral=True)
+
+    # ---------- scam messages ----------
+
+    scampost_group = app_commands.Group(name="scamposts", description="The shared list of scam message fingerprints.")
+
+    @scampost_group.command(name="list", description="Show scam message fingerprints: waiting for a second server, active, or rejected.")
+    @app_commands.describe(status="Which ones to show (default: pending)")
+    @app_commands.choices(status=[app_commands.Choice(name=name, value=name) for name in scamposts.STATUSES])
+    async def scamposts_list(self, interaction: discord.Interaction, status: app_commands.Choice[str] | None = None) -> None:
+        wanted = status.value if status is not None else "pending"
+        counts = scamposts.counts(self.bot.storage_path)
+        lines = [" · ".join(f"**{counts[name]:,}** {name}" for name in scamposts.STATUSES), ""]
+        for post in scamposts.list_posts(self.bot.storage_path, wanted):
+            lines.append(f"`{post['id']}` {post['kind']} from {post['source']}, {post['hits']} hit{'' if post['hits'] == 1 else 's'} in "
+                         f"{post['guilds']} server{'' if post['guilds'] == 1 else 's'}, last <t:{int(post['last_seen'])}:R>")
+            lines.append("> " + discord.utils.escape_markdown(post["sample"][:150]).replace("\n", " "))
+        if len(lines) == 2:
+            lines.append(f"Nothing is {wanted}.")
+        await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed(f"Scam Messages ({wanted})", "\n".join(lines)[:4000]), ephemeral=True)
+
+    async def _decide_scam_post(self, interaction: discord.Interaction, post_id: int, status: str, outcome: str) -> None:
+        post = scamposts.set_status(self.bot.storage_path, post_id, status)
+        if post is None:
+            await self.bot.embeds.error_interaction(interaction, "Not Found", "There is no fingerprint with that number.", ephemeral=True)
+            return
+        sample = discord.utils.escape_markdown(post["sample"][:150])
+        await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed("Scam Messages", f"`{post_id}` {outcome}\n> {sample}"), ephemeral=True)
+
+    @scampost_group.command(name="approve", description="Make a fingerprint active now: matching messages are removed in every server using the rule.")
+    @app_commands.describe(number="The number shown by /owner scamposts list")
+    async def scamposts_approve(self, interaction: discord.Interaction, number: int) -> None:
+        await self._decide_scam_post(interaction, number, "active", "is active: matching messages are removed.")
+
+    @scampost_group.command(name="reject", description="Mark a fingerprint as not a scam. It stops matching and is never learned again.")
+    @app_commands.describe(number="The number shown by /owner scamposts list")
+    async def scamposts_reject(self, interaction: discord.Interaction, number: int) -> None:
+        await self._decide_scam_post(interaction, number, "rejected", "is rejected and will not be learned again.")
 
     def _resolve_guild(self, server_id: str) -> discord.Guild | None:
         try:
