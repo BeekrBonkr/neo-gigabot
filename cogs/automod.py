@@ -29,6 +29,7 @@ class Automod(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         self.spam = rules.SpamTracker()
+        self.crossposts = rules.CrosspostTracker()
 
     async def cog_load(self) -> None:
         self._sync_scam_links.start()
@@ -100,12 +101,41 @@ class Automod(commands.Cog):
         mention_count = len(message.raw_mentions) + len(message.raw_role_mentions) + (1 if message.mention_everyone else 0)
         scam_list = scamlinks.load(self.bot.storage_path) if rules.rule_action(settings, "scam") != "off" else None
         rule = rules.content_violation(message.content, mention_count, settings, scam_list)
+        if rule is None and not edited and rules.rule_action(settings, "crosspost") != "off":
+            crosspost = self._crosspost(message, settings)
+            if crosspost is not None:
+                # One warning or mute for the whole burst; later copies are only removed.
+                await self._enforce(message, "crosspost", "delete" if crosspost.repeat else rules.rule_action(settings, "crosspost"), settings)
+                await self._delete_copies(message.guild, crosspost.copies)
+                return "crosspost"
         if rule is None and not edited and rules.rule_action(settings, "spam") != "off":
             if self.spam.hit(message.guild.id, message.author.id, int(settings.get("automod_spam_limit", 6) or 6)):
                 rule = "spam"
         if rule is not None:
             await self._enforce(message, rule, rules.rule_action(settings, rule), settings)
         return rule
+
+    def _crosspost(self, message: discord.Message, settings: dict) -> rules.Crosspost | None:
+        content = message.content or ""
+        attachments = list(getattr(message, "attachments", None) or [])
+        for snapshot in getattr(message, "message_snapshots", None) or []:  # a forwarded message
+            content += "\n" + (snapshot.content or "")
+            attachments += snapshot.attachments
+        fingerprint = rules.message_fingerprint(content, [(a.filename, a.size) for a in attachments])
+        if fingerprint is None:
+            return None
+        limit = int(settings.get("automod_crosspost_limit", 3) or 3)
+        return self.crossposts.hit(message.guild.id, message.author.id, fingerprint, message.channel.id, message.id, limit)
+
+    async def _delete_copies(self, guild: discord.Guild, copies: list[tuple[int, int]]) -> None:
+        for channel_id, message_id in copies:
+            channel = guild.get_channel_or_thread(channel_id)
+            if channel is None:
+                continue
+            try:
+                await channel.get_partial_message(message_id).delete()
+            except discord.HTTPException:
+                pass  # already gone, or the bot can't delete there
 
     async def _enforce(self, message: discord.Message, rule: str, action: str, settings: dict) -> None:
         guild, member = message.guild, message.author

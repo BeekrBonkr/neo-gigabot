@@ -168,3 +168,51 @@ def test_rules_applied_to_everyone_reach_moderators_but_not_exempt_roles(storage
     owner, deleted, _ = _message(storage, "discord.gg/x")
     owner.guild.owner_id = owner.author.id
     assert asyncio.run(cog.check(owner)) == "invites" and deleted == [True]
+
+
+def test_fingerprint_ignores_case_and_spacing_and_skips_slight_messages():
+    same = rules.message_fingerprint("Free  Nitro for everyone\nhere!")
+    assert same == rules.message_fingerprint("free nitro for everyone here!") != rules.message_fingerprint("free nitro for everyone there")
+    assert rules.message_fingerprint("lol") is None and rules.message_fingerprint("") is None
+    assert rules.message_fingerprint("evil.example/x") is not None           # short, but a link
+    image = rules.message_fingerprint("", [("1.png", 500), ("2.png", 700)])
+    assert image is not None and image == rules.message_fingerprint("", [("2.PNG", 700), ("1.png", 500)]) != rules.message_fingerprint("", [("1.png", 501)])
+
+
+def test_crosspost_is_the_same_message_in_several_channels_within_the_window():
+    tracker = rules.CrosspostTracker()
+    assert tracker.hit(1, 5, "a", 10, 100, 3, now=0) is None
+    assert tracker.hit(1, 5, "a", 10, 101, 3, now=1) is None                # the same channel again is not another channel
+    assert tracker.hit(1, 5, "b", 11, 102, 3, now=2) is None                # a different message
+    assert tracker.hit(1, 6, "a", 11, 103, 3, now=2) is None                # another member
+    assert tracker.hit(1, 5, "a", 11, 104, 3, now=3) is None
+    assert tracker.hit(1, 5, "a", 12, 105, 3, now=4) == rules.Crosspost([(10, 100), (10, 101), (11, 104)], False)
+    assert tracker.hit(1, 5, "a", 13, 106, 3, now=30) == rules.Crosspost([], True)   # still going: removed, not counted again
+    assert tracker.hit(1, 5, "a", 13, 107, 3, now=30 + rules.CROSSPOST_WINDOW_SECONDS) is None  # a minute of quiet starts over
+    slow = rules.CrosspostTracker()
+    assert [slow.hit(1, 5, "a", channel, channel, 3, now=channel * 40) for channel in (1, 2, 3, 4)] == [None] * 4
+
+
+def test_crosspost_rule_removes_every_copy_and_acts_once(storage, monkeypatch):
+    cog, logged, _ = _cog(storage, monkeypatch)
+    update_guild_settings(storage, 1, {"automod_crosspost_action": "warn", "automod_crosspost_limit": 3})
+    removed = []
+
+    def channel(channel_id):
+        async def delete_copy(message_id):
+            removed.append((channel_id, message_id))
+        return SimpleNamespace(get_partial_message=lambda message_id: SimpleNamespace(delete=lambda: delete_copy(message_id)))
+
+    def post(channel_id, message_id, content="", files=()):
+        message, deleted, _ = _message(storage, content, channel_id=channel_id)
+        message.id = message_id
+        message.attachments = [SimpleNamespace(filename=name, size=size) for name, size in files]
+        message.guild.get_channel_or_thread = lambda wanted: channel(wanted) if wanted != 99 else None
+        return asyncio.run(cog.check(message)), deleted
+
+    files = [("win.png", 4000)]
+    assert post(7, 1, files=files) == (None, []) and post(8, 2, files=files) == (None, [])
+    assert post(9, 3, files=files) == ("crosspost", [True]) and removed == [(7, 1), (8, 2)]
+    assert post(10, 4, files=files) == ("crosspost", [True])                 # later copies go too
+    assert len(list_warnings(storage, 1, 5)) == 1 and logged == ["⚠️ Automod Warning"]  # but one warning for the burst
+    assert post(7, 5, "hi") == (None, []) and post(8, 6, "hi") == (None, []) and post(9, 7, "hi") == (None, [])  # chatter is left alone

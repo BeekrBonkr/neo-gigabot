@@ -57,6 +57,9 @@ DEFAULT_GUILD_SETTINGS: dict[str, Any] = {
     "automod_banned_words": "",
     "automod_mentions_action": "off",
     "automod_mention_limit": 6,
+    # The same message in several channels within a minute: what a hacked account does.
+    "automod_crosspost_action": "off",
+    "automod_crosspost_limit": 3,
     "automod_spam_action": "off",
     "automod_spam_limit": 6,
     "automod_mute_duration": "10m",
@@ -148,7 +151,7 @@ MODULE_TRIGGERS: dict[str, tuple[str, ...]] = {
     "welcome_enabled": ("welcome_channel_ids", "welcome_dm_message"),
     "leave_enabled": ("leave_channel_ids", "leave_message"),
     "member_roles_enabled": ("autoroles", "sticky_roles"),
-    "automod_enabled": ("automod_scam_action", "automod_invites_action", "automod_words_action", "automod_mentions_action", "automod_spam_action"),
+    "automod_enabled": ("automod_scam_action", "automod_invites_action", "automod_words_action", "automod_mentions_action", "automod_crosspost_action", "automod_spam_action"),
     "raid_protection_enabled": ("antiraid_enabled", "antiraid_min_account_age_days"),
     "verify_enabled": ("verify_role_id",),
     "honeypot_enabled": ("honeypot_channel_id",),
@@ -187,7 +190,7 @@ def derive_module_flags(data: dict[str, Any]) -> dict[str, Any]:
 # (cogs/panel_bridge.py validate_settings). Declared here, next to the
 # defaults, so adding a setting is one edit in one file.
 AUTOMOD_ACTIONS = ("off", "delete", "warn", "mute")
-AUTOMOD_RULES = ("scam", "invites", "words", "mentions", "spam")  # utils/automod.py RULES
+AUTOMOD_RULES = ("scam", "invites", "words", "mentions", "crosspost", "spam")  # utils/automod.py RULES
 WELCOME_STYLES = ("text", "embed", "image")
 SETTING_CHOICES: dict[str, tuple[str, ...]] = {
     **{key: site_access.PERMISSIONS for key in site_access.KEYS},
@@ -195,6 +198,7 @@ SETTING_CHOICES: dict[str, tuple[str, ...]] = {
     "automod_invites_action": AUTOMOD_ACTIONS,
     "automod_words_action": AUTOMOD_ACTIONS,
     "automod_mentions_action": AUTOMOD_ACTIONS,
+    "automod_crosspost_action": AUTOMOD_ACTIONS,
     "automod_spam_action": AUTOMOD_ACTIONS,
     "honeypot_action": ("ban", "softban", "kick"),
     "welcome_card_background": ("gradient", "image"),
@@ -210,6 +214,7 @@ SETTING_ID_LISTS: set[str] = {"automod_exempt_roles", "automod_exempt_channels",
 SETTING_IDS: set[str] = {"verify_role_id", "honeypot_channel_id", "suggestions_channel_id", "tempvoice_hub_channel_id", "appeals_channel_id"}
 SETTING_INT_RANGES: dict[str, tuple[int, int]] = {
     "automod_mention_limit": (2, 50),
+    "automod_crosspost_limit": (2, 10),
     "automod_spam_limit": (3, 30),
     "antiraid_join_limit": (3, 100),
     "antiraid_window_seconds": (5, 600),
