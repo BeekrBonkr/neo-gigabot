@@ -152,3 +152,19 @@ def test_panel_cannot_save_an_unknown_action_or_a_bad_duration(storage):
                 {"automod_banned_words": "x" * 2001}, {"automod_exempt_channels": ["abc"]}):
         with pytest.raises(SettingsValidationError):
             validate_settings({**defaults, **bad}, defaults)
+
+
+def test_rules_applied_to_everyone_reach_moderators_but_not_exempt_roles(storage, monkeypatch):
+    cog, _, _ = _cog(storage, monkeypatch)
+    update_guild_settings(storage, 1, {"automod_invites_action": "delete", "automod_words_action": "delete", "automod_banned_words": "heck",
+                                       "automod_staff_rules": ["invites", "nonsense"], "automod_exempt_roles": [77]})
+    assert rules.staff_rules({"automod_staff_rules": ["invites", "nonsense"]}) == {"invites"}
+    message, deleted, _ = _message(storage, "discord.gg/x", manage=True)
+    assert asyncio.run(cog.check(message)) == "invites" and deleted == [True]
+    message, deleted, _ = _message(storage, "heck", manage=True)          # a rule that is not applied to everyone
+    assert asyncio.run(cog.check(message)) is None and deleted == []
+    message, deleted, _ = _message(storage, "discord.gg/x", manage=True, roles=(77,))
+    assert asyncio.run(cog.check(message)) is None and deleted == []     # an exempt role is still exempt
+    owner, deleted, _ = _message(storage, "discord.gg/x")
+    owner.guild.owner_id = owner.author.id
+    assert asyncio.run(cog.check(owner)) == "invites" and deleted == [True]

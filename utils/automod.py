@@ -46,6 +46,18 @@ def any_rule_enabled(settings: dict[str, Any]) -> bool:
     return any(rule_action(settings, rule) != "off" for rule in RULES)
 
 
+def staff_rules(settings: dict[str, Any]) -> set[str]:
+    """The rules this server also applies to its moderators and owner."""
+    return {str(rule) for rule in settings.get("automod_staff_rules") or [] if rule in RULES}
+
+
+def for_staff(settings: dict[str, Any]) -> dict[str, Any]:
+    """The settings as they apply to a moderator: every rule is off except
+    the ones the server chose to apply to everyone."""
+    kept = staff_rules(settings)
+    return {**settings, **{f"automod_{rule}_action": "off" for rule in RULES if rule not in kept}}
+
+
 def content_violation(content: str, mention_count: int, settings: dict[str, Any], scam_list: ScamList | None = None) -> str | None:
     """The first content rule this message breaks: "scam", "invites", "words"
     or "mentions". Spam is about timing and is checked separately. The scam

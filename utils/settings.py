@@ -60,6 +60,8 @@ DEFAULT_GUILD_SETTINGS: dict[str, Any] = {
     "automod_spam_action": "off",
     "automod_spam_limit": 6,
     "automod_mute_duration": "10m",
+    # Rules that moderators and the owner have to follow too.
+    "automod_staff_rules": [],
     "automod_exempt_roles": [],
     "automod_exempt_channels": [],
     # Anti-raid: a burst of joins starts a lockdown, during which new joiners are kicked.
@@ -185,6 +187,7 @@ def derive_module_flags(data: dict[str, Any]) -> dict[str, Any]:
 # (cogs/panel_bridge.py validate_settings). Declared here, next to the
 # defaults, so adding a setting is one edit in one file.
 AUTOMOD_ACTIONS = ("off", "delete", "warn", "mute")
+AUTOMOD_RULES = ("scam", "invites", "words", "mentions", "spam")  # utils/automod.py RULES
 WELCOME_STYLES = ("text", "embed", "image")
 SETTING_CHOICES: dict[str, tuple[str, ...]] = {
     **{key: site_access.PERMISSIONS for key in site_access.KEYS},
@@ -198,7 +201,7 @@ SETTING_CHOICES: dict[str, tuple[str, ...]] = {
     "welcome_card_gradient": ("horizontal", "vertical", "diagonal", "radial", "solid"),
 }
 # Lists that hold any of a fixed set of values, kept in this order.
-SETTING_MULTI_CHOICES: dict[str, tuple[str, ...]] = {"welcome_styles": WELCOME_STYLES}
+SETTING_MULTI_CHOICES: dict[str, tuple[str, ...]] = {"welcome_styles": WELCOME_STYLES, "automod_staff_rules": AUTOMOD_RULES}
 # Hex colors ("" for none) and https links ("" for none).
 SETTING_COLORS: set[str] = {"welcome_embed_color", "welcome_card_color_start", "welcome_card_color_end", "welcome_card_text_color"}
 SETTING_URLS: set[str] = {"welcome_embed_image_url"}

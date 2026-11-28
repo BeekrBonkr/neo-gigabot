@@ -70,10 +70,9 @@ class Automod(commands.Cog):
         await self.bot.wait_until_ready()
 
     def _exempt(self, message: discord.Message, settings: dict) -> bool:
+        """Bots, exempt roles and exempt channels are always left alone."""
         author = message.author
         if not isinstance(author, discord.Member) or author.bot:
-            return True
-        if author.guild_permissions.manage_messages or author.id == message.guild.owner_id:
             return True
         exempt_roles = {int(r) for r in settings.get("automod_exempt_roles") or [] if is_digits(str(r))}
         if exempt_roles and any(role.id in exempt_roles for role in author.roles):
@@ -82,6 +81,10 @@ class Automod(commands.Cog):
         channel = message.channel
         return channel.id in exempt_channels or getattr(channel, "parent_id", None) in exempt_channels
 
+    @staticmethod
+    def _is_staff(message: discord.Message) -> bool:
+        return message.author.guild_permissions.manage_messages or message.author.id == message.guild.owner_id
+
     async def check(self, message: discord.Message, *, edited: bool = False) -> str | None:
         """Apply the rules to one message. Returns the rule that fired."""
         if message.guild is None:
@@ -89,6 +92,11 @@ class Automod(commands.Cog):
         settings = get_guild_settings(self.bot.storage_path, message.guild.id)
         if not enabled_in(settings, "automod") or not rules.any_rule_enabled(settings) or self._exempt(message, settings):
             return None
+        if self._is_staff(message):
+            # Moderators and the owner only answer to the rules the server applies to everyone.
+            settings = rules.for_staff(settings)
+            if not rules.any_rule_enabled(settings):
+                return None
         mention_count = len(message.raw_mentions) + len(message.raw_role_mentions) + (1 if message.mention_everyone else 0)
         scam_list = scamlinks.load(self.bot.storage_path) if rules.rule_action(settings, "scam") != "off" else None
         rule = rules.content_violation(message.content, mention_count, settings, scam_list)
