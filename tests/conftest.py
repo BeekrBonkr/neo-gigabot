@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from utils.reactionroles import clear_reaction_role_cache
 from utils.scamlinks import clear_cache as clear_scam_cache
+from utils.scamposts import clear_cache as clear_scam_post_cache
 from utils.settings import clear_settings_caches
 from utils.stickies import clear_cache as clear_sticky_cache
 
@@ -21,6 +22,7 @@ def storage(tmp_path: Path) -> Path:
     clear_reaction_role_cache()
     clear_sticky_cache()
     clear_scam_cache()
+    clear_scam_post_cache()
     storage_path = tmp_path / "storage"
     storage_path.mkdir()
     yield storage_path

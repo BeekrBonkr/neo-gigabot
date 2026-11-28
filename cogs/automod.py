@@ -11,6 +11,7 @@ from discord.ext import commands, tasks
 from utils.numbers import is_digits
 from utils import automod as rules
 from utils import scamlinks
+from utils import scamposts
 from utils.durations import parse_duration
 from utils.modules import enabled_in
 from utils.settings import get_guild_settings
@@ -59,12 +60,17 @@ class Automod(commands.Cog):
         """Checks hourly, fetches when the stored copy is old enough, so a
         restart doesn't fetch again and a failed fetch is retried soon."""
         try:
-            if not getattr(self.bot.config, "scam_feed_url", "") or not scamlinks.sync_due(self.bot.storage_path):
-                return
-            added, removed = await self.sync_scam_links()
-            LOGGER.info("Scam link feed synced: %s added, %s removed", added, removed)
+            if getattr(self.bot.config, "scam_feed_url", "") and scamlinks.sync_due(self.bot.storage_path):
+                added, removed = await self.sync_scam_links()
+                LOGGER.info("Scam link feed synced: %s added, %s removed", added, removed)
         except Exception:  # noqa: BLE001 - try again next hour
             LOGGER.exception("Syncing the scam link feed failed")
+        try:
+            forgotten = scamposts.prune(self.bot.storage_path)
+            if forgotten:
+                LOGGER.info("Forgot %s scam message fingerprints nobody has seen for a long time", forgotten)
+        except Exception:  # noqa: BLE001
+            LOGGER.exception("Pruning scam message fingerprints failed")
 
     @_sync_scam_links.before_loop
     async def _before_sync(self) -> None:
@@ -101,9 +107,14 @@ class Automod(commands.Cog):
         mention_count = len(message.raw_mentions) + len(message.raw_role_mentions) + (1 if message.mention_everyone else 0)
         scam_list = scamlinks.load(self.bot.storage_path) if rules.rule_action(settings, "scam") != "off" else None
         rule = rules.content_violation(message.content, mention_count, settings, scam_list)
+        if rule == "scam":
+            self.learn_scam_post(message, "scam", settings)
+        if rule is None and rules.rule_action(settings, "scampost") != "off" and self._known_scam_post(message):
+            rule = "scampost"
         if rule is None and not edited and rules.rule_action(settings, "crosspost") != "off":
             crosspost = self._crosspost(message, settings)
             if crosspost is not None:
+                self.learn_scam_post(message, "crosspost", settings)
                 # One warning or mute for the whole burst; later copies are only removed.
                 await self._enforce(message, "crosspost", "delete" if crosspost.repeat else rules.rule_action(settings, "crosspost"), settings)
                 await self._delete_copies(message.guild, crosspost.copies)
@@ -115,17 +126,48 @@ class Automod(commands.Cog):
             await self._enforce(message, rule, rules.rule_action(settings, rule), settings)
         return rule
 
-    def _crosspost(self, message: discord.Message, settings: dict) -> rules.Crosspost | None:
+    @staticmethod
+    def _whole(message: discord.Message) -> tuple[str, list]:
+        """A message's text and attachments, including those of a message it forwards."""
         content = message.content or ""
         attachments = list(getattr(message, "attachments", None) or [])
-        for snapshot in getattr(message, "message_snapshots", None) or []:  # a forwarded message
+        for snapshot in getattr(message, "message_snapshots", None) or []:
             content += "\n" + (snapshot.content or "")
             attachments += snapshot.attachments
+        return content, attachments
+
+    def _crosspost(self, message: discord.Message, settings: dict) -> rules.Crosspost | None:
+        content, attachments = self._whole(message)
         fingerprint = rules.message_fingerprint(content, [(a.filename, a.size) for a in attachments])
         if fingerprint is None:
             return None
         limit = int(settings.get("automod_crosspost_limit", 3) or 3)
         return self.crossposts.hit(message.guild.id, message.author.id, fingerprint, message.channel.id, message.id, limit)
+
+    def _known_scam_post(self, message: discord.Message) -> bool:
+        """True when the message matches a scam the shared list knows."""
+        content, _ = self._whole(message)
+        post_id = scamposts.load(self.bot.storage_path).match("text", scamposts.text_fingerprint(content))
+        if post_id is None:
+            return False
+        scamposts.record_hit(self.bot.storage_path, post_id, message.guild.id)
+        return True
+
+    def learn_scam_post(self, message: discord.Message, source: str, settings: dict | None = None) -> None:
+        """Add a message another rule just caught to the shared list, if this
+        server takes part in it (its scam message rule is on)."""
+        if settings is None:
+            settings = get_guild_settings(self.bot.storage_path, message.guild.id)
+        if not enabled_in(settings, "automod") or rules.rule_action(settings, "scampost") == "off":
+            return
+        try:
+            content, _ = self._whole(message)
+            fingerprint = scamposts.text_fingerprint(content)
+            if fingerprint is not None:
+                status = scamposts.learn(self.bot.storage_path, "text", fingerprint, message.guild.id, scamposts.sample_of(content), source)
+                LOGGER.info("Scam message from guild %s (%s) is %s on the shared list", message.guild.id, source, status)
+        except Exception:  # noqa: BLE001 - learning must never get in the way of removing the message
+            LOGGER.exception("Could not add a scam message to the shared list")
 
     async def _delete_copies(self, guild: discord.Guild, copies: list[tuple[int, int]]) -> None:
         for channel_id, message_id in copies:

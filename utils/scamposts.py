@@ -1,0 +1,252 @@
+"""Fingerprints of scam messages, shared by every server that uses them.
+
+A fingerprint is a 64-bit number worked out from a message's words in such a
+way that nearly the same text gives nearly the same number, so a scam still
+matches after its link, a name or a few words were changed.
+
+Fingerprints are learned from messages the bot already removed for a strong
+reason (a known scam link, the same message in several channels, a post in a
+honeypot channel). One server's word is not enough: a fingerprint starts
+"pending" and only becomes "active", the state in which it removes messages,
+once a second server caught the same thing or the owner approved it. The
+owner can also reject one, which keeps it from ever being learned again.
+
+Stored next to the scam domains in storage/scam.db. No author is recorded:
+only the fingerprint, a short excerpt for the owner's review, and which
+servers saw it.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import sqlite3
+import time
+import unicodedata
+from pathlib import Path
+from typing import Any
+
+from utils.scamlinks import BARE_PATTERN, URL_PATTERN, _connect as _connect_db
+
+TEXT_MIN_WORDS = 8          # shorter texts say too little to tell apart
+TEXT_DISTANCE = 6           # bits that may differ and still count as the same text
+CONFIRM_GUILDS = 2          # servers that must catch it before it becomes active
+PENDING_KEEP_SECONDS = 30 * 86400
+ACTIVE_KEEP_SECONDS = 180 * 86400
+SAMPLE_LENGTH = 200
+STATUSES = ("pending", "active", "rejected")
+
+CREATE_SQL = """
+CREATE TABLE IF NOT EXISTS scam_posts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,                -- 'text' or 'image'
+    fingerprint TEXT NOT NULL,         -- 16 hex digits
+    status TEXT NOT NULL,              -- 'pending', 'active' or 'rejected'
+    source TEXT NOT NULL,              -- the rule that first caught it
+    sample TEXT NOT NULL,
+    hits INTEGER NOT NULL DEFAULT 1,
+    first_seen REAL NOT NULL,
+    last_seen REAL NOT NULL,
+    UNIQUE (kind, fingerprint)
+);
+CREATE TABLE IF NOT EXISTS scam_post_guilds (
+    post_id INTEGER NOT NULL,
+    guild_id INTEGER NOT NULL,
+    PRIMARY KEY (post_id, guild_id)
+);
+"""
+
+# Letters from other alphabets that look like Latin ones, as scammers use them.
+_LOOKALIKES = str.maketrans({
+    "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "х": "x", "у": "y", "і": "i", "ј": "j", "ѕ": "s", "ԁ": "d", "һ": "h", "ո": "n",
+    "к": "k", "м": "m", "т": "t", "в": "b", "н": "h", "ɡ": "g", "ɑ": "a", "ο": "o", "α": "a", "ν": "v", "ι": "i", "κ": "k", "ρ": "p", "τ": "t",
+    "0": "o", "1": "l", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s",
+})
+_MENTION_PATTERN = re.compile(r"<(?:@[!&]?|#|a?:\w+:)\d+>|@everyone|@here")
+_WORD_PATTERN = re.compile(r"[^\W_]+")
+
+
+def words(content: str) -> list[str]:
+    """The words of a message with everything a scammer varies taken out:
+    a link becomes one word whatever it points to, as does a number;
+    mentions and emoji go; case, accents and lookalike letters are folded."""
+    text = _MENTION_PATTERN.sub(" ", content or "")
+    text = " ".join("urllink" if URL_PATTERN.search(part) or BARE_PATTERN.search(part) else part for part in text.split())
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(char for char in text if not unicodedata.combining(char)).casefold()
+    return ["number" if word.isdigit() else word.translate(_LOOKALIKES) for word in _WORD_PATTERN.findall(text)]
+
+
+def text_fingerprint(content: str) -> int | None:
+    """A simhash over the message's words and word pairs, or None when the
+    message is too short to fingerprint."""
+    tokens = words(content)
+    if len(tokens) < TEXT_MIN_WORDS:
+        return None
+    totals = [0] * 64
+    for feature in tokens + [f"{first} {second}" for first, second in zip(tokens, tokens[1:])]:
+        digest = int.from_bytes(hashlib.blake2b(feature.encode("utf-8"), digest_size=8).digest(), "big")
+        for bit in range(64):
+            totals[bit] += 1 if digest >> bit & 1 else -1
+    return sum(1 << bit for bit in range(64) if totals[bit] > 0)
+
+
+def to_hex(fingerprint: int) -> str:
+    return f"{fingerprint:016x}"
+
+
+def sample_of(content: str) -> str:
+    """A short excerpt for the owner's review, without anyone's ID in it."""
+    text = " ".join(_MENTION_PATTERN.sub("@…", content or "").split())
+    return text[:SAMPLE_LENGTH]
+
+
+def _nearest(fingerprint: int, known: dict[int, Any], distance: int) -> int | None:
+    if fingerprint in known:
+        return fingerprint
+    return next((other for other in known if (other ^ fingerprint).bit_count() <= distance), None)
+
+
+class ScamPosts:
+    """The fingerprints as they are checked against messages."""
+
+    def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
+        # kind -> fingerprint -> row id, for the ones that remove messages
+        self.active: dict[str, dict[int, int]] = {}
+        for row in rows or []:
+            if row["status"] == "active":
+                self.active.setdefault(row["kind"], {})[int(row["fingerprint"], 16)] = row["id"]
+
+    def match(self, kind: str, fingerprint: int | None, distance: int = TEXT_DISTANCE) -> int | None:
+        """The id of the active fingerprint this one is close enough to."""
+        known = self.active.get(kind)
+        if fingerprint is None or not known:
+            return None
+        nearest = _nearest(fingerprint, known, distance)
+        return None if nearest is None else known[nearest]
+
+
+# ==============================
+# storage
+# ==============================
+_CACHE: dict[str, ScamPosts] = {}
+
+
+def clear_cache() -> None:
+    _CACHE.clear()
+
+
+def _connect(storage_path: Path) -> sqlite3.Connection:
+    connection = _connect_db(storage_path)
+    connection.executescript(CREATE_SQL)
+    return connection
+
+
+def _rows(connection: sqlite3.Connection, where: str = "", args: tuple = ()) -> list[dict[str, Any]]:
+    query = ("SELECT p.*, (SELECT COUNT(*) FROM scam_post_guilds g WHERE g.post_id = p.id) AS guilds FROM scam_posts p "
+             + where + " ORDER BY p.last_seen DESC")
+    return [dict(row) for row in connection.execute(query, args)]
+
+
+def load(storage_path: Path) -> ScamPosts:
+    key = str(storage_path)
+    if key not in _CACHE:
+        connection = _connect(storage_path)
+        try:
+            _CACHE[key] = ScamPosts(_rows(connection, "WHERE p.status = 'active'"))
+        finally:
+            connection.close()
+    return _CACHE[key]
+
+
+def learn(storage_path: Path, kind: str, fingerprint: int, guild_id: int, sample: str, source: str,
+          *, distance: int = TEXT_DISTANCE, now: float | None = None) -> str:
+    """Record that a server caught this as a scam. Returns the fingerprint's
+    status afterwards: "pending", "active" (now removing messages everywhere)
+    or "rejected" (the owner said it is not a scam; nothing was recorded)."""
+    now = time.time() if now is None else now
+    connection = _connect(storage_path)
+    try:
+        known = {int(row["fingerprint"], 16): row for row in connection.execute("SELECT id, fingerprint, status FROM scam_posts WHERE kind = ?", (kind,))}
+        nearest = _nearest(fingerprint, known, distance)
+        with connection:
+            if nearest is None:
+                post_id = connection.execute(
+                    "INSERT INTO scam_posts (kind, fingerprint, status, source, sample, first_seen, last_seen) VALUES (?, ?, 'pending', ?, ?, ?, ?)",
+                    (kind, to_hex(fingerprint), source, sample, now, now),
+                ).lastrowid
+                status = "pending"
+            else:
+                post_id, status = known[nearest]["id"], known[nearest]["status"]
+                if status == "rejected":
+                    return status
+                connection.execute("UPDATE scam_posts SET hits = hits + 1, last_seen = ? WHERE id = ?", (now, post_id))
+            connection.execute("INSERT OR IGNORE INTO scam_post_guilds (post_id, guild_id) VALUES (?, ?)", (post_id, guild_id))
+            seen_in = connection.execute("SELECT COUNT(*) FROM scam_post_guilds WHERE post_id = ?", (post_id,)).fetchone()[0]
+            if status == "pending" and seen_in >= CONFIRM_GUILDS:
+                connection.execute("UPDATE scam_posts SET status = 'active' WHERE id = ?", (post_id,))
+                status = "active"
+    finally:
+        connection.close()
+    clear_cache()
+    return status
+
+
+def record_hit(storage_path: Path, post_id: int, guild_id: int, *, now: float | None = None) -> None:
+    """An active fingerprint removed a message. Keeps it from expiring."""
+    connection = _connect(storage_path)
+    try:
+        with connection:
+            connection.execute("UPDATE scam_posts SET hits = hits + 1, last_seen = ? WHERE id = ?", (time.time() if now is None else now, post_id))
+            connection.execute("INSERT OR IGNORE INTO scam_post_guilds (post_id, guild_id) VALUES (?, ?)", (post_id, guild_id))
+    finally:
+        connection.close()
+
+
+def list_posts(storage_path: Path, status: str, limit: int = 15) -> list[dict[str, Any]]:
+    connection = _connect(storage_path)
+    try:
+        return _rows(connection, "WHERE p.status = ?", (status,))[:limit]
+    finally:
+        connection.close()
+
+
+def set_status(storage_path: Path, post_id: int, status: str) -> dict[str, Any] | None:
+    """The owner's decision on one fingerprint. Returns it, or None if there is no such id."""
+    connection = _connect(storage_path)
+    try:
+        with connection:
+            connection.execute("UPDATE scam_posts SET status = ? WHERE id = ?", (status, post_id))
+        rows = _rows(connection, "WHERE p.id = ?", (post_id,))
+    finally:
+        connection.close()
+    clear_cache()
+    return rows[0] if rows else None
+
+
+def counts(storage_path: Path) -> dict[str, int]:
+    connection = _connect(storage_path)
+    try:
+        found = {row["status"]: row["n"] for row in connection.execute("SELECT status, COUNT(*) AS n FROM scam_posts GROUP BY status")}
+    finally:
+        connection.close()
+    return {status: found.get(status, 0) for status in STATUSES}
+
+
+def prune(storage_path: Path, *, now: float | None = None) -> int:
+    """Forget fingerprints nobody has run into for a long time. The owner's
+    rejections are kept, or the same thing would be learned again."""
+    now = time.time() if now is None else now
+    connection = _connect(storage_path)
+    try:
+        with connection:
+            removed = connection.execute(
+                "DELETE FROM scam_posts WHERE (status = 'pending' AND last_seen < ?) OR (status = 'active' AND last_seen < ?)",
+                (now - PENDING_KEEP_SECONDS, now - ACTIVE_KEEP_SECONDS),
+            ).rowcount
+            connection.execute("DELETE FROM scam_post_guilds WHERE post_id NOT IN (SELECT id FROM scam_posts)")
+    finally:
+        connection.close()
+    if removed:
+        clear_cache()
+    return removed

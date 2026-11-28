@@ -18,9 +18,10 @@ INVITE_PATTERN = re.compile(r"(?:discord(?:app)?\.com/invite|discord\.gg|discord
 SPAM_WINDOW_SECONDS = 8.0
 CROSSPOST_WINDOW_SECONDS = 60.0
 CROSSPOST_MIN_TEXT = 20
-RULES = ("scam", "invites", "words", "mentions", "crosspost", "spam")
+RULES = ("scam", "scampost", "invites", "words", "mentions", "crosspost", "spam")
 RULE_LABELS = {
     "scam": "posting a known scam link",
+    "scampost": "posting a known scam message",
     "invites": "posting invite links",
     "words": "using a word that isn't allowed here",
     "mentions": "mentioning too many people at once",

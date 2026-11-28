@@ -33,7 +33,7 @@ def _post(storage, monkeypatch, *, channel_id=7, bot=False, mod=False, top_role=
                              guild_permissions=SimpleNamespace(administrator=False, manage_messages=mod, ban_members=False))
     message = SimpleNamespace(guild=guild, author=author, channel=SimpleNamespace(id=channel_id, name="trap"), delete=delete)
     moderation = SimpleNamespace(_log_mod_action=log)
-    cog = Honeypot(SimpleNamespace(storage_path=storage, user=SimpleNamespace(id=42), embeds=SimpleNamespace(error_color=None), get_cog=lambda name: moderation))
+    cog = Honeypot(SimpleNamespace(storage_path=storage, user=SimpleNamespace(id=42), embeds=SimpleNamespace(error_color=None), get_cog=lambda name: moderation if name == "Moderation" else None))
     asyncio.run(cog.on_message(message))
     return done, logged
 
