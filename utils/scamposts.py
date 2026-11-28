@@ -2,7 +2,9 @@
 
 A fingerprint is a 64-bit number worked out from a message's words in such a
 way that nearly the same text gives nearly the same number, so a scam still
-matches after its link, a name or a few words were changed.
+matches after its link, a name or a few words were changed. Pictures get a
+longer one, from their broad light and dark patterns, so the same picture
+still matches after it was resized or saved again.
 
 Fingerprints are learned from messages the bot already removed for a strong
 reason (a known scam link, the same message in several channels, a post in a
@@ -19,6 +21,7 @@ servers saw it.
 from __future__ import annotations
 
 import hashlib
+import io
 import re
 import sqlite3
 import time
@@ -26,10 +29,18 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+from PIL import Image
+
 from utils.scamlinks import BARE_PATTERN, URL_PATTERN, _connect as _connect_db
 
 TEXT_MIN_WORDS = 8          # shorter texts say too little to tell apart
 TEXT_DISTANCE = 6           # bits that may differ and still count as the same text
+IMAGE_SIZE = 48             # pictures are compared at 48x48 pixels...
+IMAGE_PATTERNS = 12         # ...by their 12x12 broadest patterns: 143 bits
+IMAGE_DISTANCE = 14         # bits that may differ and still count as the same picture
+IMAGE_MIN_CONTRAST = 8.0    # less spread than this (of 255) and the picture is too plain to fingerprint
+IMAGE_MAX_PIXELS = 20_000_000
 CONFIRM_GUILDS = 2          # servers that must catch it before it becomes active
 PENDING_KEEP_SECONDS = 30 * 86400
 ACTIVE_KEEP_SECONDS = 180 * 86400
@@ -40,7 +51,7 @@ CREATE_SQL = """
 CREATE TABLE IF NOT EXISTS scam_posts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL,                -- 'text' or 'image'
-    fingerprint TEXT NOT NULL,         -- 16 hex digits
+    fingerprint TEXT NOT NULL,         -- hex: 16 digits for text, up to 36 for a picture
     status TEXT NOT NULL,              -- 'pending', 'active' or 'rejected'
     source TEXT NOT NULL,              -- the rule that first caught it
     sample TEXT NOT NULL,
@@ -89,6 +100,38 @@ def text_fingerprint(content: str) -> int | None:
         for bit in range(64):
             totals[bit] += 1 if digest >> bit & 1 else -1
     return sum(1 << bit for bit in range(64) if totals[bit] > 0)
+
+
+def _dct_matrix(size: int) -> np.ndarray:
+    steps = np.arange(size)
+    return np.cos(np.pi * (2 * steps[None, :] + 1) * steps[:, None] / (2 * size))
+
+
+_DCT = _dct_matrix(IMAGE_SIZE)
+
+
+def image_fingerprint(data: bytes) -> int | None:
+    """A perceptual hash of a picture: shrink it to 48x48 gray pixels, take
+    the 12x12 broadest light/dark patterns in it, and note for each whether
+    it is stronger than the middle one. Fine detail, and with it the damage
+    done by resizing and saving again, does not count. None if the data is
+    not a picture, or the picture is too plain to tell from other plain ones
+    (a blank screen, a single color)."""
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            if image.width * image.height > IMAGE_MAX_PIXELS:
+                return None
+            image.draft("L", (IMAGE_SIZE * 2, IMAGE_SIZE * 2))  # lets JPEGs decode small
+            pixels = np.asarray(image.convert("L").resize((IMAGE_SIZE, IMAGE_SIZE), Image.Resampling.LANCZOS), dtype=np.float64)
+    except Exception:  # noqa: BLE001 - whatever is wrong with the file, it has no fingerprint
+        return None
+    if pixels.std() < IMAGE_MIN_CONTRAST:
+        return None
+    strengths = (_DCT @ pixels @ _DCT.T)[:IMAGE_PATTERNS, :IMAGE_PATTERNS].flatten()[1:]  # without the overall brightness
+    fingerprint = 0
+    for strong in strengths > np.median(strengths):
+        fingerprint = fingerprint << 1 | int(strong)
+    return fingerprint
 
 
 def to_hex(fingerprint: int) -> str:

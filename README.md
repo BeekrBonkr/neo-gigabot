@@ -102,7 +102,8 @@ old bot's data (see [Migrating from legacy gigabot](#migrating-from-legacy-gigab
   (`SCAM_FEED_URL`) and that the owner can correct with `/owner scamlinks`
   Known scam messages are fingerprints of what those rules and the honeypot caught, shared by
   the servers that turn the rule on: one becomes active once two servers caught the same text
-  (reworded copies still match) or the owner approves it with `/owner scamposts`.
+  or picture (reworded text and re-saved pictures still match) or the owner approves it with
+  `/owner scamposts`.
   Moderators are left alone unless a server applies a rule to everyone
 - **Anti-raid**: a burst of joins starts a lockdown (`/lockdown on|off|status`), plus a minimum
   account age for new members

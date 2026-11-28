@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import io
 from types import SimpleNamespace
+
+from PIL import Image, ImageDraw
 
 from utils import scamlinks, scamposts
 from utils.settings import update_guild_settings
@@ -103,9 +106,85 @@ def test_honeypot_posts_are_learned(storage, monkeypatch):
     cog, _, _ = _cog(storage, monkeypatch)
     update_guild_settings(storage, 1, {"automod_scampost_action": "delete"})
     message, _, _ = _message(storage, SCAM)
-    cog.learn_scam_post(message, "honeypot")
+    asyncio.run(cog.learn_scam_post(message, "honeypot"))
     quiet, _, _ = _message(storage, SCAM)
     quiet.guild.id = 2                                                          # the rule is off there
-    cog.learn_scam_post(quiet, "honeypot")
+    asyncio.run(cog.learn_scam_post(quiet, "honeypot"))
     (post,) = scamposts.list_posts(storage, "pending")
     assert post["source"] == "honeypot" and post["guilds"] == 1 and "<@" not in post["sample"]
+
+
+def _picture(seed: int, size=(640, 480), fmt="PNG", quality=90) -> bytes:
+    """A busy made-up picture: blocks and circles whose places depend on the seed."""
+    image = Image.new("RGB", (640, 480), (20 + seed * 3 % 60, 30, 60))
+    draw = ImageDraw.Draw(image)
+    for step in range(14):
+        x, y = (seed * 97 + step * 151) % 560, (seed * 61 + step * 89) % 400
+        shade = (step * 53 + seed * 29) % 256
+        (draw.rectangle if step % 2 else draw.ellipse)([x, y, x + 60 + step * 9, y + 40 + step * 7], fill=(shade, 255 - shade, (shade * 3) % 256))
+    out = io.BytesIO()
+    image.resize(size).convert("RGB").save(out, fmt, quality=quality)
+    return out.getvalue()
+
+
+def test_a_picture_matches_after_resizing_and_saving_again_but_not_another_picture():
+    original = scamposts.image_fingerprint(_picture(1))
+    assert original is not None
+    for copy in (_picture(1, size=(64, 48)), _picture(1, fmt="JPEG", quality=60), _picture(1, size=(320, 240), fmt="WEBP")):
+        assert (scamposts.image_fingerprint(copy) ^ original).bit_count() <= scamposts.IMAGE_DISTANCE
+    for seed in range(2, 12):
+        assert (scamposts.image_fingerprint(_picture(seed)) ^ original).bit_count() > 2 * scamposts.IMAGE_DISTANCE, seed
+    blank = io.BytesIO()
+    Image.new("RGB", (300, 200), "white").save(blank, "PNG")
+    assert scamposts.image_fingerprint(blank.getvalue()) is None and scamposts.image_fingerprint(b"not a picture") is None
+
+
+def test_pictures_are_learned_and_matched_through_small_copies(storage, monkeypatch):
+    from tests.test_automod import _cog, _message
+
+    cog, _, _ = _cog(storage, monkeypatch)
+    for guild_id in (1, 2, 3):
+        update_guild_settings(storage, guild_id, {"automod_scampost_action": "delete"})
+    asked = []
+
+    class Response:
+        def __init__(self, data):
+            self.status, self.data = 200, data
+            self.content = SimpleNamespace(iter_chunked=self.chunks)
+
+        async def chunks(self, size):
+            yield self.data
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    pictures = {"https://media.example/scam.png?ex=1": _picture(1), "https://media.example/scam2.jpg": _picture(1, fmt="JPEG", quality=60),
+                "https://media.example/cat.png": _picture(5)}
+
+    def get(url, timeout=None):
+        asked.append(url)
+        return Response(pictures[url.rsplit("&width", 1)[0].rsplit("?width", 1)[0]])
+
+    cog.bot.http_session = SimpleNamespace(get=get)
+
+    def post(guild_id, url, content_type="image/png"):
+        message, deleted, _ = _message(storage, "")
+        message.guild.id = guild_id
+        message.attachments = [SimpleNamespace(filename=url.rsplit("/", 1)[-1].split("?")[0], size=1, content_type=content_type, proxy_url=url)]
+        return message, deleted
+
+    for guild_id in (1, 2):                                                     # two honeypots catch the same picture
+        asyncio.run(cog.learn_scam_post(post(guild_id, "https://media.example/scam.png?ex=1")[0], "honeypot"))
+    assert asked[0] == "https://media.example/scam.png?ex=1&width=96&height=96"
+    (known,) = scamposts.list_posts(storage, "active")
+    assert known["kind"] == "image" and known["sample"].startswith("[picture: scam.png]")
+    message, deleted = post(3, "https://media.example/scam2.jpg")               # saved again as a JPEG
+    assert asyncio.run(cog.check(message)) == "scampost" and deleted == [True] and asked[-1].endswith("scam2.jpg?width=96&height=96")
+    message, deleted = post(3, "https://media.example/cat.png")
+    assert asyncio.run(cog.check(message)) is None and deleted == []
+    before = len(asked)
+    message, deleted = post(3, "https://media.example/scam.png?ex=1", content_type="application/zip")
+    assert asyncio.run(cog.check(message)) is None and len(asked) == before     # not a picture: nothing is fetched

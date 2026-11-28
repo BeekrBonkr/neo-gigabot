@@ -20,6 +20,8 @@ from utils.warnings import add_warning, count_warnings
 LOGGER = logging.getLogger(__name__)
 MAX_TIMEOUT = timedelta(days=28)
 NOTICE_SECONDS = 8
+IMAGES_CHECKED = 4                  # per message
+THUMBNAIL_MAX_BYTES = 2 * 1024 * 1024
 
 
 class Automod(commands.Cog):
@@ -108,13 +110,13 @@ class Automod(commands.Cog):
         scam_list = scamlinks.load(self.bot.storage_path) if rules.rule_action(settings, "scam") != "off" else None
         rule = rules.content_violation(message.content, mention_count, settings, scam_list)
         if rule == "scam":
-            self.learn_scam_post(message, "scam", settings)
-        if rule is None and rules.rule_action(settings, "scampost") != "off" and self._known_scam_post(message):
+            await self.learn_scam_post(message, "scam", settings)
+        if rule is None and rules.rule_action(settings, "scampost") != "off" and await self._known_scam_post(message):
             rule = "scampost"
         if rule is None and not edited and rules.rule_action(settings, "crosspost") != "off":
             crosspost = self._crosspost(message, settings)
             if crosspost is not None:
-                self.learn_scam_post(message, "crosspost", settings)
+                await self.learn_scam_post(message, "crosspost", settings)
                 # One warning or mute for the whole burst; later copies are only removed.
                 await self._enforce(message, "crosspost", "delete" if crosspost.repeat else rules.rule_action(settings, "crosspost"), settings)
                 await self._delete_copies(message.guild, crosspost.copies)
@@ -144,28 +146,67 @@ class Automod(commands.Cog):
         limit = int(settings.get("automod_crosspost_limit", 3) or 3)
         return self.crossposts.hit(message.guild.id, message.author.id, fingerprint, message.channel.id, message.id, limit)
 
-    def _known_scam_post(self, message: discord.Message) -> bool:
-        """True when the message matches a scam the shared list knows."""
-        content, _ = self._whole(message)
-        post_id = scamposts.load(self.bot.storage_path).match("text", scamposts.text_fingerprint(content))
+    async def _image_fingerprint(self, attachment: discord.Attachment) -> int | None:
+        """Fingerprint one picture from a small copy made by Discord's media
+        proxy, so a large upload costs a few kilobytes to check."""
+        url = attachment.proxy_url
+        url += ("&" if "?" in url else "?") + "width=96&height=96"
+        try:
+            data = bytearray()
+            async with self.bot.http_session.get(url, timeout=aiohttp.ClientTimeout(total=4)) as response:
+                if response.status != 200:
+                    return None
+                async for chunk in response.content.iter_chunked(64 * 1024):
+                    data.extend(chunk)
+                    if len(data) > THUMBNAIL_MAX_BYTES:
+                        return None
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            return None
+        return await asyncio.to_thread(scamposts.image_fingerprint, bytes(data))
+
+    async def _image_fingerprints(self, attachments: list) -> list[tuple[str, int]]:
+        """(file name, fingerprint) for the pictures in a message."""
+        images = [a for a in attachments if str(getattr(a, "content_type", "") or "").startswith("image/")][:IMAGES_CHECKED]
+        if not images:
+            return []
+        found = await asyncio.gather(*(self._image_fingerprint(image) for image in images))
+        return [(image.filename, fingerprint) for image, fingerprint in zip(images, found) if fingerprint is not None]
+
+    async def _known_scam_post(self, message: discord.Message) -> bool:
+        """True when the message's text or one of its pictures matches a scam the shared list knows."""
+        content, attachments = self._whole(message)
+        known = scamposts.load(self.bot.storage_path)
+        post_id = known.match("text", scamposts.text_fingerprint(content))
+        if post_id is None and known.active.get("image"):
+            for _, fingerprint in await self._image_fingerprints(attachments):
+                post_id = known.match("image", fingerprint, scamposts.IMAGE_DISTANCE)
+                if post_id is not None:
+                    break
         if post_id is None:
             return False
         scamposts.record_hit(self.bot.storage_path, post_id, message.guild.id)
         return True
 
-    def learn_scam_post(self, message: discord.Message, source: str, settings: dict | None = None) -> None:
+    async def learn_scam_post(self, message: discord.Message, source: str, settings: dict | None = None) -> None:
         """Add a message another rule just caught to the shared list, if this
-        server takes part in it (its scam message rule is on)."""
+        server takes part in it (its scam message rule is on). Call it before
+        deleting the message, while its pictures can still be fetched."""
         if settings is None:
             settings = get_guild_settings(self.bot.storage_path, message.guild.id)
         if not enabled_in(settings, "automod") or rules.rule_action(settings, "scampost") == "off":
             return
         try:
-            content, _ = self._whole(message)
+            content, attachments = self._whole(message)
+            sample = scamposts.sample_of(content)
+            learned = []
             fingerprint = scamposts.text_fingerprint(content)
             if fingerprint is not None:
-                status = scamposts.learn(self.bot.storage_path, "text", fingerprint, message.guild.id, scamposts.sample_of(content), source)
-                LOGGER.info("Scam message from guild %s (%s) is %s on the shared list", message.guild.id, source, status)
+                learned.append(scamposts.learn(self.bot.storage_path, "text", fingerprint, message.guild.id, sample, source))
+            for filename, fingerprint in await self._image_fingerprints(attachments):
+                learned.append(scamposts.learn(self.bot.storage_path, "image", fingerprint, message.guild.id, f"[picture: {filename}] {sample}"[:scamposts.SAMPLE_LENGTH],
+                                               source, distance=scamposts.IMAGE_DISTANCE))
+            if learned:
+                LOGGER.info("Scam message from guild %s (%s) on the shared list: %s", message.guild.id, source, ", ".join(learned))
         except Exception:  # noqa: BLE001 - learning must never get in the way of removing the message
             LOGGER.exception("Could not add a scam message to the shared list")
 
