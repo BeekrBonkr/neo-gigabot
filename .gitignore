@@ -34,3 +34,6 @@ assets/garden/packs/
 storage/garden.db
 storage/garden.db-wal
 storage/garden.db-shm
+storage/scam.db
+storage/scam.db-wal
+storage/scam.db-shm

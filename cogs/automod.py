@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import timedelta
 
+import aiohttp
 import discord
-from discord.ext import commands
+from discord.ext import commands, tasks
 
 from utils.numbers import is_digits
 from utils import automod as rules
+from utils import scamlinks
 from utils.durations import parse_duration
 from utils.modules import enabled_in
 from utils.settings import get_guild_settings
@@ -26,6 +29,45 @@ class Automod(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         self.spam = rules.SpamTracker()
+
+    async def cog_load(self) -> None:
+        self._sync_scam_links.start()
+
+    async def cog_unload(self) -> None:
+        self._sync_scam_links.cancel()
+
+    async def sync_scam_links(self) -> tuple[int, int]:
+        """Fetch the scam link feed and store it. Returns how many domains
+        were added and removed; raises if the feed can't be used."""
+        url = self.bot.config.scam_feed_url
+        # The feed asks every client to name itself in X-Identity.
+        headers = {"X-Identity": self.bot.http_session.headers.get("User-Agent", "discord-bot")}
+        async with self.bot.http_session.get(url, headers=headers, timeout=aiohttp.ClientTimeout(total=60)) as response:
+            response.raise_for_status()
+            payload = await response.json(content_type=None)
+
+        def store() -> tuple[int, int]:  # tens of thousands of rows: keep it off the event loop
+            return scamlinks.replace_feed(self.bot.storage_path, scamlinks.parse_feed(payload))
+
+        changed = await asyncio.to_thread(store)
+        scamlinks.clear_cache()
+        return changed
+
+    @tasks.loop(hours=1)
+    async def _sync_scam_links(self) -> None:
+        """Checks hourly, fetches when the stored copy is old enough, so a
+        restart doesn't fetch again and a failed fetch is retried soon."""
+        try:
+            if not getattr(self.bot.config, "scam_feed_url", "") or not scamlinks.sync_due(self.bot.storage_path):
+                return
+            added, removed = await self.sync_scam_links()
+            LOGGER.info("Scam link feed synced: %s added, %s removed", added, removed)
+        except Exception:  # noqa: BLE001 - try again next hour
+            LOGGER.exception("Syncing the scam link feed failed")
+
+    @_sync_scam_links.before_loop
+    async def _before_sync(self) -> None:
+        await self.bot.wait_until_ready()
 
     def _exempt(self, message: discord.Message, settings: dict) -> bool:
         author = message.author
@@ -48,7 +90,8 @@ class Automod(commands.Cog):
         if not enabled_in(settings, "automod") or not rules.any_rule_enabled(settings) or self._exempt(message, settings):
             return None
         mention_count = len(message.raw_mentions) + len(message.raw_role_mentions) + (1 if message.mention_everyone else 0)
-        rule = rules.content_violation(message.content, mention_count, settings)
+        scam_list = scamlinks.load(self.bot.storage_path) if rules.rule_action(settings, "scam") != "off" else None
+        rule = rules.content_violation(message.content, mention_count, settings, scam_list)
         if rule is None and not edited and rules.rule_action(settings, "spam") != "off":
             if self.spam.hit(message.guild.id, message.author.id, int(settings.get("automod_spam_limit", 6) or 6)):
                 rule = "spam"

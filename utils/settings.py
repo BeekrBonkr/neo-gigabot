@@ -50,6 +50,8 @@ DEFAULT_GUILD_SETTINGS: dict[str, Any] = {
     "web_join_enabled": True,
     "web_discovery_enabled": True,
     # Automod: each rule is off, or deletes the message and optionally warns or mutes.
+    "automod_scam_action": "off",
+    "automod_scam_allowed_domains": "",
     "automod_invites_action": "off",
     "automod_words_action": "off",
     "automod_banned_words": "",
@@ -144,7 +146,7 @@ MODULE_TRIGGERS: dict[str, tuple[str, ...]] = {
     "welcome_enabled": ("welcome_channel_ids", "welcome_dm_message"),
     "leave_enabled": ("leave_channel_ids", "leave_message"),
     "member_roles_enabled": ("autoroles", "sticky_roles"),
-    "automod_enabled": ("automod_invites_action", "automod_words_action", "automod_mentions_action", "automod_spam_action"),
+    "automod_enabled": ("automod_scam_action", "automod_invites_action", "automod_words_action", "automod_mentions_action", "automod_spam_action"),
     "raid_protection_enabled": ("antiraid_enabled", "antiraid_min_account_age_days"),
     "verify_enabled": ("verify_role_id",),
     "honeypot_enabled": ("honeypot_channel_id",),
@@ -186,6 +188,7 @@ AUTOMOD_ACTIONS = ("off", "delete", "warn", "mute")
 WELCOME_STYLES = ("text", "embed", "image")
 SETTING_CHOICES: dict[str, tuple[str, ...]] = {
     **{key: site_access.PERMISSIONS for key in site_access.KEYS},
+    "automod_scam_action": AUTOMOD_ACTIONS,
     "automod_invites_action": AUTOMOD_ACTIONS,
     "automod_words_action": AUTOMOD_ACTIONS,
     "automod_mentions_action": AUTOMOD_ACTIONS,
@@ -216,7 +219,7 @@ SETTING_INT_RANGES: dict[str, tuple[int, int]] = {
     "welcome_card_dim": (0, 90),
 }
 # Text settings that may be longer than the usual 1000 characters.
-SETTING_TEXT_LIMITS: dict[str, int] = {"automod_banned_words": 2000, "welcome_card_title": 40, "welcome_card_subtitle": 80}
+SETTING_TEXT_LIMITS: dict[str, int] = {"automod_banned_words": 2000, "automod_scam_allowed_domains": 2000, "welcome_card_title": 40, "welcome_card_subtitle": 80}
 
 WARN_ACTION_CHOICES = ("none", "mute", "kick", "ban")
 MOD_LOG_EVENT_KINDS = ("warn", "mute", "kick", "ban")

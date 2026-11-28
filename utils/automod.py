@@ -11,10 +11,13 @@ import time
 from collections import deque
 from typing import Any
 
+from utils.scamlinks import ScamList, parse_domain_list
+
 INVITE_PATTERN = re.compile(r"(?:discord(?:app)?\.com/invite|discord\.gg|discord\.me|dsc\.gg)/[\w-]+", re.IGNORECASE)
 SPAM_WINDOW_SECONDS = 8.0
-RULES = ("invites", "words", "mentions", "spam")
+RULES = ("scam", "invites", "words", "mentions", "spam")
 RULE_LABELS = {
+    "scam": "posting a known scam link",
     "invites": "posting invite links",
     "words": "using a word that isn't allowed here",
     "mentions": "mentioning too many people at once",
@@ -43,9 +46,13 @@ def any_rule_enabled(settings: dict[str, Any]) -> bool:
     return any(rule_action(settings, rule) != "off" for rule in RULES)
 
 
-def content_violation(content: str, mention_count: int, settings: dict[str, Any]) -> str | None:
-    """The first content rule this message breaks: "invites", "words" or
-    "mentions". Spam is about timing and is checked separately."""
+def content_violation(content: str, mention_count: int, settings: dict[str, Any], scam_list: ScamList | None = None) -> str | None:
+    """The first content rule this message breaks: "scam", "invites", "words"
+    or "mentions". Spam is about timing and is checked separately. The scam
+    rule needs the shared list of scam domains (utils/scamlinks.py)."""
+    if scam_list is not None and rule_action(settings, "scam") != "off":
+        if scam_list.match(content or "", parse_domain_list(str(settings.get("automod_scam_allowed_domains", "")))):
+            return "scam"
     if rule_action(settings, "invites") != "off" and INVITE_PATTERN.search(content or ""):
         return "invites"
     if rule_action(settings, "words") != "off":
