@@ -89,6 +89,7 @@ class Honeypot(commands.Cog):
         automod = self.bot.get_cog("Automod")
         if automod is not None:  # what lands here is as sure a scam as the bot ever sees
             await automod.learn_scam_post(message, "honeypot")
+            await automod.flag_scam_account(message, "honeypot")
         reason = f"Posted in the honeypot channel #{getattr(message.channel, 'name', message.channel.id)}"
         try:
             await message.delete()

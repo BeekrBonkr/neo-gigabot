@@ -15,6 +15,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from utils.command_log import log_path_for_date, parse_day, parse_entry, summarize_log
+from utils import scamflags
 from utils import scamlinks
 from utils import scamposts
 from utils.db import backup_database
@@ -675,6 +676,31 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
     @app_commands.describe(number="The number shown by /owner scamposts list")
     async def scamposts_reject(self, interaction: discord.Interaction, number: int) -> None:
         await self._decide_scam_post(interaction, number, "rejected", "is rejected and will not be learned again.")
+
+    # ---------- scam account flags ----------
+
+    scamflag_group = app_commands.Group(name="scamflags", description="Members that servers' scam rules caught, as shared for moderator alerts.")
+
+    @scamflag_group.command(name="show", description="Show what is stored about a user: which servers' scam rules caught them, and when.")
+    @app_commands.describe(user_id="The user's ID")
+    async def scamflags_show(self, interaction: discord.Interaction, user_id: str) -> None:
+        if not user_id.isdigit():
+            await self.bot.embeds.error_interaction(interaction, "Not an ID", "Give the user's numeric ID.", ephemeral=True)
+            return
+        lines = []
+        for flag in scamflags.flags_of(self.bot.storage_path, int(user_id)):
+            guild = self.bot.get_guild(flag["guild_id"])
+            lines.append(f"<t:{int(flag['flagged_at'])}:R> in **{guild.name if guild else flag['guild_id']}**: {scamflags.SOURCE_LABELS.get(flag['source'], flag['source'])}")
+        await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed(f"Scam Flags for {user_id}", "\n".join(lines) or "Nothing is stored about this user."), ephemeral=True)
+
+    @scamflag_group.command(name="forget", description="Erase everything stored about a user's scam flags.")
+    @app_commands.describe(user_id="The user's ID")
+    async def scamflags_forget(self, interaction: discord.Interaction, user_id: str) -> None:
+        if not user_id.isdigit():
+            await self.bot.embeds.error_interaction(interaction, "Not an ID", "Give the user's numeric ID.", ephemeral=True)
+            return
+        removed = scamflags.forget(self.bot.storage_path, int(user_id))
+        await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed("Scam Flags", f"Erased {removed} flag{'' if removed == 1 else 's'} for `{user_id}`."), ephemeral=True)
 
     def _resolve_guild(self, server_id: str) -> discord.Guild | None:
         try:
