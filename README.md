@@ -99,6 +99,7 @@ old bot's data (see [Migrating from legacy gigabot](#migrating-from-legacy-gigab
   with its own action (delete, warn or mute); automatic warnings feed the same escalation. Scam
   links come from a shared list of phishing domains that is refreshed every 6 hours
   (`SCAM_FEED_URL`) and that the owner can correct with `/owner scamlinks`
+  Moderators are left alone unless a server applies a rule to everyone
 - **Anti-raid**: a burst of joins starts a lockdown (`/lockdown on|off|status`), plus a minimum
   account age for new members
 - **Verification gate** (`/verification …`): a Verify button that grants a role, with an optional
