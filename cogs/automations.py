@@ -338,6 +338,7 @@ class DiscordExecutor:
         if editor is not None and editor.id != guild.owner_id and member.top_role >= editor.top_role:
             raise StepError("The member's highest role is at or above that of whoever saved this automation.")
         moderator = editor or self.bot.user
+        self.remember_own(guild.id, member.id, "case")  # so "A moderator acts on a member" doesn't start from this
         reason = (text(options.get("reason") or "") or "No reason given")[:450] + f" (automation: {automation['name']})"
         moderation = self.bot.get_cog("Moderation")
         embeds = self.bot.embeds
@@ -647,6 +648,21 @@ class Automations(commands.Cog):
             own = self.executor.was_own(guild.id, after.id, "nick")
             self.engine.dispatch(build_event("nickname_changed", guild, member=after, by_bot=own, extra_values={
                 "nickname.before": _plain(before.nick or before.name), "nickname.after": _plain(after.nick or after.name)}))
+
+    @commands.Cog.listener()
+    async def on_automation_hook(self, kind: str, guild: Any, member: Any = None, channel: Any = None,
+                                 values: dict[str, Any] | None = None, facts: dict[str, Any] | None = None, by_bot: bool = False) -> None:
+        """Other features tell automations what happened through
+        bot.dispatch("automation_hook", ...) (see utils/automations/hooks.py)."""
+        if guild is None or guild.id not in store.index(self.bot.storage_path) or not self._listening(guild, kind):
+            return
+        if not hasattr(member, "roles"):
+            member = None  # someone no longer in the server (a ban): no member steps
+        if kind == "case_recorded" and member is not None and self.executor.was_own(guild.id, member.id, "case"):
+            by_bot = True
+        event = build_event(kind, guild, member=member, channel=channel, by_bot=by_bot, extra_values=values)
+        event.facts.update(facts or {})
+        self.engine.dispatch(event)
 
     @commands.Cog.listener()
     async def on_voice_state_update(self, member: discord.Member, before: discord.VoiceState, after: discord.VoiceState) -> None:

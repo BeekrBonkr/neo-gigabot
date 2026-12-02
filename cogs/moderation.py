@@ -10,7 +10,8 @@ from discord.ext import commands, tasks
 
 from utils.numbers import is_digits
 from utils.checks import may_manage_channel, server_permissions
-from utils.cases import add_case
+from utils.automations import hooks
+from utils.cases import add_case, count_cases
 from utils.website import site_link
 from utils.durations import parse_duration
 from utils.tempbans import add_tempban, due_tempbans, remove_tempban
@@ -346,6 +347,11 @@ class Moderation(commands.Cog):
             )
         except Exception:  # noqa: BLE001 - history is a record of the action, never a reason to fail it
             LOGGER.exception("Could not record a moderation case in guild %s", guild.id)
+        try:
+            action = "unban" if title.startswith("🔓") else event
+            hooks.case_recorded(self.bot, guild, target, moderator, action, reason, count_cases(self.bot.storage_path, guild.id, target.id))
+        except Exception:  # noqa: BLE001 - automations hearing about it must never fail the action
+            LOGGER.exception("Could not tell automations about a case in guild %s", guild.id)
         if not is_mod_log_enabled(self.bot.storage_path, guild.id):
             return
         if not is_mod_log_event_enabled(self.bot.storage_path, guild.id, event):

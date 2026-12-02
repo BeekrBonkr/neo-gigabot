@@ -274,3 +274,33 @@ def test_renaming_a_channel_stays_inside_discords_limit(storage):
         guild.member_count = 10 + count
         results += asyncio.run(cog.engine.process(build_event("member_join", guild, member=sam)))
     assert renames == ["members-10", "members-11"] and any("Skipped" in r["detail"]["steps"][0]["result"] for r in results)
+
+
+def test_other_features_start_automations_through_hooks(storage):
+    from utils.automations import hooks
+
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    cog = Automations(bot)
+    sent = []
+    bot.dispatch = lambda name, *args, **kwargs: sent.append((name, args, kwargs))
+    store.save(storage, guild.id, "Bans only", {"trigger": {"type": "case_recorded", "options": {"action": "ban"}},
+                                                "steps": [{"type": "send_message", "options": {"channel": "70", "content": "ban: {case.reason}"}}]}, mod.id)
+    store.save(storage, guild.id, "Any case", {"trigger": {"type": "case_recorded"},
+                                               "steps": [{"type": "send_message", "options": {"channel": "70", "content": "{case.action} by {case.moderator}, {member.name} has {case.count}"}}]}, mod.id)
+    store.save(storage, guild.id, "Apps", {"trigger": {"type": "form_submitted", "options": {"form": "staff application"}},
+                                           "steps": [{"type": "send_message", "options": {"channel": "70", "content": "{form.title} from {member.name}"}}]}, mod.id)
+
+    async def run_all():
+        for name, args, kwargs in list(sent):
+            await cog.on_automation_hook(*args, **kwargs)
+        sent.clear()
+        await asyncio.sleep(0.05)
+        cog.engine.stop()
+
+    hooks.case_recorded(bot, guild, sam, mod, "warn", "spam @everyone", 2)
+    hooks.case_recorded(bot, guild, sam, bot.user, "warn", "automod", 3)  # the bot's own: skipped
+    hooks.form_submitted(bot, guild, {"id": 4, "title": "Staff Application", "options": {"anonymous": False}}, sam.id)
+    hooks.form_submitted(bot, guild, {"id": 5, "title": "Other", "options": {}}, sam.id)
+    asyncio.run(run_all())
+    texts = [content for content, _, _ in channel.sent]
+    assert texts == ["warn by mod, sam has 2", "Staff Application from sam"], texts

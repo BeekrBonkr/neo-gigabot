@@ -111,6 +111,13 @@ TRIGGERS: dict[str, dict[str, Any]] = {
                     "fields": [field("channel", "Only this voice channel (optional)", "channel")]},
     "voice_move": {"label": "A member moves to another voice channel", "group": "Voice", "provides": ["member", "channel", "voice"],
                    "fields": [field("channel", "Only into this voice channel (optional)", "channel")]},
+    "case_recorded": {"label": "A moderator acts on a member", "group": "Bot features", "provides": ["member", "case"],
+                      "fields": [field("action", "Only this action", "choice", default="any", choices=["any", "warn", "mute", "kick", "ban", "unban"],
+                                       help="Warnings, timeouts, kicks and bans from commands, automod and the warning limits. Actions the bot or an automation takes don't count unless \"Also for the bot's own actions\" is on.")]},
+    "form_submitted": {"label": "Someone sends a form", "group": "Bot features", "provides": ["member", "form"],
+                       "fields": [field("form", "Only this form (its title, optional)", "text", max=100,
+                                        help="For anonymous forms there is no member, so member steps are skipped.")]},
+    "suggestion_posted": {"label": "Someone posts a suggestion", "group": "Bot features", "provides": ["member", "channel", "suggestion"], "fields": []},
     "button_pressed": {
         "label": "Someone presses a button", "group": "Manual", "provides": ["member", "channel"],
         "fields": [field("label", "Button text", "text", required=True, max=80, default="Press me"),

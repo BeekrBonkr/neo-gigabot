@@ -6,6 +6,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from utils.automations import hooks
 from utils.numbers import is_digits
 from utils import suggestions as store
 from utils.modules import enabled_in
@@ -103,6 +104,7 @@ class Suggestions(commands.Cog):
             await self.bot.embeds.error_interaction(interaction, "Could Not Post", f"I can't send messages in {channel.mention}.", ephemeral=True)
             return
         store.set_message(self.bot.storage_path, suggestion["id"], channel.id, message.id)
+        hooks.suggestion_posted(self.bot, interaction.guild, interaction.user, channel, suggestion, message.jump_url)
         await self.bot.embeds.success_interaction(interaction, "Suggestion Posted", f"Suggestion #{suggestion['number']} is up in {channel.mention}: {message.jump_url}", ephemeral=True)
 
     @suggestion.command(name="channel", description="Choose the channel suggestions are posted in, or turn them off.")

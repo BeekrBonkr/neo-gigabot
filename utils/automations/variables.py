@@ -59,6 +59,18 @@ CATALOG: dict[str, list[tuple[str, str, str]]] = {
         ("nickname.before", "The old nickname", "Sammy"),
         ("nickname.after", "The new nickname", "Sam"),
     ],
+    "case": [
+        ("case.action", "What was done: warn, mute, kick, ban or unban", "warn"),
+        ("case.reason", "The reason given", "Spamming"),
+        ("case.moderator", "Who did it", "Alex"),
+        ("case.count", "How many cases the member has now", "3"),
+    ],
+    "form": [("form.title", "The form's title", "Staff application"), ("form.id", "The form's number", "4")],
+    "suggestion": [
+        ("suggestion.text", "What was suggested", "Add a music channel"),
+        ("suggestion.number", "The suggestion's number", "12"),
+        ("suggestion.link", "Link to the posted suggestion", "https://discord.com/channels/1/2/3"),
+    ],
     "voice": [("voice.before", "The voice channel they left", "Lounge")],
     "signal": [
         ("signal.name", "The signal's name", "raid-suspected"),
