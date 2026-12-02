@@ -40,7 +40,27 @@ CREATE TABLE IF NOT EXISTS automation_runs (
     detail TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS automation_runs_by_automation ON automation_runs (automation_id, id);
+CREATE TABLE IF NOT EXISTS automation_vars (
+    guild_id INTEGER NOT NULL,
+    member_id INTEGER NOT NULL DEFAULT 0,
+    name TEXT NOT NULL,
+    value TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (guild_id, member_id, name)
+);
+CREATE TABLE IF NOT EXISTS automation_pending (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    automation_id INTEGER NOT NULL,
+    guild_id INTEGER NOT NULL,
+    run_at TEXT NOT NULL,
+    steps TEXT NOT NULL,
+    event TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS automation_pending_due ON automation_pending (run_at);
 """
+MAX_VARIABLE_NAMES = 50
+MAX_MEMBER_VALUES = 100_000
+MAX_PENDING_PER_GUILD = 500
 
 _ready: set[str] = set()
 _index: dict[str, dict[int, dict[str, list[dict[str, Any]]]]] = {}
@@ -186,15 +206,135 @@ def save(storage_path: Path, guild_id: int, name: Any, rule: Any, user_id: int, 
     return get(storage_path, guild_id, automation_id)
 
 
+def variable_names(rule: dict[str, Any]) -> set[str]:
+    """Stored values a rule reads or writes."""
+    names = set()
+    for step in model.walk_steps(rule.get("steps", [])):
+        if step["type"] in ("set_variable", "change_variable"):
+            names.add(step["options"]["name"])
+        for condition in step.get("conditions", []):
+            if condition["type"] == "variable":
+                names.add(condition["options"]["name"])
+    for condition in rule.get("conditions", []):
+        if condition["type"] == "variable":
+            names.add(condition["options"]["name"])
+    text = json.dumps(rule)
+    for prefix in ("{var.", "{member.var."):
+        start = 0
+        while (found := text.find(prefix, start)) != -1:
+            end = text.find("}", found)
+            if end != -1:
+                names.add(text[found + len(prefix):end])
+            start = found + 1
+    return names
+
+
 def delete(storage_path: Path, guild_id: int, automation_id: int) -> dict[str, Any] | None:
+    """Delete an automation, its log and waits, and the stored values only it used."""
     entry = get(storage_path, guild_id, automation_id)
     if entry is None:
         return None
+    still_used = set()
+    for other in list_for_guild(storage_path, guild_id):
+        if other["id"] != entry["id"]:
+            still_used |= variable_names(other["rule"])
+    orphans = variable_names(entry["rule"]) - still_used
     with connect(storage_path) as connection:
         connection.execute("DELETE FROM automations WHERE id = ?", (int(automation_id),))
         connection.execute("DELETE FROM automation_runs WHERE automation_id = ?", (int(automation_id),))
+        connection.execute("DELETE FROM automation_pending WHERE automation_id = ?", (int(automation_id),))
+        for name in orphans:
+            connection.execute("DELETE FROM automation_vars WHERE guild_id = ? AND name = ?", (int(guild_id), name))
     _drop_index(storage_path)
     return entry
+
+
+# ---------- stored values ----------
+
+def get_values(storage_path: Path, guild_id: int, member_id: int | None) -> dict[str, dict[str, str]]:
+    """{"server": {name: value}, "member": {name: value}} for one server and member."""
+    ensure_tables(storage_path)
+    with connect(storage_path) as connection:
+        rows = connection.execute(
+            "SELECT member_id, name, value FROM automation_vars WHERE guild_id = ? AND member_id IN (0, ?)",
+            (int(guild_id), int(member_id or 0)),
+        ).fetchall()
+    found: dict[str, dict[str, str]] = {"server": {}, "member": {}}
+    for row in rows:
+        found["member" if row["member_id"] else "server"][row["name"]] = row["value"]
+    return found
+
+
+def set_value(storage_path: Path, guild_id: int, member_id: int | None, name: str, value: str) -> None:
+    """Store a value. Raises AutomationError past the caps."""
+    ensure_tables(storage_path)
+    member = int(member_id or 0)
+    with connect(storage_path) as connection:
+        exists = connection.execute("SELECT 1 FROM automation_vars WHERE guild_id = ? AND member_id = ? AND name = ?",
+                                    (int(guild_id), member, name)).fetchone()
+        if not exists:
+            names = {r[0] for r in connection.execute("SELECT DISTINCT name FROM automation_vars WHERE guild_id = ?", (int(guild_id),))}
+            if name not in names and len(names) >= MAX_VARIABLE_NAMES:
+                raise AutomationError(f"This server already keeps {MAX_VARIABLE_NAMES} different stored values.")
+            if member and connection.execute("SELECT COUNT(*) FROM automation_vars WHERE guild_id = ? AND member_id != 0",
+                                             (int(guild_id),)).fetchone()[0] >= MAX_MEMBER_VALUES:
+                raise AutomationError("This server keeps too many values for members already.")
+        connection.execute(
+            "INSERT INTO automation_vars (guild_id, member_id, name, value, updated_at) VALUES (?, ?, ?, ?, ?)"
+            " ON CONFLICT (guild_id, member_id, name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            (int(guild_id), member, name, str(value)[:200], _iso(datetime.now(timezone.utc))),
+        )
+
+
+def list_values(storage_path: Path, guild_id: int) -> list[dict[str, Any]]:
+    """Server-wide values and how many members have each member value, for the website."""
+    ensure_tables(storage_path)
+    with connect(storage_path) as connection:
+        rows = connection.execute(
+            "SELECT name, MAX(CASE WHEN member_id = 0 THEN value END) AS value, SUM(member_id != 0) AS members"
+            " FROM automation_vars WHERE guild_id = ? GROUP BY name ORDER BY name", (int(guild_id),)).fetchall()
+    return [dict(row) for row in rows]
+
+
+# ---------- waits ----------
+
+def add_pending(storage_path: Path, automation: dict[str, Any], run_at: datetime, steps: list[dict[str, Any]], event: dict[str, Any]) -> int:
+    ensure_tables(storage_path)
+    with connect(storage_path) as connection:
+        count = connection.execute("SELECT COUNT(*) FROM automation_pending WHERE guild_id = ?", (int(automation["guild_id"]),)).fetchone()[0]
+        if count >= MAX_PENDING_PER_GUILD:
+            raise AutomationError(f"This server already has {MAX_PENDING_PER_GUILD} automation runs waiting.")
+        cursor = connection.execute(
+            "INSERT INTO automation_pending (automation_id, guild_id, run_at, steps, event) VALUES (?, ?, ?, ?, ?)",
+            (int(automation["id"]), int(automation["guild_id"]), _iso(run_at), json.dumps(steps), json.dumps(event, default=str)),
+        )
+    return int(cursor.lastrowid)
+
+
+def take_due(storage_path: Path, now: datetime | None = None) -> list[dict[str, Any]]:
+    """Waits that are over, removed from the table as they are handed out."""
+    ensure_tables(storage_path)
+    with connect(storage_path) as connection:
+        rows = connection.execute("SELECT * FROM automation_pending WHERE run_at <= ? ORDER BY run_at LIMIT 200",
+                                  (_iso(now or datetime.now(timezone.utc)),)).fetchall()
+        if rows:
+            connection.execute(f"DELETE FROM automation_pending WHERE id IN ({','.join('?' * len(rows))})", [row["id"] for row in rows])
+    due = []
+    for row in rows:
+        entry = dict(row)
+        try:
+            entry["steps"], entry["event"] = json.loads(entry["steps"]), json.loads(entry["event"])
+        except ValueError:
+            continue
+        due.append(entry)
+    return due
+
+
+def pending_count(storage_path: Path, guild_id: int) -> dict[int, int]:
+    ensure_tables(storage_path)
+    with connect(storage_path) as connection:
+        rows = connection.execute("SELECT automation_id, COUNT(*) FROM automation_pending WHERE guild_id = ? GROUP BY automation_id", (int(guild_id),)).fetchall()
+    return {int(r[0]): int(r[1]) for r in rows}
 
 
 def set_enabled(storage_path: Path, guild_id: int, automation_id: int, enabled: bool) -> dict[str, Any] | None:

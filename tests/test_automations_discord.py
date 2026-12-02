@@ -153,3 +153,18 @@ def test_new_from_a_template_in_discord(storage):
     assert get_guild_settings(storage, guild.id)["automations_enabled"] is True
     choices = asyncio.run(cog._templates.callback(cog, interaction, "welcome role")) if hasattr(cog._templates, "callback") else asyncio.run(cog._templates(interaction, "welcome role"))
     assert any(choice.value == "auto-role" for choice in choices)
+
+
+def test_a_wait_is_picked_up_again_with_the_member_looked_up_fresh(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    cog = Automations(bot)
+    store.save(storage, guild.id, "Later", {"trigger": {"type": "member_join"}, "steps": [
+        {"type": "wait", "options": {"seconds": 3600}}, {"type": "add_role", "options": {"role": "1"}},
+        {"type": "send_message", "options": {"channel": "70", "content": "An hour ago {mention} joined"}}]}, mod.id)
+    first = asyncio.run(cog.engine.process(build_event("member_join", guild, member=sam)))[0]
+    assert first["status"] == "waiting" and low not in sam.roles
+    later = datetime.now(timezone.utc) + timedelta(hours=2)
+    assert asyncio.run(cog.resume_due(later)) == 1
+    assert low in sam.roles and channel.sent[0][0] == "An hour ago <@20> joined"
+    runs = store.runs(storage, guild.id, store.find(storage, guild.id, "Later")["id"])
+    assert [r["status"] for r in runs] == ["ok", "waiting"] and runs[0]["detail"]["resumed"] is True

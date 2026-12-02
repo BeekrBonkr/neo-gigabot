@@ -14,7 +14,7 @@ from typing import Any
 
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 
 from utils.automations import access, model, store, templates
 from utils.automations.engine import Engine, Event, StepError, link_facts
@@ -372,8 +372,52 @@ class Automations(commands.Cog):
         self.executor = DiscordExecutor(bot)
         self.engine = Engine(bot.storage_path, self.executor)
 
+    async def cog_load(self) -> None:
+        self._waits.start()
+
     async def cog_unload(self) -> None:
+        self._waits.cancel()
         self.engine.stop()
+
+    @tasks.loop(seconds=30)
+    async def _waits(self) -> None:
+        try:
+            await self.resume_due()
+        except Exception:  # noqa: BLE001 - one bad wait must not stop the others
+            LOGGER.exception("Resuming automation waits failed")
+
+    @_waits.before_loop
+    async def _wait_until_ready(self) -> None:
+        await self.bot.wait_until_ready()
+
+    def restore_event(self, guild: Any, saved: dict[str, Any]) -> Event:
+        """An event put aside by a Wait, with its Discord objects looked up again."""
+        ids = saved.get("ids", {})
+        member = guild.get_member(int(ids["member"])) if ids.get("member") else None
+        channel = (guild.get_channel(int(ids["channel"])) or guild.get_thread(int(ids["channel"]))) if ids.get("channel") else None
+        role = guild.get_role(int(ids["role"])) if ids.get("role") else None
+        facts = dict(saved.get("facts", {}))
+        if member is not None:
+            facts.update(member_facts(member, datetime.now(timezone.utc))[0])  # roles may have changed while it waited
+        objects = {"guild": guild, "member": member, "channel": channel, "role": role, "message": None, "message_id": ids.get("message")}
+        return Event(guild_id=guild.id, type=saved.get("type", ""), facts=facts, values=dict(saved.get("values", {})),
+                     objects={k: v for k, v in objects.items() if v is not None or k == "message"}, depth=int(saved.get("depth", 0)),
+                     summary=(saved.get("summary") or "") + " (after a wait)")
+
+    async def resume_due(self, now: datetime | None = None) -> int:
+        resumed = 0
+        for pending in store.take_due(self.bot.storage_path, now):
+            guild = self.bot.get_guild(pending["guild_id"])
+            automation = store.get(self.bot.storage_path, pending["guild_id"], pending["automation_id"]) if guild else None
+            if guild is None or automation is None:
+                continue  # the server or the automation is gone
+            event = self.restore_event(guild, pending["event"])
+            if not automation["active"] or not module_enabled(self.bot.storage_path, guild.id, MODULE):
+                store.log_run(self.bot.storage_path, automation, "skipped", event.summary, {"error": "It was switched off while it waited, so the rest didn't run."})
+                continue
+            await self.engine.resume(automation, event, pending["steps"])
+            resumed += 1
+        return resumed
 
     # ---------- turning Discord events into automation events ----------
 

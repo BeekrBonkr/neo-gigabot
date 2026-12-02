@@ -59,12 +59,20 @@ CATALOG: dict[str, list[tuple[str, str, str]]] = {
         ("nickname.before", "The old nickname", "Sammy"),
         ("nickname.after", "The new nickname", "Sam"),
     ],
+    "signal": [
+        ("signal.name", "The signal's name", "raid-suspected"),
+        ("signal.value", "The value sent with the signal", "3"),
+    ],
+    "values": [
+        ("var.NAME", "A value stored for the server (put its name in place of NAME)", "12"),
+        ("member.var.NAME", "A value stored for the member (put its name in place of NAME)", "3"),
+    ],
     "time": [
         ("time", "The time now (UTC), shown in each reader's own time zone", "<t:1767268800:t>"),
         ("date", "Today's date (UTC)", "2026-12-01"),
     ],
 }
-ALWAYS = ("server", "time")
+ALWAYS = ("server", "time", "values")
 HELPERS = ("random", "upper", "lower", "number")
 MAX_OUTPUT = 4000
 

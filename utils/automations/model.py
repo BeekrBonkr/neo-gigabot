@@ -105,6 +105,10 @@ TRIGGERS: dict[str, dict[str, Any]] = {
     "boost_start": {"label": "A member starts boosting", "group": "Members", "provides": ["member"], "fields": []},
     "boost_stop": {"label": "A member stops boosting", "group": "Members", "provides": ["member"], "fields": []},
     "nickname_changed": {"label": "A member changes nickname", "group": "Members", "provides": ["member", "nickname"], "fields": []},
+    "signal_received": {
+        "label": "A signal is fired", "group": "Automations", "provides": ["signal", "member", "channel"],
+        "fields": [field("signal", "Signal name", "name", required=True, help="Another automation fires it with a \"Fire a signal\" step.")],
+    },
 }
 
 # ---------- conditions ----------
@@ -145,6 +149,11 @@ CONDITIONS: dict[str, dict[str, Any]] = {
                 "fields": [field("days", "On these days", "choices", required=True,
                                  choices=["mon", "tue", "wed", "thu", "fri", "sat", "sun"]),
                            field("timezone", "Time zone", "timezone", default="UTC")]},
+    "variable": {"label": "A stored value", "group": "Values", "needs": None,
+                 "fields": [field("name", "Name", "name", required=True),
+                            field("scope", "Kept", "choice", default="server", choices=["server", "member"]),
+                            field("compare", "Is", "choice", default="eq", choices=["eq", "ne", "gt", "lt"]),
+                            field("value", "Value", "text", max=200)]},
     "chance": {"label": "By chance", "group": "Other", "needs": None,
                "fields": [field("percent", "Percent chance", "number", required=True, min=1, max=99)]},
 }
@@ -192,8 +201,28 @@ STEPS: dict[str, dict[str, Any]] = {
     "purge": {"label": "Clear recent messages", "group": "Channels", "bot": ["manage_messages", "read_message_history"],
               "editor": ["manage_messages"], "danger": "This can delete many messages automatically.",
               "fields": [field("channel", "Channel", "channel"), field("count", "How many", "number", required=True, min=1, max=100)]},
+    "if": {"label": "If ... otherwise ...", "group": "Flow", "bot": [], "editor": [],
+           "fields": [field("match", "How the conditions combine", "choice", default="all", choices=["all", "any"])]},
+    "wait": {"label": "Wait", "group": "Flow", "bot": [], "editor": [],
+             "fields": [field("seconds", "How long", "duration", required=True, min=60, max=7 * 24 * 3600, default=600)]},
+    "run_automation": {"label": "Run another automation", "group": "Flow", "bot": [], "editor": [],
+                       "fields": [field("automation", "Automation", "automation", required=True,
+                                        help="Its own conditions are checked, and it runs with the permissions of whoever saved it.")]},
+    "fire_signal": {"label": "Fire a signal", "group": "Flow", "bot": [], "editor": [],
+                    "fields": [field("signal", "Signal name", "name", required=True),
+                               field("value", "Value to send with it (optional)", "template", max=200)]},
+    "set_variable": {"label": "Store a value", "group": "Values", "bot": [], "editor": [],
+                     "fields": [field("name", "Name", "name", required=True),
+                                field("scope", "Keep it", "choice", default="server", choices=["server", "member"]),
+                                field("value", "Value", "template", max=200)]},
+    "change_variable": {"label": "Add to a counter", "group": "Values", "bot": [], "editor": [],
+                        "fields": [field("name", "Name", "name", required=True),
+                                   field("scope", "Keep it", "choice", default="server", choices=["server", "member"]),
+                                   field("amount", "Add (use a minus sign to take away)", "integer", required=True, min=-1000000, max=1000000, default=1)]},
     "stop": {"label": "Stop here", "group": "Flow", "bot": [], "editor": [], "fields": []},
 }
+FLOW_TYPES = ("if", "wait", "run_automation", "fire_signal", "set_variable", "change_variable", "stop")
+_NAME = re.compile(r"^[a-z0-9_-]{1,32}$")
 
 # Permissions everyone needs to build automations at all (Manage Server); the
 # panel's Modules area can stand in for it (utils/automations/access.py).
@@ -244,6 +273,27 @@ def _clean_value(spec: dict[str, Any], raw: Any, where: str) -> Any:
         if not low <= value <= high:
             raise RuleError(f"{label}: give a number from {low} to {high}.", where=where)
         return value
+    if kind == "integer":
+        text = str(raw).strip()
+        sign = -1 if text.startswith("-") else 1
+        digits = text.lstrip("+-")
+        if not is_digits(digits):
+            raise RuleError(f"{label}: give a whole number.", where=where)
+        value = sign * int(digits)
+        low, high = spec.get("min", -2**31), spec.get("max", 2**31)
+        if not low <= value <= high:
+            raise RuleError(f"{label}: give a number from {low} to {high}.", where=where)
+        return value
+    if kind == "name":
+        text = str(raw).strip().lower().replace(" ", "_")
+        if not _NAME.match(text):
+            raise RuleError(f"{label}: use up to 32 lowercase letters, numbers, - and _.", where=where)
+        return text
+    if kind == "automation":
+        text = str(raw).strip()
+        if not is_digits(text):
+            raise RuleError(f"{label}: choose one.", where=where)
+        return text
     if kind == "bool":
         return raw is True or str(raw).lower() in ("1", "true", "on", "yes")
     if kind == "choice":
@@ -331,6 +381,8 @@ def validate_steps(steps: Any, trigger_type: str, where: str = "steps", *, count
         if needs and needs not in have:
             raise RuleError(f"\"{spec['label']}\" needs a {needs}, and this trigger doesn't have one.", where=here)
         options = clean_options(spec, step.get("options"), here)
+        if options.get("scope") == "member" and "member" not in have:
+            raise RuleError("This trigger has no member to keep a value for.", where=f"{here}.scope")
         if step["type"] in ("send_message", "reply", "dm_member") and not (options.get("content") or options.get("embed_description") or options.get("embed_title")):
             raise RuleError("Write the message, or an embed title or text.", where=here)
         entry: dict[str, Any] = {"type": step["type"], "options": options}
@@ -342,7 +394,47 @@ def validate_steps(steps: Any, trigger_type: str, where: str = "steps", *, count
 
 
 # Step types with more than options (branches): type -> function adding keys.
-STEP_EXTRAS: dict[str, Any] = {}
+STEP_EXTRAS: dict[str, Any] = {}  # filled in below validate_rule
+
+
+def validate_conditions(conditions_raw: Any, trigger_type: str, where: str) -> list[dict[str, Any]]:
+    if not isinstance(conditions_raw, list):
+        raise RuleError("Conditions must be a list.", where=where)
+    if len(conditions_raw) > LIMITS["conditions_per_automation"]:
+        raise RuleError(f"An automation can have up to {LIMITS['conditions_per_automation']} conditions.", where=where)
+    have = provides(trigger_type)
+    conditions = []
+    for index, condition in enumerate(conditions_raw):
+        here = f"{where}.{index}"
+        if not isinstance(condition, dict) or condition.get("type") not in CONDITIONS:
+            raise RuleError("Choose what this condition checks.", where=here)
+        spec = CONDITIONS[condition["type"]]
+        if spec["needs"] and spec["needs"] not in have:
+            raise RuleError(f"\"{spec['label']}\" needs a {spec['needs']}, and this trigger doesn't have one.", where=here)
+        options = clean_options(spec, condition.get("options"), here)
+        _check_text_match(options, f"{here}.text")
+        if condition["type"] == "time_between" and options["start"] == options["end"]:
+            raise RuleError("The start and end hour can't be the same.", where=here)
+        if options.get("scope") == "member" and "member" not in have:
+            raise RuleError("This trigger has no member to keep a value for.", where=f"{here}.scope")
+        conditions.append({"type": condition["type"], "options": options})
+    return conditions
+
+
+def _if_extras(step: dict[str, Any], trigger_type: str, where: str, counter: list[int]) -> dict[str, Any]:
+    """An If step's conditions and its two branches. Branches can't hold another If."""
+    conditions = validate_conditions(step.get("conditions") or [], trigger_type, f"{where}.conditions")
+    if not conditions:
+        raise RuleError("Add a condition for this If step.", where=f"{where}.conditions")
+    branches = {}
+    for key in ("then", "otherwise"):
+        raw = step.get(key) or []
+        if any(isinstance(s, dict) and s.get("type") == "if" for s in raw if isinstance(raw, list)):
+            raise RuleError("An If step can't hold another If step. Use \"Run another automation\" for deeper logic.", where=f"{where}.{key}")
+        branches[key] = validate_steps(raw, trigger_type, f"{where}.{key}", counter=counter)
+    if not branches["then"] and not branches["otherwise"]:
+        raise RuleError("Add a step to at least one branch of this If step.", where=f"{where}.then")
+    return {"conditions": conditions, **branches}
 
 
 def validate_rule(rule: Any) -> dict[str, Any]:
@@ -358,25 +450,8 @@ def validate_rule(rule: Any) -> dict[str, Any]:
     trigger_type = trigger["type"]
     trigger_options = clean_options(TRIGGERS[trigger_type], trigger.get("options"), "trigger")
     _check_text_match(trigger_options, "trigger.text")
-    conditions_raw = rule.get("conditions") or []
-    if not isinstance(conditions_raw, list):
-        raise RuleError("Conditions must be a list.", where="conditions")
-    if len(conditions_raw) > LIMITS["conditions_per_automation"]:
-        raise RuleError(f"An automation can have up to {LIMITS['conditions_per_automation']} conditions.", where="conditions")
     have = provides(trigger_type)
-    conditions = []
-    for index, condition in enumerate(conditions_raw):
-        here = f"conditions.{index}"
-        if not isinstance(condition, dict) or condition.get("type") not in CONDITIONS:
-            raise RuleError("Choose what this condition checks.", where=here)
-        spec = CONDITIONS[condition["type"]]
-        if spec["needs"] and spec["needs"] not in have:
-            raise RuleError(f"\"{spec['label']}\" needs a {spec['needs']}, and this trigger doesn't have one.", where=here)
-        options = clean_options(spec, condition.get("options"), here)
-        _check_text_match(options, f"{here}.text")
-        if condition["type"] == "time_between" and options["start"] == options["end"]:
-            raise RuleError("The start and end hour can't be the same.", where=here)
-        conditions.append({"type": condition["type"], "options": options})
+    conditions = validate_conditions(rule.get("conditions") or [], trigger_type, "conditions")
     steps = validate_steps(rule.get("steps"), trigger_type)
     if not steps:
         raise RuleError("Add at least one step.", where="steps")
@@ -481,3 +556,6 @@ def summary(rule: dict[str, Any], names: dict[str, str] | None = None) -> str:
         parts.append(label)
     more = len(rule.get("steps", [])) - 4
     return text + ": " + ", then ".join(parts) + (f" (+{more} more)" if more > 0 else "") + "."
+
+
+STEP_EXTRAS["if"] = _if_extras

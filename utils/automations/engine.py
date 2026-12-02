@@ -16,7 +16,7 @@ import re
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
@@ -47,6 +47,10 @@ class StepError(Exception):
 
 class Stop(Exception):
     """The rest of the run is skipped (a Stop step)."""
+
+
+class Waiting(Stop):
+    """The rest of the run was put aside by a Wait step."""
 
 
 class Executor(Protocol):
@@ -101,6 +105,8 @@ def trigger_matches(rule: dict[str, Any], event: Event) -> bool:
     if options.get("emoji") and options["emoji"] != facts.get("emoji"):
         return False
     if options.get("message_id") and str(options["message_id"]) != str(facts.get("message_id")):
+        return False
+    if options.get("signal") and options["signal"] != facts.get("signal"):
         return False
     return True
 
@@ -161,6 +167,19 @@ def check_condition(condition: dict[str, Any], facts: dict[str, Any], now: datet
         local = now.astimezone(ZoneInfo(options.get("timezone") or "UTC"))
         day = WEEKDAYS[local.weekday()]
         return day in options["days"], f"it is {day}"
+    if kind == "variable":
+        stored = facts.get("vars", {}).get(options.get("scope", "server"), {})
+        actual = stored.get(options["name"], "")
+        wanted, compare = options.get("value") or "", options.get("compare", "eq")
+        try:
+            left, right = float(actual or 0), float(wanted or 0)
+            numeric = True
+        except ValueError:
+            left, right, numeric = actual, wanted, False
+        if compare in ("gt", "lt") and not numeric:
+            return False, f"{options['name']} is {actual or 'not set'}, not a number"
+        passed = {"eq": left == right, "ne": left != right, "gt": numeric and left > right, "lt": numeric and left < right}[compare]
+        return passed, f"{options['name']} is {actual or 'not set'}"
     if kind == "chance":
         roll = rng.randint(1, 100)
         return roll <= options["percent"], f"rolled {roll}"
@@ -246,10 +265,11 @@ class Limits:
 
 
 class Text:
-    """Fills in a step's text from the event's variables."""
+    """Fills in a step's text from the event's variables (read live, so a
+    value stored by an earlier step shows up in later ones)."""
 
-    def __init__(self, event: Event, rng: random.Random, extra: dict[str, Any] | None = None) -> None:
-        self.values = {**event.values, **(extra or {})}
+    def __init__(self, event: Event, rng: random.Random) -> None:
+        self.values = event.values
         self.rng = rng
 
     def __call__(self, template: str) -> str:
@@ -345,32 +365,61 @@ class Engine:
                 return self._log(automation, event, "paused", {"error": reason})
             if refusal:
                 return self._log(automation, event, "skipped", {"error": refusal})
+        self.load_values(automation, event)
         passed, checks = (True, []) if skip_conditions else conditions_pass(rule, event.facts, self.now(), self.rng)
         if not passed:
             return self._log(automation, event, "skipped", {"conditions": checks}, dry=dry)
         if not dry:
             self.limits.arm(automation, event.facts)
+        return await self._steps(automation, event, rule["steps"], {"conditions": checks}, dry=dry)
+
+    async def _steps(self, automation: dict[str, Any], event: Event, steps: list[dict[str, Any]], detail: dict[str, Any], *, dry: bool) -> dict[str, Any]:
         results: list[dict[str, Any]] = []
         status = "ok"
         try:
-            await self.run_steps(rule["steps"], automation, event, results, dry=dry)
+            await self.run_steps(steps, automation, event, results, dry=dry)
+        except Waiting:
+            status = "waiting"
         except Stop:
             pass
         except StepError:
             status = "failed"
-        return self._log(automation, event, status, {"conditions": checks, "steps": results}, dry=dry)
+        return self._log(automation, event, status, {**detail, "steps": results}, dry=dry)
+
+    async def resume(self, automation: dict[str, Any], event: Event, steps: list[dict[str, Any]]) -> dict[str, Any]:
+        """Go on with the steps a Wait put aside."""
+        problem = self.executor.editor_problem(automation, event)
+        if problem:
+            await self._pause(automation, problem)
+            return self._log(automation, event, "paused", {"error": problem})
+        self.load_values(automation, event)
+        return await self._steps(automation, event, steps, {"resumed": True}, dry=False)
+
+    def load_values(self, automation: dict[str, Any], event: Event) -> None:
+        """Stored values, for text ({var.x}, {member.var.x}) and conditions."""
+        if not store.variable_names(automation["rule"]):
+            return
+        stored = store.get_values(self.storage_path, event.guild_id, event.facts.get("member_id"))
+        event.facts["vars"] = stored
+        for name, value in stored["server"].items():
+            event.values[f"var.{name}"] = value
+        for name, value in stored["member"].items():
+            event.values[f"member.var.{name}"] = value
 
     async def run_steps(self, steps: list[dict[str, Any]], automation: dict[str, Any], event: Event,
-                        results: list[dict[str, Any]], *, dry: bool = False) -> None:
+                        results: list[dict[str, Any]], *, dry: bool = False, tail: list[dict[str, Any]] | None = None) -> None:
+        """Run steps in order. `tail` is what comes after them (when these are
+        a branch), which a Wait has to put aside too."""
         text = Text(event, self.rng)
-        for step in steps:
+        for index, step in enumerate(steps):
             label = model.STEPS.get(step["type"], {}).get("label", step["type"])
             if step["type"] == "stop":
                 results.append({"type": "stop", "label": label, "ok": True, "result": "Stopped here"})
                 raise Stop
             flow = FLOW_STEPS.get(step["type"])
             if flow is not None:
-                await flow(self, step, automation, event, results, dry)
+                rest = list(steps[index + 1:]) + list(tail or [])
+                await flow(self, step, automation, event, results, dry, rest, text)
                 continue
             if dry:
                 results.append({"type": step["type"], "label": label, "ok": True, "result": self.executor.describe(step, event, automation, text)})
@@ -403,5 +452,120 @@ class Engine:
         return entry
 
 
+def snapshot(event: Event) -> dict[str, Any]:
+    """An event as plain data, to pick up again after a Wait."""
+    objects = event.objects
+    return {
+        "type": event.type, "summary": event.summary, "depth": event.depth, "values": event.values,
+        "facts": {k: v for k, v in event.facts.items() if k not in ("vars",) and not isinstance(v, datetime)},
+        "ids": {key: getattr(objects.get(key), "id", None) for key in ("member", "channel", "role")} | {"message": objects.get("message_id")},
+    }
+
+
+def _child(event: Event, kind: str, extra_values: dict[str, Any] | None = None, extra_facts: dict[str, Any] | None = None, summary: str = "") -> Event:
+    return Event(guild_id=event.guild_id, type=kind, facts={**event.facts, **(extra_facts or {})}, values={**event.values, **(extra_values or {})},
+                 objects=dict(event.objects), by_bot=False, depth=event.depth + 1, summary=summary or event.summary)
+
+
+async def _flow_if(engine: Engine, step, automation, event, results, dry, rest, text) -> None:
+    passed, checks = conditions_pass({"conditions": step.get("conditions", []), "match": step["options"].get("match", "all")},
+                                     event.facts, engine.now(), engine.rng)
+    why = "; ".join(f"{'yes' if c['passed'] else 'no'}: {c['label'].lower()} ({c['why']})" for c in checks)
+    branch = step.get("then" if passed else "otherwise") or []
+    results.append({"type": "if", "label": "If", "ok": True, "result": f"{'Yes' if passed else 'No'}, so {'the first' if passed else 'the otherwise'} branch ({why})"[:300]})
+    await engine.run_steps(branch, automation, event, results, dry=dry, tail=rest)
+
+
+async def _flow_wait(engine: Engine, step, automation, event, results, dry, rest, text) -> None:
+    from utils.automations.variables import ago  # here: variables imports nothing from the engine, but keep the top light
+
+    seconds = int(step["options"]["seconds"])
+    if dry:
+        results.append({"type": "wait", "label": "Wait", "ok": True, "result": f"Would wait {ago(seconds)}, then go on"})
+        return
+    if not rest:
+        results.append({"type": "wait", "label": "Wait", "ok": True, "result": "Nothing comes after this wait"})
+        return
+    try:
+        store.add_pending(engine.storage_path, automation, engine.now() + timedelta(seconds=seconds), rest, snapshot(event))
+    except store.AutomationError as exc:
+        results.append({"type": "wait", "label": "Wait", "ok": False, "result": str(exc)})
+        raise StepError(str(exc)) from exc
+    results.append({"type": "wait", "label": "Wait", "ok": True, "result": f"Waiting {ago(seconds)}; the {len(rest)} step{'s' if len(rest) != 1 else ''} after this run then"})
+    raise Waiting
+
+
+async def _flow_run(engine: Engine, step, automation, event, results, dry, rest, text) -> None:
+    label = "Run another automation"
+    target = store.get(engine.storage_path, event.guild_id, int(step["options"]["automation"]))
+    if target is None:
+        results.append({"type": "run_automation", "label": label, "ok": False, "result": "That automation doesn't exist any more."})
+        raise StepError("missing")
+    if dry:
+        results.append({"type": "run_automation", "label": label, "ok": True, "result": f"Would run {target['name']} (its own conditions apply)"})
+        return
+    if not target["active"]:
+        results.append({"type": "run_automation", "label": label, "ok": False, "result": f"{target['name']} is switched off or paused."})
+        raise StepError("off")
+    if event.depth + 1 >= model.LIMITS["chain_depth"]:
+        results.append({"type": "run_automation", "label": label, "ok": False, "result": f"Stopped: automations started each other {model.LIMITS['chain_depth']} levels deep."})
+        raise StepError("depth")
+    child = _child(event, event.type, summary=f"Run by {automation['name']}")
+    outcome = await engine.run(target, child)
+    results.append({"type": "run_automation", "label": label, "ok": outcome["status"] in ("ok", "skipped", "waiting"),
+                    "result": f"Ran {target['name']}: {outcome['status']}"})
+
+
+async def _flow_signal(engine: Engine, step, automation, event, results, dry, rest, text) -> None:
+    name, value = step["options"]["signal"], text(step["options"].get("value") or "")
+    label = "Fire a signal"
+    listeners = [a for a in store.listening(engine.storage_path, event.guild_id, "signal_received") if a["rule"]["trigger"]["options"].get("signal") == name]
+    if dry:
+        results.append({"type": "fire_signal", "label": label, "ok": True, "result": f"Would fire {name}, which {len(listeners)} automation{'s' if len(listeners) != 1 else ''} listen{'s' if len(listeners) == 1 else ''} for"})
+        return
+    if event.depth + 1 >= model.LIMITS["chain_depth"]:
+        results.append({"type": "fire_signal", "label": label, "ok": False, "result": f"Stopped: automations started each other {model.LIMITS['chain_depth']} levels deep."})
+        raise StepError("depth")
+    child = _child(event, "signal_received", {"signal.name": name, "signal.value": value}, {"signal": name}, summary=f"Signal {name} from {automation['name']}")
+    outcomes = await engine.process(child)
+    ran = sum(1 for o in outcomes if o["status"] in ("ok", "waiting"))
+    results.append({"type": "fire_signal", "label": label, "ok": True, "result": f"Fired {name}: {ran} of {len(listeners)} listening automation{'s' if len(listeners) != 1 else ''} ran"})
+
+
+async def _flow_value(engine: Engine, step, automation, event, results, dry, rest, text) -> None:
+    options = step["options"]
+    name, scope = options["name"], options.get("scope", "server")
+    member_id = event.facts.get("member_id") if scope == "member" else None
+    label = model.STEPS[step["type"]]["label"]
+    if scope == "member" and not member_id:
+        results.append({"type": step["type"], "label": label, "ok": False, "result": "There is no member to keep this value for."})
+        raise StepError("member")
+    stored = event.facts.setdefault("vars", {"server": {}, "member": {}}).setdefault(scope, {})
+    if step["type"] == "set_variable":
+        value = text(options.get("value") or "")
+    else:
+        try:
+            current = float(stored.get(name) or 0)
+        except ValueError:
+            current = 0
+        total = current + int(options["amount"])
+        value = str(int(total)) if total == int(total) else str(total)
+    shown = f"{'member ' if scope == 'member' else ''}value {name} = {value}"
+    if dry:
+        results.append({"type": step["type"], "label": label, "ok": True, "result": f"Would set {shown}"})
+    else:
+        try:
+            store.set_value(engine.storage_path, event.guild_id, member_id, name, value)
+        except store.AutomationError as exc:
+            results.append({"type": step["type"], "label": label, "ok": False, "result": str(exc)})
+            raise StepError(str(exc)) from exc
+        results.append({"type": step["type"], "label": label, "ok": True, "result": f"Set {shown}"})
+    stored[name] = value
+    event.values[("member.var." if scope == "member" else "var.") + name] = value
+
+
 # Steps the engine carries out itself (branches, waits, chaining): type -> coroutine function.
-FLOW_STEPS: dict[str, Any] = {}
+FLOW_STEPS: dict[str, Any] = {
+    "if": _flow_if, "wait": _flow_wait, "run_automation": _flow_run, "fire_signal": _flow_signal,
+    "set_variable": _flow_value, "change_variable": _flow_value,
+}
