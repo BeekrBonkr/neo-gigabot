@@ -93,7 +93,7 @@ old bot's data (see [Migrating from legacy gigabot](#migrating-from-legacy-gigab
 - **Warnings** with history (`/warnings view|remove|clear`) and optional auto-escalation
   (mute/kick/ban at N warnings, optionally only counting recent ones)
 - Role hierarchy enforced everywhere: mods can't act on (or warn) members ranked at/above them
-- Mass tools: `/role` (add/remove for everyone), `/autorole` (+ apply now), `/prune`
+- Mass tools: `/role` (add/remove for everyone), `/prune`. Auto roles for new members are automations (the "Give new members a role" template); `/autorole` only points there now
 - Channel tools: `/purge`, `/clean`, `/lock`, `/unlock`, `/say`, `/nick`
 - **Automod**: known scam links, known scam messages, invite links, banned words, mass mentions, the same message
   posted in several channels (every copy is removed) and message spam, each
@@ -139,6 +139,7 @@ old bot's data (see [Migrating from legacy gigabot](#migrating-from-legacy-gigab
 - **Sticky messages** (`/stick`, `/stickembed`, `/stickslow`, `/stickstop`, `/stickstart`,
   `/stickremove`, `/getstickies`): a message kept at the bottom of a channel
 - **Scheduled messages** (`/schedule add|list|remove`): announcements at a set time, once or on repeat
+- **Automations** (`/automation list|toggle|log|test`, built on the website): when something happens (a message, a join, a role change, a reaction), check some conditions and do a list of steps. Off until a server turns the module on; steps run with the permissions of whoever last saved them
 - **Temporary voice channels**: joining a hub channel creates a voice channel of your own
 - **Activity log**: message edits/deletes, joins/leaves, role/channel/voice changes to a
   log channel, with per-channel and per-user ignores
@@ -151,7 +152,7 @@ old bot's data (see [Migrating from legacy gigabot](#migrating-from-legacy-gigab
 
 ### ⚙️ Per-server configuration — `/settings`
 One admin-only interactive dashboard (no memorizing subcommands) covering:
-bot channels, disabled commands, activity log, moderation (autoroles, sticky roles,
+bot channels, disabled commands, activity log, moderation (sticky roles,
 warning escalation), mod log, welcome/leave, starboard, and music. Settings live in SQLite
 and survive the bot being kicked and re-invited.
 

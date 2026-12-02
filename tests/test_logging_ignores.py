@@ -162,6 +162,7 @@ def test_tree_check_blocks_disabled_command(storage: Path) -> None:
     stub.storage_path = storage
     stub.embeds.error_interaction = AsyncMock()
     stub.command_gate = lambda *args, **kwargs: GigaBot.command_gate(stub, *args, **kwargs)
+    stub.get_cog = lambda name: None  # no Automations cog: nothing blocks before a command
 
     def _interaction(command_name: str, qualified: str | None = None) -> MagicMock:
         interaction = MagicMock()

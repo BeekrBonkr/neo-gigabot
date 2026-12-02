@@ -144,6 +144,8 @@ DEFAULT_GUILD_SETTINGS: dict[str, Any] = {
     "reactionroles_enabled": True,
     "schedules_enabled": True,
     "snipe_enabled": True,
+    # Automations (utils/automations/) start off: they act on their own.
+    "automations_enabled": False,
 }
 
 # Modules that are a single command: module switch -> that command.
@@ -156,7 +158,7 @@ COMMAND_MODULE_FLAGS: dict[str, str] = {"snipe": "snipe_enabled"}
 MODULE_TRIGGERS: dict[str, tuple[str, ...]] = {
     "welcome_enabled": ("welcome_channel_ids", "welcome_dm_message"),
     "leave_enabled": ("leave_channel_ids", "leave_message"),
-    "member_roles_enabled": ("autoroles", "sticky_roles"),
+    "member_roles_enabled": ("autoroles", "sticky_roles"),  # autoroles: retired, kept so old servers keep their switch
     "automod_enabled": ("automod_scam_action", "automod_scampost_action", "automod_scam_alerts", "automod_invites_action", "automod_words_action", "automod_mentions_action", "automod_crosspost_action", "automod_spam_action"),
     "raid_protection_enabled": ("antiraid_enabled", "antiraid_min_account_age_days"),
     "verify_enabled": ("verify_role_id",),

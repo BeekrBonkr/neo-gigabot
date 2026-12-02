@@ -9,7 +9,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from discord import app_commands
 
 from cogs.panel_bridge import PanelBridge, SettingsValidationError, _stringify_ids, validate_settings
-from utils.settings import DEFAULT_GUILD_SETTINGS, get_default_settings, get_guild_settings
+from utils.settings import DEFAULT_GUILD_SETTINGS, get_default_settings, get_guild_settings, update_guild_settings
 from utils.warnings import add_warning, list_warnings
 
 TOKEN = "t" * 40
@@ -85,11 +85,14 @@ def test_requests_without_the_token_are_rejected(storage):
 
 
 def test_settings_round_trip_updates_the_bot_cache(storage):
+    update_guild_settings(storage, 42, {"autoroles": [5]})  # from before auto roles moved to Automations
+
     async def run():
         async with _client(storage) as client:
             current = (await (await client.get("/v1/guilds/42/settings", headers=AUTH)).json())["settings"]
             current["music_default_volume"] = 80
-            current["autoroles"] = ["1108208007449423885"]
+            current["welcome_channel_ids"] = ["1108208007449423885"]
+            current["autoroles"] = ["1108208007449423886"]  # retired: the stored value stays
             response = await client.put("/v1/guilds/42/settings", headers=AUTH, json={"settings": current})
             assert response.status == 200
             body = await response.json()
@@ -102,7 +105,8 @@ def test_settings_round_trip_updates_the_bot_cache(storage):
     asyncio.run(run())
     saved = get_guild_settings(storage, 42)
     assert saved["music_default_volume"] == 80
-    assert saved["autoroles"] == [1108208007449423885]
+    assert saved["welcome_channel_ids"] == [1108208007449423885]
+    assert saved["autoroles"] == [5]
     assert saved["warn_action"] == "none"
 
 
@@ -489,7 +493,7 @@ def test_music_actions_do_what_the_commands_do(storage):
 
 
 def test_autoplay_is_switched_from_the_web_by_those_who_manage_the_server(storage):
-    from utils.settings import get_guild_settings
+    from utils.settings import get_guild_settings, update_guild_settings
 
     make_client, _, _ = _music_world(storage)
 
@@ -562,6 +566,10 @@ def test_command_catalogue_has_categories_parameters_and_permissions(storage):
     assert by_name["ping"]["category"] == "fun" and by_name["ping"]["requires"] == []
     assert by_name["owner restart"]["category"] == "owner"
     assert by_name["Set Image Source"]["kind"] == "menu" and by_name["Set Image Source"]["category"] == "images"
+    # which commands also work for people who added the bot to their own account
+    assert by_name["ping"]["user_app"] is True and by_name["kick"]["user_app"] is False and by_name["owner restart"]["user_app"] is False
+    assert by_name["Set Image Source"]["user_app"] is True
+    assert by_name["kick"]["example"].startswith("/kick user:@") and by_name["owner restart"]["example"] is None
     assert [c["key"] for c in body["categories"]][:4] == ["fun", "images", "audio", "music"]
 
 

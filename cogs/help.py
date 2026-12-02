@@ -53,11 +53,11 @@ CATEGORY_DEFS: Final[list[tuple[str, str, str, list[str]]]] = [
         "Moderation",
         [
             "kick", "ban", "tempban", "unban", "mute", "unmute", "warn", "warnings",
-            "purge", "clean", "lock", "unlock", "prune", "role", "autorole",
+            "purge", "clean", "lock", "unlock", "prune", "role",
             "nick", "poll", "say", "modhistory", "note", "softban", "slowmode", "lockdown", "verification", "honeypot",
         ],
     ),
-    ("community", "💬", "Community", ["suggest", "suggestion", "tag", "tags", "form", "schedule", "stick", "stickembed", "stickslow", "stickstop", "stickstart", "stickremove", "getstickies"]),
+    ("community", "💬", "Community", ["suggest", "suggestion", "tag", "tags", "form", "schedule", "automation", "stick", "stickembed", "stickslow", "stickstop", "stickstart", "stickremove", "getstickies"]),
     ("reactionroles", "🎭", "Reaction Roles & Role Menus", ["reactionrole", "rolemenu"]),
     ("settings", "⚙️", "Server Settings", ["settings"]),
     ("info", "ℹ️", "Info & Support", ["about", "whatsnew", "userinfo", "feedback"]),

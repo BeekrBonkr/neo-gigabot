@@ -17,6 +17,7 @@ from typing import Any
 
 import discord
 
+from utils.automations import hooks
 from utils import appeals as appeal_store
 from utils import forms
 from utils import tempbans as tempban_store
@@ -198,6 +199,7 @@ class FormsService:
         notified = await self.announce(guild, form, response)
         if not test:
             await self.run_actions(guild, form, response, "submit")
+            hooks.form_submitted(self.bot, guild, form, user_id)
         return {"response_id": new_id, "edited": False, "notified": notified}
 
     def who(self, form: dict[str, Any], response: dict[str, Any], *, mention: bool = True) -> str:

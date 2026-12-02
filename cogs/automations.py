@@ -1,0 +1,1002 @@
+"""Automations in Discord: the listeners that turn Discord events into
+automation events, the executor that carries steps out, and /automation.
+
+Building happens on the website; Discord gets listing, switching on and off,
+the run log and a test run. The engine itself is in utils/automations/.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+import discord
+from discord import app_commands
+from discord.ext import commands, tasks
+
+from utils.automations import access, model, store, templates
+from utils.automations import commands as command_catalog
+from utils.automations import hooks
+from utils.automations.engine import Engine, Event, StepError, link_facts
+from utils.automations.variables import ago
+from utils.modules import module_enabled
+from utils.settings import get_guild_settings, get_logging_channel_id, get_mod_log_channel_id, update_guild_settings
+from utils.website import site_link
+
+LOGGER = logging.getLogger(__name__)
+MODULE = "automations"
+# How long a change the bot made itself (a role it gave) is remembered, so the
+# Discord event it causes doesn't start automations again.
+OWN_ACTION_SECONDS = 15
+STATUS_ICONS = {"ok": "✅", "failed": "❌", "skipped": "⏭️", "paused": "⏸️", "stopped": "🛑"}
+
+
+def _plain(name: str) -> str:
+    return discord.utils.escape_mentions(discord.utils.escape_markdown(str(name)))
+
+
+def member_facts(member: Any, now: datetime) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(facts, variables) for a member."""
+    created, joined = getattr(member, "created_at", None), getattr(member, "joined_at", None)
+    facts = {
+        "member_id": member.id,
+        "member_role_ids": [role.id for role in getattr(member, "roles", [])],
+        "member_created_at": created, "member_joined_at": joined,
+        "member_bot": bool(getattr(member, "bot", False)),
+        "member_boosting": getattr(member, "premium_since", None) is not None,
+    }
+    avatar = getattr(member, "display_avatar", None)
+    values = {
+        "mention": member.mention, "member": member.mention, "member.mention": member.mention,
+        "member.name": _plain(getattr(member, "display_name", member.name)), "name": _plain(getattr(member, "display_name", member.name)),
+        "member.username": _plain(member.name), "user": _plain(member.name), "member.id": str(member.id),
+        "member.avatar": getattr(avatar, "url", "") if avatar else "",
+        "member.created_ago": ago((now - created).total_seconds()) if created else "",
+        "member.joined_ago": ago((now - joined).total_seconds()) if joined else "",
+    }
+    return facts, values
+
+
+def channel_facts(channel: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    if channel is None:
+        return {}, {}
+    parent = getattr(channel, "parent", None)  # a thread's channel
+    category = getattr(parent or channel, "category_id", None)
+    return (
+        {"channel_id": channel.id, "category_id": category, "parent_id": getattr(parent, "id", None)},
+        {"channel": getattr(channel, "mention", f"<#{channel.id}>"), "channel.name": _plain(getattr(channel, "name", "")), "channel.id": str(channel.id)},
+    )
+
+
+def guild_values(guild: Any, now: datetime) -> dict[str, Any]:
+    count = f"{getattr(guild, 'member_count', 0) or 0:,}"
+    return {"server": _plain(guild.name), "server.name": _plain(guild.name), "server.id": str(guild.id), "count": count,
+            "server.members": count, "time": f"<t:{int(now.timestamp())}:t>", "date": now.strftime("%Y-%m-%d")}
+
+
+def build_event(kind: str, guild: Any, *, member: Any = None, channel: Any = None, message: Any = None, content: str | None = None,
+                emoji: str | None = None, role: Any = None, message_id: int | None = None, by_bot: bool = False,
+                extra_values: dict[str, Any] | None = None, now: datetime | None = None) -> Event:
+    now = now or datetime.now(timezone.utc)
+    facts: dict[str, Any] = {}
+    values = guild_values(guild, now)
+    objects: dict[str, Any] = {"guild": guild}
+    if member is not None:
+        member_f, member_v = member_facts(member, now)
+        facts.update(member_f)
+        values.update(member_v)
+        objects["member"] = member
+    if channel is not None:
+        channel_f, channel_v = channel_facts(channel)
+        facts.update(channel_f)
+        values.update(channel_v)
+        objects["channel"] = channel
+    if message is not None or message_id is not None:
+        text = content if content is not None else (getattr(message, "content", "") or "")
+        mid = getattr(message, "id", None) or message_id
+        attachments = len(getattr(message, "attachments", []) or [])
+        facts.update({"content": text, "message_id": mid, "has_attachment": attachments > 0, **link_facts(text)})
+        values.update({"message.content": text, "message.id": str(mid), "message.attachments": str(attachments),
+                       "message.link": f"https://discord.com/channels/{guild.id}/{getattr(channel, 'id', 0)}/{mid}"})
+        objects["message"] = message
+        objects["message_id"] = mid
+    if emoji is not None:
+        facts["emoji"] = emoji
+        values["emoji"] = emoji
+    if role is not None:
+        facts["role_id"] = role.id
+        values.update({"role": _plain(role.name), "role.name": _plain(role.name), "role.id": str(role.id)})
+        objects["role"] = role
+    values.update(extra_values or {})
+    who = getattr(member, "display_name", None) or getattr(member, "name", None)
+    summary = model.TRIGGERS.get(kind, {}).get("label", kind) + (f": {who}" if who else "")
+    if channel is not None and getattr(channel, "name", None):
+        summary += f" in #{channel.name}"
+    if role is not None:
+        summary += f" ({role.name})"
+    return Event(guild_id=guild.id, type=kind, facts=facts, values=values, objects=objects, by_bot=by_bot, summary=summary[:300])
+
+
+def sample_event(automation: dict[str, Any], guild: Any, member: Any, channel: Any) -> Event:
+    """An event as if `member` had just set the trigger off in `channel`."""
+    trigger = automation["rule"]["trigger"]
+    provides = model.provides(trigger["type"])
+    role = None
+    if "role" in provides:
+        wanted = trigger["options"].get("roles") or []
+        role = guild.get_role(int(wanted[0])) if wanted else None
+        role = role or getattr(member, "top_role", None)
+    sample_text = trigger["options"].get("text") if trigger["options"].get("match") != "regex" else ""
+    event = build_event(
+        trigger["type"], guild, member=member if "member" in provides else None, channel=channel if "channel" in provides or "message" in provides else None,
+        message=None, message_id=getattr(channel, "last_message_id", None) or 0 if "message" in provides else None,
+        content=(sample_text or "This is a test message.") if "message" in provides else None,
+        emoji=trigger["options"].get("emoji") or "⭐" if "emoji" in provides else None, role=role,
+    )
+    event.objects["message_id"] = None  # a test never acts on someone's real message
+    if trigger["type"].startswith("command_"):
+        facts, values = command_catalog.sample_context(trigger["options"].get("command") or "", trigger["options"].get("result"),
+                                                       before=trigger["type"] == "command_before")
+        event.facts.update(facts)
+        event.values.update(values)
+        event.values.setdefault("command.where", "any channel")
+    event.summary = f"Test by {getattr(member, 'display_name', member)}"
+    return event
+
+
+BUTTON_STYLES = {"primary": discord.ButtonStyle.primary, "secondary": discord.ButtonStyle.secondary,
+                 "success": discord.ButtonStyle.success, "danger": discord.ButtonStyle.danger}
+
+
+class AutomationButton(discord.ui.DynamicItem[discord.ui.Button], template=r"gauto:(?P<automation_id>\d+)"):
+    """A button an automation posted. It carries the automation's ID, so it
+    keeps working after a restart and for as long as the automation exists."""
+
+    def __init__(self, automation_id: int, options: dict[str, Any] | None = None) -> None:
+        options = options or {}
+        super().__init__(discord.ui.Button(label=(options.get("label") or "Press me")[:80], emoji=options.get("button_emoji") or None,
+                                           style=BUTTON_STYLES.get(options.get("style"), discord.ButtonStyle.primary),
+                                           custom_id=f"gauto:{automation_id}"))
+        self.automation_id = automation_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match: re.Match[str]) -> "AutomationButton":
+        return cls(int(match["automation_id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        cog = interaction.client.get_cog("Automations")
+        if cog is not None:
+            await cog.pressed(interaction, self.automation_id)
+
+
+def button_message(automation: dict[str, Any], guild: Any) -> tuple[str | None, discord.ui.View]:
+    """What the bot posts for a button automation: its text and the button."""
+    options = automation["rule"]["trigger"]["options"]
+    view = discord.ui.View(timeout=None)
+    view.add_item(AutomationButton(automation["id"], options))
+    from utils.automations.variables import render  # the server's name and count can go in the text
+
+    text = render(options.get("message") or "", guild_values(guild, datetime.now(timezone.utc)))
+    return text[:2000] or None, view
+
+
+async def post_button(automation: dict[str, Any], guild: Any, channel: Any) -> Any:
+    permissions = channel.permissions_for(guild.me) if guild.me else discord.Permissions.none()
+    if not (permissions.view_channel and permissions.send_messages):
+        raise StepError(f"The bot can't post in #{channel.name}.")
+    content, view = button_message(automation, guild)
+    try:
+        return await channel.send(content=content, view=view, allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException as exc:
+        raise StepError(f"Discord refused: {exc.text or exc.status}") from exc
+
+
+class DiscordExecutor:
+    """Carries steps out in Discord, describes them for dry runs, and checks
+    the permissions of whoever saved the automation (utils/automations/engine.py Executor)."""
+
+    def __init__(self, bot: commands.Bot) -> None:
+        self.bot = bot
+        self._renames: dict[int, list[float]] = {}
+        self._own: dict[tuple, float] = {}
+
+    def remember_own(self, *key: Any) -> None:
+        now = time.monotonic()
+        self._own[key] = now + OWN_ACTION_SECONDS
+        if len(self._own) > 5000:
+            self._own = {k: v for k, v in self._own.items() if v > now}
+
+    def was_own(self, *key: Any) -> bool:
+        return self._own.get(key, 0) > time.monotonic()
+
+    def editor_problem(self, automation: dict[str, Any], event: Event) -> str | None:
+        guild = event.objects.get("guild") or self.bot.get_guild(event.guild_id)
+        if guild is None:
+            return "The bot is not in this server any more."
+        return access.runtime_problem(self.bot.storage_path, guild, automation)
+
+    async def paused(self, automation: dict[str, Any], reason: str) -> None:
+        guild = self.bot.get_guild(automation["guild_id"])
+        if guild is None:
+            return
+        channel_id = get_mod_log_channel_id(self.bot.storage_path, guild.id) or get_logging_channel_id(self.bot.storage_path, guild.id)
+        channel = guild.get_channel(channel_id) if channel_id else None
+        if channel is None:
+            return
+        where = site_link(self.bot, "the website", f"/app/{guild.id}/automations")
+        text = f"**{_plain(automation['name'])}** was paused: {reason}\nFix it and switch it back on with `/automation toggle`" + (f" or on {where}." if where else ".")
+        try:
+            await channel.send(embed=self.bot.embeds.warning_embed("Automation Paused", text))
+        except discord.HTTPException:
+            pass
+
+    def _mentions(self, step: dict[str, Any], event: Event) -> discord.AllowedMentions:
+        """Only the member the automation is about can be pinged, unless the
+        step lets the admin's own @everyone and role mentions through."""
+        member = event.objects.get("member")
+        ping = bool(step["options"].get("ping_roles"))
+        return discord.AllowedMentions(everyone=ping, roles=ping, users=[member] if member is not None else False, replied_user=True)
+
+    @staticmethod
+    def _message_parts(step: dict[str, Any], text: Any) -> dict[str, Any]:
+        options = step["options"]
+        content = text(options.get("content") or "")
+        embed = None
+        if options.get("embed_title") or options.get("embed_description"):
+            color = options.get("embed_color")
+            embed = discord.Embed(title=text(options.get("embed_title") or "")[:256] or None,
+                                  description=text(options.get("embed_description") or "")[:4000] or None,
+                                  color=discord.Color(int(color.lstrip("#"), 16)) if color else None)
+        return {"content": content[:2000] or None, "embed": embed}
+
+    def _channel(self, step: dict[str, Any], event: Event) -> Any:
+        guild = event.objects["guild"]
+        raw = step["options"].get("channel")
+        channel = (guild.get_channel(int(raw)) or guild.get_thread(int(raw))) if raw else event.objects.get("channel")
+        if channel is None:
+            raise StepError("The channel doesn't exist any more." if raw else "This event happened outside a channel; choose one in the step.")
+        return channel
+
+    async def _message(self, event: Event) -> Any:
+        message = event.objects.get("message")
+        if message is not None:
+            return message
+        channel, message_id = event.objects.get("channel"), event.objects.get("message_id")
+        if channel is None or not message_id or event.type == "message_deleted":
+            raise StepError("There is no message to act on.")
+        try:
+            message = await channel.fetch_message(int(message_id))
+        except discord.HTTPException as exc:
+            raise StepError("The message could not be found.") from exc
+        event.objects["message"] = message
+        return message
+
+    def _role(self, step: dict[str, Any], event: Event) -> Any:
+        guild = event.objects["guild"]
+        role = guild.get_role(int(step["options"]["role"]))
+        if role is None:
+            raise StepError("The role doesn't exist any more.")
+        if guild.me is None or role >= guild.me.top_role or role.managed or role.is_default():
+            raise StepError(f"{role.name} is out of the bot's reach (it has to be below the bot's highest role).")
+        return role
+
+    def describe(self, step: dict[str, Any], event: Event, automation: dict[str, Any], text: Any) -> str:
+        kind, options = step["type"], step["options"]
+        guild = event.objects.get("guild")
+
+        def channel_name() -> str:
+            raw = options.get("channel")
+            if raw and guild is not None:
+                channel = guild.get_channel(int(raw))
+                return f"#{channel.name}" if channel else f"channel {raw} (missing)"
+            return "the channel it happened in"
+
+        def role_name() -> str:
+            role = guild.get_role(int(options["role"])) if guild is not None else None
+            return role.name if role else f"role {options['role']} (missing)"
+
+        def message_text() -> str:
+            parts = self._message_parts(step, text)
+            shown = parts["content"] or ""
+            if parts["embed"] is not None:
+                shown += f" [embed: {parts['embed'].title or ''} {parts['embed'].description or ''}]".rstrip()
+            return shown.strip()[:300]
+
+        who = event.values.get("member.name", "the member")
+        if kind == "send_message":
+            return f"Would post in {channel_name()}: {message_text()}"
+        if kind == "reply":
+            return f"Would reply: {message_text()}"
+        if kind == "dm_member":
+            return f"Would DM {who}: {message_text()}"
+        if kind == "react":
+            return f"Would react with {options['emoji']}"
+        if kind in ("add_role", "remove_role"):
+            return f"Would {'give' if kind == 'add_role' else 'take'} {role_name()} {'to' if kind == 'add_role' else 'from'} {who}"
+        if kind == "create_thread":
+            return f"Would start the thread {text(options['name'])[:100]}"
+        if kind == "set_nickname":
+            return f"Would rename {who} to {text(options['nickname'])[:32]}"
+        if kind == "slowmode":
+            return f"Would set slowmode in {channel_name()} to {options['seconds']}s"
+        if kind == "purge":
+            return f"Would clear the last {options['count']} messages in {channel_name()}"
+        if kind in ("lock", "unlock"):
+            return f"Would {kind} {channel_name()}"
+        if kind == "run_command":
+            typed = " ".join(f"{name}:{text(value)}" for name, value in step.get("args", {}).items())
+            where = {"here": "the channel it happened in", "channel": "#" + (getattr(guild.get_channel(int(options["reply_channel"])), "name", "?")
+                                                                         if guild is not None and options.get("reply_channel") else "?"),
+                     "dm": f"a DM to {who}", "none": "nowhere"}.get(options.get("reply", "here"), "the channel it happened in")
+            run_in = f" in {channel_name()}" if options.get("channel") else ""
+            return f"Would run /{options['command']} {typed}".rstrip()[:200] + f"{run_in}, its reply going to {where}"
+        return f"Would {model.STEPS.get(kind, {}).get('label', kind).lower()}"
+
+    def _reply_to(self, options: dict[str, Any], event: Event) -> Any:
+        """Where a command's reply goes, as a coroutine taking the message's parts (None: nowhere)."""
+        guild, member = event.objects["guild"], event.objects.get("member")
+        where = options.get("reply", "here")
+        if where == "none":
+            async def nowhere(payload: dict[str, Any]) -> None:
+                return None
+            return nowhere
+        if where == "dm":
+            if member is None or getattr(member, "bot", False):
+                raise StepError("There is no member to send the reply to.")
+            target = member
+        elif where == "channel":
+            target = guild.get_channel(int(options["reply_channel"])) if options.get("reply_channel") else None
+            if target is None:
+                raise StepError("The reply channel doesn't exist any more.")
+        else:
+            target = event.objects.get("channel")
+            if target is None:
+                raise StepError("This event happened outside a channel; choose where the reply goes.")
+
+        async def send(payload: dict[str, Any]) -> Any:
+            return await target.send(**payload)
+        return send
+
+    async def _run_command(self, step: dict[str, Any], event: Event, automation: dict[str, Any], text: Any) -> str:
+        """Run one of the bot's commands as whoever saved the automation (utils/automations/command_runner.py)."""
+        from utils.automations import command_runner
+
+        options, guild = step["options"], event.objects["guild"]
+        name = options["command"]
+        spec, command = command_catalog.get(name), command_catalog.find(name)
+        if spec is None or command is None:
+            raise StepError(f"The bot has no command /{name} any more.")
+        if spec["unattended"]:  # checked on save too; this catches a command that changed since
+            raise StepError(f"/{name} can't run from an automation: {spec['unattended']}")
+        editor = guild.get_member(int(automation["updated_by"]))
+        if editor is None:
+            raise StepError("The person who last saved it is no longer in the server.")
+        channel = self._channel({"options": {"channel": options.get("channel")}}, event)
+        values = {}
+        for option in spec["options"]:
+            raw = step.get("args", {}).get(option["name"])
+            if raw in (None, ""):
+                continue
+            filled = text(raw) if "{" in raw else raw
+            if not filled.strip() and not option["required"]:
+                continue
+            try:
+                values[option["name"]] = command_catalog.convert(option, filled, guild)
+            except command_catalog.OptionError as exc:
+                raise StepError(f"/{name}: {exc}") from exc
+        deliver = self._reply_to(options, event)
+        try:
+            outcome = await command_runner.run(self.bot, command, guild, editor, channel, values, deliver, automation_id=automation.get("id", 0),
+                                               private_ok=options.get("reply", "here") != "here")
+        except command_runner.CommandFailed as exc:
+            raise StepError(str(exc)) from exc
+        said = "; ".join(outcome.replies)[:150]
+        where = {"none": " (its reply went nowhere)", "dm": " (reply sent as a DM)"}.get(options.get("reply", "here"), "")
+        return (f"Ran /{name}" + (f": {said}" if said else "") + where + (" " + " ".join(outcome.notes) if outcome.notes else ""))[:300]
+
+    async def _moderate(self, kind: str, options: dict[str, Any], event: Event, automation: dict[str, Any], text: Any) -> str:
+        """Warn, time out or kick, recorded as a case and in the mod-log like
+        a moderator's own action, with the person who saved the automation
+        as the moderator."""
+        from cogs.moderation import MAX_TIMEOUT  # the cog module is loaded by then
+        from utils.warnings import add_warning, count_warnings
+
+        guild, member = event.objects["guild"], event.objects.get("member")
+        if member is None or not hasattr(member, "top_role"):
+            raise StepError("The member is no longer in the server.")
+        editor = guild.get_member(int(automation["updated_by"]))
+        if member.bot or member.id == guild.owner_id:
+            raise StepError("Automations don't moderate bots or the server owner.")
+        if guild.me is not None and member.top_role >= guild.me.top_role:
+            raise StepError("The member's highest role is at or above the bot's.")
+        if editor is not None and editor.id != guild.owner_id and member.top_role >= editor.top_role:
+            raise StepError("The member's highest role is at or above that of whoever saved this automation.")
+        moderator = editor or self.bot.user
+        self.remember_own(guild.id, member.id, "case")  # so "A moderator acts on a member" doesn't start from this
+        reason = (text(options.get("reason") or "") or "No reason given")[:450] + f" (automation: {automation['name']})"
+        moderation = self.bot.get_cog("Moderation")
+        embeds = self.bot.embeds
+        if kind == "warn_member":
+            add_warning(self.bot.storage_path, guild.id, member.id, moderator.id, reason)
+            total = count_warnings(self.bot.storage_path, guild.id, member.id)
+            if moderation is not None:
+                if options.get("notify", True):
+                    await moderation._try_dm(member, embeds.warning_embed("You Were Warned", f"You were warned in **{guild.name}**.\nReason: {reason}"), guild_id=guild.id)
+                await moderation._log_mod_action(guild, event="warn", title="⚠️ Automation Warning", color=embeds.warning_color,
+                                                 target=member, moderator=moderator, reason=reason)
+                await moderation.escalate_warning(guild, member, total)
+            return f"Warned {member.display_name} (warning {total})"
+        if kind == "timeout_member":
+            from utils.automations.variables import ago
+
+            seconds = int(options["seconds"])
+            delta = min(timedelta(seconds=seconds), MAX_TIMEOUT)
+            await member.timeout(delta, reason=reason)
+            if moderation is not None:
+                if options.get("notify", True):
+                    await moderation._try_dm(member, embeds.warning_embed("You Were Muted", f"You were muted in **{guild.name}** for {ago(seconds)}.\nReason: {reason}"), guild_id=guild.id)
+                await moderation._log_mod_action(guild, event="mute", title="🔇 Automation Timeout", color=embeds.warning_color,
+                                                 target=member, moderator=moderator, reason=reason, duration=ago(seconds))
+            return f"Timed out {member.display_name} for {ago(seconds)}"
+        if moderation is not None and options.get("notify", True):
+            await moderation._try_dm(member, embeds.warning_embed("You Were Kicked", f"You were kicked from **{guild.name}**.\nReason: {reason}"), guild_id=guild.id)
+        await member.kick(reason=reason)
+        if moderation is not None:
+            await moderation._log_mod_action(guild, event="kick", title="👢 Automation Kick", color=embeds.warning_color,
+                                             target=member, moderator=moderator, reason=reason)
+        return f"Kicked {member.display_name}"
+
+    async def perform(self, step: dict[str, Any], event: Event, automation: dict[str, Any], text: Any) -> str:
+        kind, options = step["type"], step["options"]
+        guild = event.objects["guild"]
+        reason = f"Automation: {automation['name']}"[:500]
+        member = event.objects.get("member")
+        try:
+            if kind == "send_message":
+                channel = self._channel(step, event)
+                sent = await channel.send(**self._message_parts(step, text), allowed_mentions=self._mentions(step, event))
+                event.objects["sent"] = sent
+                return f"Posted in #{getattr(channel, 'name', channel.id)}"
+            if kind == "reply":
+                message = await self._message(event)
+                await message.reply(**self._message_parts(step, text), allowed_mentions=self._mentions(step, event))
+                return "Replied"
+            if kind == "dm_member":
+                if member is None or getattr(member, "bot", False):
+                    raise StepError("There is no member to DM.")
+                parts = self._message_parts(step, text)
+                await member.send(**parts, allowed_mentions=discord.AllowedMentions.none())
+                return f"Sent a DM to {member.display_name}"
+            if kind == "react":
+                message = await self._message(event)
+                await message.add_reaction(options["emoji"])
+                return f"Reacted with {options['emoji']}"
+            if kind == "delete_message":
+                message = await self._message(event)
+                await message.delete()
+                return "Deleted the message"
+            if kind == "create_thread":
+                message = await self._message(event)
+                name = text(options["name"])[:100] or "Thread"
+                await message.create_thread(name=name, reason=reason)
+                return f"Started the thread {name}"
+            if kind == "publish_message":
+                message = await self._message(event)
+                await message.publish()
+                return "Published the message"
+            if kind == "pin_message":
+                message = await self._message(event)
+                await message.pin(reason=reason)
+                return "Pinned the message"
+            if kind in ("add_role", "remove_role"):
+                if member is None or not hasattr(member, "add_roles"):
+                    raise StepError("The member is no longer in the server.")
+                role = self._role(step, event)
+                if kind == "add_role":
+                    if role in member.roles:
+                        return f"{member.display_name} already has {role.name}"
+                    self.remember_own(guild.id, member.id, role.id, "role_added")
+                    await member.add_roles(role, reason=reason)
+                    return f"Gave {role.name} to {member.display_name}"
+                if role not in member.roles:
+                    return f"{member.display_name} doesn't have {role.name}"
+                self.remember_own(guild.id, member.id, role.id, "role_removed")
+                await member.remove_roles(role, reason=reason)
+                return f"Took {role.name} from {member.display_name}"
+            if kind == "set_nickname":
+                if member is None or not hasattr(member, "edit"):
+                    raise StepError("The member is no longer in the server.")
+                if member.id == guild.owner_id or (guild.me is not None and member.top_role >= guild.me.top_role):
+                    raise StepError("The bot can't rename someone at or above its highest role, or the server owner.")
+                nick = text(options["nickname"])[:32] or None
+                self.remember_own(guild.id, member.id, "nick")
+                await member.edit(nick=nick, reason=reason)
+                return f"Renamed {member.name} to {nick}"
+            if kind == "rename_channel":
+                channel = self._channel(step, event)
+                name = text(options["name"]).strip()[:100]
+                if not name:
+                    raise StepError("The new name came out empty.")
+                if name == channel.name:
+                    return f"#{channel.name} already has that name"
+                recent = [t for t in self._renames.get(channel.id, []) if time.monotonic() - t < 600]
+                if len(recent) >= 2:
+                    self._renames[channel.id] = recent
+                    return f"Skipped: #{channel.name} was renamed twice in the last 10 minutes, which is all Discord allows"
+                await channel.edit(name=name, reason=reason)
+                self._renames[channel.id] = [*recent, time.monotonic()]
+                return f"Renamed the channel to {name}"
+            if kind in ("warn_member", "timeout_member", "kick_member"):
+                return await self._moderate(kind, options, event, automation, text)
+            if kind == "run_command":
+                return await self._run_command(step, event, automation, text)
+            if kind in ("lock", "unlock"):
+                channel = self._channel(step, event)
+                overwrite = channel.overwrites_for(guild.default_role)
+                overwrite.send_messages = False if kind == "lock" else None
+                await channel.set_permissions(guild.default_role, overwrite=overwrite, reason=reason)
+                return f"{'Locked' if kind == 'lock' else 'Unlocked'} #{channel.name}"
+            if kind == "slowmode":
+                channel = self._channel(step, event)
+                await channel.edit(slowmode_delay=int(options["seconds"]), reason=reason)
+                return f"Set slowmode in #{channel.name} to {options['seconds']}s"
+            if kind == "purge":
+                channel = self._channel(step, event)
+                removed = await channel.purge(limit=int(options["count"]), check=lambda m: not m.pinned, reason=reason)
+                return f"Cleared {len(removed)} messages in #{channel.name}"
+        except discord.Forbidden as exc:
+            raise StepError("The bot is missing a permission for this step.") from exc
+        except discord.HTTPException as exc:
+            raise StepError(f"Discord refused: {exc.text or exc.status}"[:300]) from exc
+        raise StepError("This step isn't supported yet.")
+
+
+
+class Automations(commands.Cog):
+    """When something happens in the server, check some conditions and do some steps."""
+
+    automation = app_commands.Group(
+        name="automation", description="Rules that make the bot act on its own when something happens.", guild_only=True,
+        default_permissions=discord.Permissions(manage_guild=True),
+    )
+
+    def __init__(self, bot: commands.Bot) -> None:
+        self.bot = bot
+        self.executor = DiscordExecutor(bot)
+        self.engine = Engine(bot.storage_path, self.executor)
+
+    async def cog_load(self) -> None:
+        command_catalog.bind(self.bot.tree)
+        self.bot.add_dynamic_items(AutomationButton)
+        self._waits.start()
+
+    async def cog_unload(self) -> None:
+        self.bot.remove_dynamic_items(AutomationButton)
+        self._waits.cancel()
+        self.engine.stop()
+
+    async def pressed(self, interaction: discord.Interaction, automation_id: int) -> None:
+        """Someone pressed a button an automation posted: run it for them."""
+        guild = interaction.guild
+        automation = store.get(self.bot.storage_path, guild.id, automation_id) if guild else None
+        if automation is None or automation["rule"]["trigger"]["type"] != "button_pressed":
+            await interaction.response.send_message("This button doesn't do anything any more.", ephemeral=True)
+            return
+        if not automation["active"] or not module_enabled(self.bot.storage_path, guild.id, MODULE):
+            await interaction.response.send_message("This button is switched off right now.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        event = build_event("button_pressed", guild, member=interaction.user, channel=interaction.channel, by_bot=interaction.user.bot)
+        result = await self.engine.consider(automation, event)
+        if result is None:
+            text = "Slow down: try again in a little while."
+        elif result["status"] == "skipped":
+            text = "You can't use this button right now."
+        elif result["status"] in ("failed", "paused"):
+            text = "Something went wrong. The server's admins can see why in the automation's run log."
+        else:
+            from utils.automations.variables import render
+
+            text = render(automation["rule"]["trigger"]["options"].get("reply") or "Done!", event.values) or "Done!"
+        await interaction.followup.send(text[:2000], ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+    @tasks.loop(seconds=30)
+    async def _waits(self) -> None:
+        try:
+            await self.resume_due()
+        except Exception:  # noqa: BLE001 - one bad wait must not stop the others
+            LOGGER.exception("Resuming automation waits failed")
+
+    @_waits.before_loop
+    async def _wait_until_ready(self) -> None:
+        await self.bot.wait_until_ready()
+
+    def restore_event(self, guild: Any, saved: dict[str, Any]) -> Event:
+        """An event put aside by a Wait, with its Discord objects looked up again."""
+        ids = saved.get("ids", {})
+        member = guild.get_member(int(ids["member"])) if ids.get("member") else None
+        channel = (guild.get_channel(int(ids["channel"])) or guild.get_thread(int(ids["channel"]))) if ids.get("channel") else None
+        role = guild.get_role(int(ids["role"])) if ids.get("role") else None
+        facts = dict(saved.get("facts", {}))
+        if member is not None:
+            facts.update(member_facts(member, datetime.now(timezone.utc))[0])  # roles may have changed while it waited
+        objects = {"guild": guild, "member": member, "channel": channel, "role": role, "message": None, "message_id": ids.get("message")}
+        return Event(guild_id=guild.id, type=saved.get("type", ""), facts=facts, values=dict(saved.get("values", {})),
+                     objects={k: v for k, v in objects.items() if v is not None or k == "message"}, depth=int(saved.get("depth", 0)),
+                     summary=(saved.get("summary") or "") + " (after a wait)")
+
+    async def resume_due(self, now: datetime | None = None) -> int:
+        resumed = 0
+        for pending in store.take_due(self.bot.storage_path, now):
+            guild = self.bot.get_guild(pending["guild_id"])
+            automation = store.get(self.bot.storage_path, pending["guild_id"], pending["automation_id"]) if guild else None
+            if guild is None or automation is None:
+                continue  # the server or the automation is gone
+            event = self.restore_event(guild, pending["event"])
+            if not automation["active"] or not module_enabled(self.bot.storage_path, guild.id, MODULE):
+                store.log_run(self.bot.storage_path, automation, "skipped", event.summary, {"error": "It was switched off while it waited, so the rest didn't run."})
+                continue
+            await self.engine.resume(automation, event, pending["steps"])
+            resumed += 1
+        return resumed
+
+    # ---------- turning Discord events into automation events ----------
+
+    def _listening(self, guild: Any, kind: str) -> bool:
+        """Hot path: a dictionary lookup first, the module switch only when something listens."""
+        return guild is not None and self.engine.wanted(guild.id, kind) and module_enabled(self.bot.storage_path, guild.id, MODULE)
+
+    def _by_bot(self, user: Any) -> bool:
+        return bool(getattr(user, "bot", False))
+
+    @commands.Cog.listener()
+    async def on_message(self, message: discord.Message) -> None:
+        if not self._listening(message.guild, "message_sent"):
+            return
+        self.engine.dispatch(build_event("message_sent", message.guild, member=message.author, channel=message.channel, message=message,
+                                         by_bot=self._by_bot(message.author)))
+
+    @commands.Cog.listener()
+    async def on_message_edit(self, before: discord.Message, after: discord.Message) -> None:
+        if before.content == after.content or not self._listening(after.guild, "message_edited"):
+            return
+        self.engine.dispatch(build_event("message_edited", after.guild, member=after.author, channel=after.channel, message=after,
+                                         by_bot=self._by_bot(after.author), extra_values={"message.before": before.content}))
+
+    @commands.Cog.listener()
+    async def on_message_delete(self, message: discord.Message) -> None:
+        if not self._listening(message.guild, "message_deleted"):
+            return
+        event = build_event("message_deleted", message.guild, member=message.author, channel=message.channel, message=message,
+                            by_bot=self._by_bot(message.author))
+        event.objects["message"] = None  # gone: nothing can reply to it or react on it
+        self.engine.dispatch(event)
+
+    async def _reaction(self, payload: discord.RawReactionActionEvent, kind: str) -> None:
+        guild = self.bot.get_guild(payload.guild_id) if payload.guild_id else None
+        if not self._listening(guild, kind):
+            return
+        member = payload.member or guild.get_member(payload.user_id)
+        if member is None:
+            return
+        channel = guild.get_channel(payload.channel_id) or guild.get_thread(payload.channel_id)
+        own = self.bot.user is not None and payload.user_id == self.bot.user.id
+        event = build_event(kind, guild, member=member, channel=channel, message_id=payload.message_id, content="", emoji=str(payload.emoji),
+                            by_bot=own or member.bot)
+        event.objects["message"] = None  # fetched only if a step needs it
+        self.engine.dispatch(event)
+
+    @commands.Cog.listener()
+    async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
+        await self._reaction(payload, "reaction_added")
+
+    @commands.Cog.listener()
+    async def on_raw_reaction_remove(self, payload: discord.RawReactionActionEvent) -> None:
+        await self._reaction(payload, "reaction_removed")
+
+    @commands.Cog.listener()
+    async def on_member_join(self, member: discord.Member) -> None:
+        if self._listening(member.guild, "member_join"):
+            self.engine.dispatch(build_event("member_join", member.guild, member=member))
+
+    @commands.Cog.listener()
+    async def on_member_remove(self, member: discord.Member) -> None:
+        if self._listening(member.guild, "member_leave"):
+            self.engine.dispatch(build_event("member_leave", member.guild, member=member))
+
+    @commands.Cog.listener()
+    async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
+        guild = after.guild
+        if guild is None or guild.id not in store.index(self.bot.storage_path):
+            return
+        if before.roles != after.roles:
+            gained = [r for r in after.roles if r not in before.roles]
+            lost = [r for r in before.roles if r not in after.roles]
+            for kind, roles in (("role_added", gained), ("role_removed", lost)):
+                if roles and self._listening(guild, kind):
+                    for role in roles:
+                        own = self.executor.was_own(guild.id, after.id, role.id, kind)
+                        self.engine.dispatch(build_event(kind, guild, member=after, role=role, by_bot=own))
+        if before.premium_since is None and after.premium_since is not None and self._listening(guild, "boost_start"):
+            self.engine.dispatch(build_event("boost_start", guild, member=after))
+        if before.premium_since is not None and after.premium_since is None and self._listening(guild, "boost_stop"):
+            self.engine.dispatch(build_event("boost_stop", guild, member=after))
+        if before.nick != after.nick and self._listening(guild, "nickname_changed"):
+            own = self.executor.was_own(guild.id, after.id, "nick")
+            self.engine.dispatch(build_event("nickname_changed", guild, member=after, by_bot=own, extra_values={
+                "nickname.before": _plain(before.nick or before.name), "nickname.after": _plain(after.nick or after.name)}))
+
+    @commands.Cog.listener()
+    async def on_ready(self) -> None:
+        """Move each server's /autorole roles into an automation, once (utils/automations/migrate_autoroles.py)."""
+        from utils.automations.migrate_autoroles import migrate_bot
+
+        try:
+            migrate_bot(self.bot)
+        except Exception:  # noqa: BLE001 - startup must go on
+            LOGGER.exception("Moving /autorole roles to automations failed")
+
+    @commands.Cog.listener()
+    async def on_automation_hook(self, kind: str, guild: Any, member: Any = None, channel: Any = None,
+                                 values: dict[str, Any] | None = None, facts: dict[str, Any] | None = None, by_bot: bool = False,
+                                 depth: int = 0) -> None:
+        """Other features tell automations what happened through
+        bot.dispatch("automation_hook", ...) (see utils/automations/hooks.py)."""
+        if guild is None or guild.id not in store.index(self.bot.storage_path) or not self._listening(guild, kind):
+            return
+        if not hasattr(member, "roles"):
+            member = None  # someone no longer in the server (a ban): no member steps
+        if kind == "case_recorded" and member is not None and self.executor.was_own(guild.id, member.id, "case"):
+            by_bot = True
+        event = build_event(kind, guild, member=member, channel=channel, by_bot=by_bot, extra_values=values)
+        event.facts.update(facts or {})
+        event.depth = depth  # set off by an automation's step: one level deeper (hooks.RUNNING)
+        self.engine.dispatch(event)
+
+    def command_event(self, kind: str, interaction: Any, command: Any, *, error: str | None = None, error_text: str = "") -> Event:
+        """The event of a command someone used: who, where, the options they typed and how it went."""
+        guild = interaction.guild
+        member = interaction.user if hasattr(interaction.user, "roles") else guild.get_member(interaction.user.id)
+        facts, values, objects, summary = command_catalog.context(interaction, command, guild, error=error, error_text=error_text,
+                                                                  before=kind == "command_before")
+        bot_channels = [guild.get_channel(int(c)) for c in get_guild_settings(self.bot.storage_path, guild.id).get("bot_channels") or []]
+        values["command.where"] = ", ".join(c.mention for c in bot_channels if c is not None) or "any channel"
+        event = build_event(kind, guild, member=member, channel=interaction.channel, extra_values=values)
+        event.facts.update(facts)
+        event.objects.update(objects)
+        who = getattr(member, "display_name", None) or getattr(interaction.user, "name", "someone")
+        where = f" in #{interaction.channel.name}" if getattr(interaction.channel, "name", None) else ""
+        event.summary = f"{who} used {summary}{where}" + (f" ({facts['command_result']})" if facts.get("command_result", "worked") != "worked" else "")
+        return event
+
+    async def before_command(self, interaction: Any, command: Any) -> bool:
+        """Whether a "A command is about to run" automation blocks this use of a
+        command. Called from the command tree's check (main.py) before the
+        command runs; tells the person privately when it does. Fails open."""
+        guild = interaction.guild
+        try:
+            if guild is None or not interaction.is_guild_integration() or not self._listening(guild, "command_before"):
+                return False
+            if not command_catalog.blockable(command_catalog.command_name(command)):
+                return False
+            event = self.command_event("command_before", interaction, command)
+        except Exception:  # noqa: BLE001 - failing open
+            LOGGER.exception("Could not check command automations")
+            return False
+        block = await self.engine.decide(event)
+        if block is None:
+            return False
+        try:
+            embed = self.bot.embeds.warning_embed("Not Now", block["message"] or "An automation in this server stopped this command.")
+            await interaction.response.send_message(embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            pass  # still blocked; Discord shows the person that the command didn't answer
+        hooks.command_used(self.bot, interaction, command, "blocked", f"blocked by {block['automation']}")
+        return True
+
+    @commands.Cog.listener()
+    async def on_automation_command(self, interaction: Any, command: Any, error: str | None = None, error_text: str = "") -> None:
+        """A command someone used has finished, or was refused or blocked (utils/automations/hooks.py command_used)."""
+        if not self._listening(interaction.guild, "command_used"):
+            return
+        self.engine.dispatch(self.command_event("command_used", interaction, command, error=error, error_text=error_text))
+
+    @commands.Cog.listener()
+    async def on_voice_state_update(self, member: discord.Member, before: discord.VoiceState, after: discord.VoiceState) -> None:
+        guild = member.guild
+        if guild is None or guild.id not in store.index(self.bot.storage_path) or before.channel == after.channel:
+            return
+        if before.channel is None:
+            kind, channel = "voice_join", after.channel
+        elif after.channel is None:
+            kind, channel = "voice_leave", before.channel
+        else:
+            kind, channel = "voice_move", after.channel
+        if self._listening(guild, kind):
+            extra = {"voice.before": _plain(before.channel.name)} if kind == "voice_move" else None
+            self.engine.dispatch(build_event(kind, guild, member=member, channel=channel, by_bot=member.bot, extra_values=extra))
+
+    # ---------- /automation ----------
+
+    async def _pick(self, interaction: discord.Interaction, name: str) -> dict[str, Any] | None:
+        entry = store.find(self.bot.storage_path, interaction.guild.id, name)
+        if entry is None:
+            await self.bot.embeds.error_interaction(interaction, "Not Found", "There is no automation with that name here. See `/automation list`.", ephemeral=True)
+        return entry
+
+    async def _names(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+        if interaction.guild is None:
+            return []
+        entries = store.list_for_guild(self.bot.storage_path, interaction.guild.id)
+        return [app_commands.Choice(name=e["name"][:100], value=e["name"][:100]) for e in entries if current.lower() in e["name"].lower()][:25]
+
+    def _website_line(self, guild_id: int) -> str:
+        where = site_link(self.bot, "the website", f"/app/{guild_id}/automations")
+        return f"Build and change automations on {where}." if where else "Automations are built on the bot's website."
+
+    @automation.command(name="list", description="List this server's automations.")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def list_automations(self, interaction: discord.Interaction) -> None:
+        guild = interaction.guild
+        entries = store.list_for_guild(self.bot.storage_path, guild.id)
+        stats = store.run_stats(self.bot.storage_path, guild.id)
+        names = {str(c.id): c.name for c in guild.channels} | {str(r.id): r.name for r in guild.roles}
+        lines = []
+        for entry in entries:
+            state = "🟢" if entry["active"] else ("⏸️" if entry["paused_reason"] else "⚪")
+            runs = stats.get(entry["id"], {}).get("today", 0)
+            line = f"{state} **{_plain(entry['name'])}** · {runs} run{'s' if runs != 1 else ''} today\n> {model.summary(entry['rule'], names)[:200]}"
+            if entry["paused_reason"]:
+                line += f"\n> ⏸️ {entry['paused_reason'][:150]}"
+            lines.append(line)
+        text = "\n".join(lines) or "No automations yet."
+        if not module_enabled(self.bot.storage_path, guild.id, MODULE):
+            text = "⚠️ The Automations module is turned off in this server, so none of these run.\n\n" + text
+        text += "\n\n" + self._website_line(guild.id)
+        title = f"Automations ({len(entries)}/{model.LIMITS['automations_per_guild']})"
+        await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed(title, text[:4000]), ephemeral=True)
+
+    @automation.command(name="new", description="Make an automation from a template. For anything bigger, use the website.")
+    @app_commands.describe(
+        template="Which template", name="A name for it (default: the template's)", channel="The channel the template asks for",
+        role="The role the template asks for", text="The word or phrase the template looks for", message="What the bot should say",
+    )
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def new(self, interaction: discord.Interaction, template: str, name: str | None = None, channel: discord.TextChannel | None = None,
+                  role: discord.Role | None = None, text: app_commands.Range[str, 1, 500] | None = None,
+                  message: app_commands.Range[str, 1, 2000] | None = None) -> None:
+        guild, member = interaction.guild, interaction.user
+        found = templates.get(template) or next((t for t in templates.TEMPLATES if t["name"].lower() == template.lower()), None)
+        if found is None:
+            await self.bot.embeds.error_interaction(interaction, "Unknown Template", "Pick one of the templates from the list.", ephemeral=True)
+            return
+        values = {"channel": channel.id if channel else None, "role": role.id if role else None, "text": text,
+                  "message": message.replace("\\n", "\n") if message else None}
+        try:
+            rule = model.validate_rule(templates.fill(found["key"], values))
+        except (templates.TemplateError, model.RuleError) as exc:
+            asks = ", ".join(f"`{a['slot']}` ({a['label'].lower()})" for a in found["ask"] if not a.get("optional"))
+            await self.bot.embeds.error_interaction(interaction, "Something's Missing", f"{exc}\nThis template needs: {asks or 'nothing'}.", ephemeral=True)
+            return
+        problems = access.editor_problems(guild, member, rule)
+        if problems:
+            await self.bot.embeds.error_interaction(interaction, "Not Allowed", problems[0], ephemeral=True)
+            return
+        first = not store.list_for_guild(self.bot.storage_path, guild.id)
+        try:
+            saved = store.save(self.bot.storage_path, guild.id, name or found["name"], rule, member.id)
+        except store.AutomationError as exc:
+            await self.bot.embeds.error_interaction(interaction, "Not Saved", str(exc), ephemeral=True)
+            return
+        if first and not get_guild_settings(self.bot.storage_path, guild.id).get("automations_enabled"):
+            update_guild_settings(self.bot.storage_path, guild.id, {"automations_enabled": True})
+        names = {str(c.id): c.name for c in guild.channels} | {str(r.id): r.name for r in guild.roles}
+        lines = [f"**{_plain(saved['name'])}** is on.", f"> {model.summary(rule, names)[:300]}"]
+        lines += [f"⚠️ {w}" for w in access.bot_warnings(guild, rule)]
+        where = site_link(self.bot, "the website", f"/app/{guild.id}/automations/{saved['id']}")
+        lines.append(f"Try it with `/automation test`, change it on {where}." if where else "Try it with `/automation test`.")
+        await self.bot.embeds.success_interaction(interaction, "Automation Created", "\n".join(lines), ephemeral=True)
+
+    @new.autocomplete("template")
+    async def _templates(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+        words = current.lower().split()
+        hits = [t for t in templates.TEMPLATES if all(w in (t["name"] + " " + t["category"]).lower() for w in words)]
+        return [app_commands.Choice(name=f"{t['category']}: {t['name']}"[:100], value=t["key"]) for t in hits][:25]
+
+    @automation.command(name="button", description="Post the button of a \"Someone presses a button\" automation in a channel.")
+    @app_commands.describe(name="Which automation", channel="Where to post the button")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def button(self, interaction: discord.Interaction, name: str, channel: discord.TextChannel) -> None:
+        entry = await self._pick(interaction, name)
+        if entry is None:
+            return
+        if entry["rule"]["trigger"]["type"] != "button_pressed":
+            await self.bot.embeds.error_interaction(interaction, "Not a Button", "That automation doesn't start with \"Someone presses a button\".", ephemeral=True)
+            return
+        try:
+            await post_button(entry, interaction.guild, channel)
+        except StepError as exc:
+            await self.bot.embeds.error_interaction(interaction, "Not Posted", str(exc), ephemeral=True)
+            return
+        await self.bot.embeds.success_interaction(interaction, "Button Posted", f"The button for **{_plain(entry['name'])}** is in {channel.mention}.", ephemeral=True)
+
+    button.autocomplete("name")(_names)
+
+    @automation.command(name="toggle", description="Switch an automation on or off.")
+    @app_commands.describe(name="Which automation")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def toggle(self, interaction: discord.Interaction, name: str) -> None:
+        entry = await self._pick(interaction, name)
+        if entry is None:
+            return
+        turn_on = not entry["active"]
+        if turn_on:
+            problem = access.runtime_problem(self.bot.storage_path, interaction.guild, entry)
+            if problem:
+                await self.bot.embeds.error_interaction(interaction, "Can't Switch On", problem, ephemeral=True)
+                return
+        store.set_enabled(self.bot.storage_path, interaction.guild.id, entry["id"], turn_on)
+        note = "" if module_enabled(self.bot.storage_path, interaction.guild.id, MODULE) else "\nThe Automations module is off in this server, so it won't run until that is on too."
+        await self.bot.embeds.success_interaction(
+            interaction, "Automation Switched", f"**{_plain(entry['name'])}** is now {'on' if turn_on else 'off'}.{note}", ephemeral=True)
+
+    toggle.autocomplete("name")(_names)
+
+    @automation.command(name="log", description="The last runs of an automation, and what each step did.")
+    @app_commands.describe(name="Which automation")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def log(self, interaction: discord.Interaction, name: str) -> None:
+        entry = await self._pick(interaction, name)
+        if entry is None:
+            return
+        lines = []
+        for run in store.runs(self.bot.storage_path, interaction.guild.id, entry["id"], 10):
+            moment = datetime.strptime(run["at"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+            line = f"{STATUS_ICONS.get(run['status'], '•')} {discord.utils.format_dt(moment, 'R')} · {_plain(run['trigger'])[:80]}"
+            detail = run["detail"]
+            failed = [c for c in detail.get("conditions", []) if not c["passed"]]
+            if run["status"] == "skipped" and failed:
+                line += f"\n> Condition not met: {failed[0]['label']} ({failed[0]['why']})"
+            for step in detail.get("steps", []):
+                if not step.get("ok"):
+                    line += f"\n> {step['label']}: {_plain(step['result'])[:120]}"
+            if detail.get("error"):
+                line += f"\n> {_plain(detail['error'])[:150]}"
+            lines.append(line)
+        text = "\n".join(lines) or "It hasn't run yet."
+        await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed(f"Runs of {entry['name'][:200]}", text[:4000]), ephemeral=True)
+
+    log.autocomplete("name")(_names)
+
+    @automation.command(name="test", description="Try an automation on yourself, here. Without for_real it only says what it would do.")
+    @app_commands.describe(name="Which automation", for_real="Actually do the steps, with you as the member (default: no)")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def test(self, interaction: discord.Interaction, name: str, for_real: bool = False) -> None:
+        entry = await self._pick(interaction, name)
+        if entry is None:
+            return
+        event = sample_event(entry, interaction.guild, interaction.user, interaction.channel)
+        if for_real:
+            problem = access.runtime_problem(self.bot.storage_path, interaction.guild, entry)
+            if problem:
+                await self.bot.embeds.error_interaction(interaction, "Can't Run", problem, ephemeral=True)
+                return
+            await interaction.response.defer(ephemeral=True, thinking=True)
+        result = await self.engine.run(entry, event, dry=not for_real)
+        lines = [f"{'✅' if c['passed'] else '❌'} {c['label']}: {c['why']}" for c in result["detail"].get("conditions", [])]
+        lines += [f"{'▶️' if s.get('ok') else '⚠️'} {_plain(s['result'])[:200]}" for s in result["detail"].get("steps", [])]
+        if result["detail"].get("error"):
+            lines.append(_plain(result["detail"]["error"]))
+        if result["status"] == "skipped":
+            lines.append("The conditions didn't pass for you here, so no steps ran.")
+        title = ("Ran " if for_real else "Dry Run of ") + entry["name"][:200]
+        embed = self.bot.embeds.info_embed(title, "\n".join(lines)[:4000] or "Nothing to show.")
+        await self.bot.embeds.respond(interaction, embed=embed, ephemeral=True)
+
+    test.autocomplete("name")(_names)
+
+async def setup(bot: commands.Bot) -> None:
+    await bot.add_cog(Automations(bot))

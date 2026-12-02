@@ -37,6 +37,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from utils import site_access
+from utils.bridge_automations import AutomationRoutes
 from utils.bridge_forms import FormsRoutes
 from utils.checks import required_permissions
 from utils.numbers import is_digits
@@ -44,7 +45,9 @@ from utils import appeals as appeal_store
 from utils import forms as forms_store
 from utils import cases as case_store
 from utils import command_dates
+from utils import command_examples
 from utils import samples
+from utils import user_app
 from utils import newsletter as newsletter_store
 from utils import playlists as playlist_store
 from utils import reactionroles as reaction_role_store
@@ -130,6 +133,11 @@ INT_RANGES = {
     "music_max_queue_length": (0, 10000),
     "music_max_track_minutes": (0, 100000),
 }
+
+
+# Settings no feature uses any more. Their stored values are kept as they were
+# (a save from the website or the owner panel can't change them).
+RETIRED_KEYS = ("autoroles",)  # moved to Automations, 2026-12-02
 
 
 class SettingsValidationError(ValueError):
@@ -270,10 +278,10 @@ class BridgeError(Exception):
         self.field = field  # what was wrong, for a form the panel can point into
 
 
-class PanelBridge(FormsRoutes, commands.Cog):
+class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
     """Serves the localhost control API used by the owner web panel."""
 
-    Error = BridgeError  # for the routes mixed in from utils/bridge_forms.py
+    Error = BridgeError  # for the routes mixed in from utils/bridge_forms.py and utils/bridge_automations.py
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
@@ -366,6 +374,7 @@ class PanelBridge(FormsRoutes, commands.Cog):
         r.add_post("/v1/guilds/{guild_id}/welcome/background", self.h_welcome_background)
         r.add_post("/v1/guilds/{guild_id}/moderation/action", self.h_moderation_action)
         self.add_form_routes(r)
+        self.add_automation_routes(r)
         r.add_get("/v1/guilds/{guild_id}/appeal", self.h_appeal_form)
         r.add_post("/v1/guilds/{guild_id}/appeal", self.h_appeal_submit)
         r.add_post("/v1/guilds/{guild_id}/music/action", self.h_music_action)
@@ -592,6 +601,8 @@ class PanelBridge(FormsRoutes, commands.Cog):
         defaults = get_default_settings(self.storage)
         before = get_guild_settings(self.storage, int(raw))
         cleaned = sync_command_modules(before, validate_settings(body.get("settings"), defaults))
+        for key in RETIRED_KEYS:
+            cleaned[key] = before.get(key, defaults.get(key))
         if cleaned.get("welcome_card_background") == "image" and welcome_card.read_background(self.storage, raw) is None:
             cleaned["welcome_card_background"] = "gradient"  # nothing was uploaded to show
         if body.get("user_id") is not None:
@@ -1220,6 +1231,8 @@ class PanelBridge(FormsRoutes, commands.Cog):
                     "added": command_dates.added_on(command.qualified_name),
                     "sample": samples.can_sample(command),
                     "sample_note": samples.sample_note(command),
+                    "user_app": user_app.works_as_user_app(command.qualified_name),  # also runs for people who added the bot to their account
+                    "example": command_examples.example(command.qualified_name),  # how someone might type it
                     "requires": self._required_permissions(command),
                     "params": [
                         {"name": p.display_name, "description": p.description if p.description != "…" else "", "required": p.required}
@@ -1235,7 +1248,7 @@ class PanelBridge(FormsRoutes, commands.Cog):
                 result.append(
                     {"name": menu.name, "description": f"Right-click a {kind.name}, then Apps.", "group": None,
                      "category": "images" if "Image" in menu.name or owner.startswith("Image") else "other", "kind": "menu", "requires": [], "params": [],
-                     "added": command_dates.added_on(menu.name)}
+                     "added": command_dates.added_on(menu.name), "user_app": user_app.works_as_user_app(menu.name, menu=True)}
                 )
         result.sort(key=lambda c: (c["kind"] != "slash", c["name"]))
         return web.json_response({"commands": result, "categories": categories})

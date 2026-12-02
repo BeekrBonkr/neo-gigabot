@@ -26,7 +26,7 @@ CATEGORIES: list[tuple[str, str, str, str]] = [
     ("general", "General", "⚙️", "Where the bot listens, who it listens to, and how it looks."),
     ("commands", "Commands", "🧩", "Disable commands you don't want on this server."),
     ("logging", "Activity Log", "📝", "Post message, member, and server changes to a log channel."),
-    ("moderation", "Moderation", "🛡️", "Autoroles, sticky roles, and automatic warning escalation."),
+    ("moderation", "Moderation", "🛡️", "Sticky roles and automatic warning escalation."),
     ("modlog", "Mod Log", "📋", "Where moderation actions get posted, which ones, and member DMs."),
     ("welcome", "Welcome", "👋", "Greet new members and announce departures."),
     ("starboard", "Starboard", "🌟", "Repost popular messages that collect enough star reactions."),
@@ -479,40 +479,6 @@ class SettingsDashboardView(discord.ui.View):
         self.add_item(ignored_users_select)
 
     def _build_moderation_items(self, settings: dict) -> None:
-        autorole_ids = [int(r) for r in (settings.get("autoroles") or [])]
-        autorole_select = discord.ui.RoleSelect(
-            placeholder="Autoroles (given to new members on join)",
-            min_values=0,
-            max_values=25,
-            default_values=[discord.Object(id=rid) for rid in autorole_ids],
-        )
-
-        async def _on_autoroles(interaction: discord.Interaction) -> None:
-            # the rules /autorole add applies: nothing at or above the admin's own rank or the bot's,
-            # nothing managed, and nothing that carries moderation permissions
-            guild, user = interaction.guild, interaction.user
-            elevated = discord.Permissions.elevated().value
-            allowed = [
-                r for r in autorole_select.values
-                if not r.is_default() and not r.managed and not (r.permissions.value & elevated)
-                and r < guild.me.top_role and (guild.owner_id == user.id or r < user.top_role)
-            ]
-            update_guild_settings(self.bot.storage_path, self.guild_id, {"autoroles": [r.id for r in allowed]})
-            await self.refresh(interaction)
-            refused = len(autorole_select.values) - len(allowed)
-            if refused:
-                await interaction.followup.send(
-                    embed=self.bot.embeds.warning_embed(
-                        "Some Roles Were Left Out",
-                        f"{refused} role(s) can't be autoroles: they are at or above your highest role or mine, "
-                        "are managed by an integration, or carry moderation permissions.",
-                    ),
-                    ephemeral=True,
-                )
-
-        autorole_select.callback = _on_autoroles
-        self.add_item(autorole_select)
-
         warn_action = settings.get("warn_action", "none")
         action_select = discord.ui.Select(
             placeholder="Action when a member hits the warning threshold",
@@ -786,7 +752,7 @@ class SettingsDashboardView(discord.ui.View):
         self._rebuild_items(settings)
         embed = self.bot.embeds.warning_embed(
             "Reset To Defaults?",
-            "This will erase every setting for this server (logging, welcome, autoroles, moderation - everything) "
+            "This will erase every setting for this server (logging, welcome, moderation - everything) "
             "and restore the defaults. This cannot be undone.",
         )
         await interaction.response.edit_message(embed=embed, view=self)
@@ -1087,7 +1053,7 @@ class SettingsDashboardView(discord.ui.View):
             embed.add_field(name="Ignored Users", value=_format_users(settings.get("ignored_users") or []), inline=True)
         elif self.category == "moderation":
             embed.add_field(name="Sticky Roles", value=self._on_off(bool(settings.get("sticky_roles"))), inline=True)
-            embed.add_field(name="Autoroles", value=_format_roles(settings.get("autoroles") or []), inline=False)
+            embed.add_field(name="Auto Roles", value="Moved to Automations: `/automation list`, or `/automation new` with \"Give new members a role\".", inline=False)
             threshold = int(settings.get("warn_threshold", 0) or 0)
             if threshold > 0:
                 escalation = f"After **{threshold}** warning(s): **{settings.get('warn_action', 'none')}**" + (
