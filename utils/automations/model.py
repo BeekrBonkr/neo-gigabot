@@ -274,6 +274,12 @@ STEPS: dict[str, dict[str, Any]] = {
                                    field("scope", "Keep it", "choice", default="server", choices=["server", "member"]),
                                    field("amount", "Add (use a minus sign to take away)", "integer", required=True, min=-1000000, max=1000000, default=1)]},
     "stop": {"label": "Stop here", "group": "Flow", "bot": [], "editor": [], "fields": []},
+    "run_command": {"label": "Run a command", "group": "Commands", "bot": [], "editor": [],
+                    "fields": [field("command", "Command", "command", required=True, runnable=True,
+                                     help="It runs as whoever saved this automation, with their permissions. Only commands that work without a person can be picked."),
+                               field("channel", "Run it in", "channel", help="Commands that act on \"this channel\" act here. Leave empty for the channel it happened in."),
+                               field("reply", "Where its reply goes", "choice", default="here", choices=["here", "channel", "dm", "none"]),
+                               field("reply_channel", "Reply channel", "channel", help="Only for \"A channel I choose\".")]},
     "block_command": {"label": "Block the command", "group": "Commands", "needs": "block", "bot": [], "editor": [],
                       "fields": [field("message", "What the person sees (only them)", "template", max=500, default="You can't use this command right now.",
                                        help="Leave empty to block without a message. The rest of this automation stops here.")]},
@@ -401,8 +407,11 @@ def _clean_value(spec: dict[str, Any], raw: Any, where: str) -> Any:
         from utils.automations import commands  # here: the catalog reads the bot's command tree
 
         text = " ".join(str(raw).strip().lstrip("/").split())
-        if commands.get(text) is None and not (spec.get("groups") and text in commands.groups()):
+        found = commands.get(text)
+        if found is None and not (spec.get("groups") and text in commands.groups()):
             raise RuleError(f"{label}: the bot has no command /{text[:60]}.", where=where)
+        if spec.get("runnable") and found["unattended"]:
+            raise RuleError(f"/{text} can't be run by an automation: {found['unattended']}", where=where)
         return text
     if kind == "timezone":
         from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -517,6 +526,48 @@ def _if_extras(step: dict[str, Any], trigger_type: str, where: str, counter: lis
     return {"conditions": conditions, **branches}
 
 
+def _run_command_extras(step: dict[str, Any], trigger_type: str, where: str, counter: list[int]) -> dict[str, Any]:
+    """A Run a command step's option values, checked against the command's
+    real options: names, required ones, and fixed values against their type,
+    choices, range and length. A value with {variables} is checked when it runs."""
+    from utils.automations import commands
+
+    options = step.get("options") or {}
+    spec = commands.get(" ".join(str(options.get("command", "")).strip().lstrip("/").split()))
+    if spec is None:
+        return {"args": {}}  # clean_options already refused it
+    raw = step.get("args") if isinstance(step.get("args"), dict) else {}
+    known = {o["name"]: o for o in spec["options"]}
+    unknown = sorted(set(raw) - set(known))
+    if unknown:
+        raise RuleError(f"/{spec['name']} has no option {unknown[0]}.", where=f"{where}.args.{unknown[0]}")
+    args = {}
+    for name, option in known.items():
+        value = raw.get(name)
+        text = "" if value is None else str(value).strip()
+        here = f"{where}.args.{name}"
+        if not text:
+            if option["required"]:
+                raise RuleError(f"{name}: /{spec['name']} needs this.", where=here)
+            continue
+        if option["type"] == "attachment":
+            raise RuleError(f"{name}: automations can't give files.", where=here)
+        if len(text) > 500:
+            raise RuleError(f"{name}: at most 500 characters.", where=here)
+        if "{" not in text:
+            try:
+                text = commands.check_value(option, text)
+            except commands.OptionError as exc:
+                raise RuleError(str(exc), where=here) from None
+        args[name] = text
+    have = provides(trigger_type)
+    if options.get("reply") == "channel" and not options.get("reply_channel"):
+        raise RuleError("Choose the channel for its reply.", where=f"{where}.reply_channel")
+    if options.get("reply") == "dm" and "member" not in have:
+        raise RuleError("This trigger has no member to send the reply to.", where=f"{where}.reply")
+    return {"args": args}
+
+
 def validate_rule(rule: Any) -> dict[str, Any]:
     """The rule, normalized, or RuleError saying what is wrong and where."""
     if not isinstance(rule, dict):
@@ -569,11 +620,20 @@ def walk_steps(steps: list[dict[str, Any]]):
                 yield from walk_steps(step[key])
 
 
+def _command(step: dict[str, Any]) -> dict[str, Any] | None:
+    """The command a Run a command step runs, from the catalog."""
+    if step.get("type") != "run_command":
+        return None
+    from utils.automations import commands
+
+    return commands.get(step.get("options", {}).get("command", ""))
+
+
 def dangers(rule: dict[str, Any]) -> list[str]:
     """The warnings someone has to tick before saving this rule."""
     seen = []
     for step in walk_steps(rule.get("steps", [])):
-        warning = STEPS.get(step["type"], {}).get("danger")
+        warning = STEPS.get(step["type"], {}).get("danger") or (_command(step) or {}).get("danger")
         if warning and warning not in seen:
             seen.append(warning)
     return seen
@@ -586,6 +646,7 @@ def permissions_needed(rule: dict[str, Any]) -> tuple[set[str], set[str]]:
         spec = STEPS.get(step["type"], {})
         bot |= set(spec.get("bot", []))
         editor |= set(spec.get("editor", []))
+        editor |= set((_command(step) or {}).get("permissions", []))  # whoever saves it must be able to run the command themselves
         if step.get("options", {}).get("ping_roles"):
             bot.add("mention_everyone")
             editor.add("mention_everyone")
@@ -639,6 +700,8 @@ def summary(rule: dict[str, Any], names: dict[str, str] | None = None) -> str:
         label = label[0].lower() + label[1:]
         role = step.get("options", {}).get("role")
         channel = step.get("options", {}).get("channel")
+        if step["type"] == "run_command" and step.get("options", {}).get("command"):
+            label = f"run /{step['options']['command']}"
         if role:
             label += f" {name(role, '@')}"
         if channel:
@@ -649,3 +712,4 @@ def summary(rule: dict[str, Any], names: dict[str, str] | None = None) -> str:
 
 
 STEP_EXTRAS["if"] = _if_extras
+STEP_EXTRAS["run_command"] = _run_command_extras

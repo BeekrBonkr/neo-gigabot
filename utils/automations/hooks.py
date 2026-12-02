@@ -6,14 +6,26 @@ isn't loaded, and a feature never waits for an automation to run.
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from typing import Any
 
 import discord
 
 
 
+# Set while an automation's step is being carried out (utils/automations/engine.py),
+# to how many automations deep that run is. Whatever the step sets off (a case a
+# /warn it ran records, a suggestion /suggest posts) counts as the bot's own and one
+# level deeper, so automations can't keep starting each other; and a warning it
+# gives never escalates into a ban.
+RUNNING: ContextVar[int | None] = ContextVar("automation_running", default=None)
+
+
 def _send(bot: Any, kind: str, guild: Any, **kwargs: Any) -> None:
     dispatch = getattr(bot, "dispatch", None)
+    depth = RUNNING.get()
+    if depth is not None:
+        kwargs.update(by_bot=True, depth=depth + 1)
     if dispatch is not None and guild is not None:
         dispatch("automation_hook", kind, guild, **kwargs)
 

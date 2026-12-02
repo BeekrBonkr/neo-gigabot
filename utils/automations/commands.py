@@ -54,7 +54,7 @@ _CONFIRMS = frozenset({"prune"})
 _MASS = frozenset({"purge", "clean", "lockdown on", "lockdown off", "warnings clear", "stickremove"})
 
 OPTION_TYPES = ("string", "integer", "number", "boolean", "user", "channel", "role", "mentionable", "attachment")
-_ID = re.compile(r"^<(?:@[!&]?|#)?(\d{15,21})>$|^(\d{15,21})$")
+_ID = re.compile(r"^<(?:@[!&]?|#)?(\d{1,21})>$|^(\d{1,21})$")
 
 
 def _in_groups(name: str, groups: tuple[str, ...]) -> bool:
@@ -172,6 +172,13 @@ def specs() -> dict[str, dict[str, Any]]:
 
 def get(name: str) -> dict[str, Any] | None:
     return specs().get(str(name or "").strip())
+
+
+def find(name: str) -> Any:
+    """The slash command itself (to run it), or None."""
+    if _tree is None:
+        return None
+    return next((c for c in _tree.walk_commands() if isinstance(c, app_commands.Command) and c.qualified_name == name), None)
 
 
 def groups() -> list[str]:

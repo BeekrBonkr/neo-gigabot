@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
-from utils.automations import model, store
+from utils.automations import hooks, model, store
 from utils.automations.variables import render
 
 LOGGER = logging.getLogger(__name__)
@@ -500,6 +500,7 @@ class Engine:
             if not unlimited(automation, event) and not self.limits.step_allowed(event.guild_id):
                 results.append({"type": step["type"], "label": label, "ok": False, "result": "This server ran too many automation steps this minute."})
                 raise StepError("rate")
+            running = hooks.RUNNING.set(event.depth)  # what the step sets off counts as the bot's own (hooks.py)
             try:
                 done = await self.executor.perform(step, event, automation, text)
             except StepError as exc:
@@ -509,6 +510,8 @@ class Engine:
                 LOGGER.warning("Automation %s step %s failed: %s", automation["id"], step["type"], exc)
                 results.append({"type": step["type"], "label": label, "ok": False, "result": f"Failed: {exc}"[:300]})
                 raise StepError(str(exc)) from exc
+            finally:
+                hooks.RUNNING.reset(running)
             results.append({"type": step["type"], "label": label, "ok": True, "result": done})
 
     async def _pause(self, automation: dict[str, Any], reason: str) -> None:

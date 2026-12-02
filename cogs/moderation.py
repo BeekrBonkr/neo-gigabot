@@ -395,6 +395,10 @@ class Moderation(commands.Cog):
             return
         if user.top_role >= guild.me.top_role:
             return
+        if action == "ban" and hooks.RUNNING.get() is not None:
+            # A warning an automation gave (its own step, or a /warn it ran): automations never ban (owner decision 2026-12-02).
+            LOGGER.info("Skipped the ban escalation for user %s in guild %s: the warning came from an automation", user.id, guild.id)
+            return
 
         reason = f"Automatic action: reached {warning_count} warning(s) (threshold {threshold})"
 

@@ -326,7 +326,75 @@ class DiscordExecutor:
             return f"Would clear the last {options['count']} messages in {channel_name()}"
         if kind in ("lock", "unlock"):
             return f"Would {kind} {channel_name()}"
+        if kind == "run_command":
+            typed = " ".join(f"{name}:{text(value)}" for name, value in step.get("args", {}).items())
+            where = {"here": "the channel it happened in", "channel": "#" + (getattr(guild.get_channel(int(options["reply_channel"])), "name", "?")
+                                                                         if guild is not None and options.get("reply_channel") else "?"),
+                     "dm": f"a DM to {who}", "none": "nowhere"}.get(options.get("reply", "here"), "the channel it happened in")
+            run_in = f" in {channel_name()}" if options.get("channel") else ""
+            return f"Would run /{options['command']} {typed}".rstrip()[:200] + f"{run_in}, its reply going to {where}"
         return f"Would {model.STEPS.get(kind, {}).get('label', kind).lower()}"
+
+    def _reply_to(self, options: dict[str, Any], event: Event) -> Any:
+        """Where a command's reply goes, as a coroutine taking the message's parts (None: nowhere)."""
+        guild, member = event.objects["guild"], event.objects.get("member")
+        where = options.get("reply", "here")
+        if where == "none":
+            async def nowhere(payload: dict[str, Any]) -> None:
+                return None
+            return nowhere
+        if where == "dm":
+            if member is None or getattr(member, "bot", False):
+                raise StepError("There is no member to send the reply to.")
+            target = member
+        elif where == "channel":
+            target = guild.get_channel(int(options["reply_channel"])) if options.get("reply_channel") else None
+            if target is None:
+                raise StepError("The reply channel doesn't exist any more.")
+        else:
+            target = event.objects.get("channel")
+            if target is None:
+                raise StepError("This event happened outside a channel; choose where the reply goes.")
+
+        async def send(payload: dict[str, Any]) -> Any:
+            return await target.send(**payload)
+        return send
+
+    async def _run_command(self, step: dict[str, Any], event: Event, automation: dict[str, Any], text: Any) -> str:
+        """Run one of the bot's commands as whoever saved the automation (utils/automations/command_runner.py)."""
+        from utils.automations import command_runner
+
+        options, guild = step["options"], event.objects["guild"]
+        name = options["command"]
+        spec, command = command_catalog.get(name), command_catalog.find(name)
+        if spec is None or command is None:
+            raise StepError(f"The bot has no command /{name} any more.")
+        if spec["unattended"]:  # checked on save too; this catches a command that changed since
+            raise StepError(f"/{name} can't run from an automation: {spec['unattended']}")
+        editor = guild.get_member(int(automation["updated_by"]))
+        if editor is None:
+            raise StepError("The person who last saved it is no longer in the server.")
+        channel = self._channel({"options": {"channel": options.get("channel")}}, event)
+        values = {}
+        for option in spec["options"]:
+            raw = step.get("args", {}).get(option["name"])
+            if raw in (None, ""):
+                continue
+            filled = text(raw) if "{" in raw else raw
+            if not filled.strip() and not option["required"]:
+                continue
+            try:
+                values[option["name"]] = command_catalog.convert(option, filled, guild)
+            except command_catalog.OptionError as exc:
+                raise StepError(f"/{name}: {exc}") from exc
+        deliver = self._reply_to(options, event)
+        try:
+            outcome = await command_runner.run(self.bot, command, guild, editor, channel, values, deliver, automation_id=automation.get("id", 0))
+        except command_runner.CommandFailed as exc:
+            raise StepError(str(exc)) from exc
+        said = "; ".join(outcome.replies)[:150]
+        where = {"none": " (its reply went nowhere)", "dm": " (reply sent as a DM)"}.get(options.get("reply", "here"), "")
+        return (f"Ran /{name}" + (f": {said}" if said else "") + where + (" " + " ".join(outcome.notes) if outcome.notes else ""))[:300]
 
     async def _moderate(self, kind: str, options: dict[str, Any], event: Event, automation: dict[str, Any], text: Any) -> str:
         """Warn, time out or kick, recorded as a case and in the mod-log like
@@ -462,6 +530,8 @@ class DiscordExecutor:
                 return f"Renamed the channel to {name}"
             if kind in ("warn_member", "timeout_member", "kick_member"):
                 return await self._moderate(kind, options, event, automation, text)
+            if kind == "run_command":
+                return await self._run_command(step, event, automation, text)
             if kind in ("lock", "unlock"):
                 channel = self._channel(step, event)
                 overwrite = channel.overwrites_for(guild.default_role)
@@ -670,7 +740,8 @@ class Automations(commands.Cog):
 
     @commands.Cog.listener()
     async def on_automation_hook(self, kind: str, guild: Any, member: Any = None, channel: Any = None,
-                                 values: dict[str, Any] | None = None, facts: dict[str, Any] | None = None, by_bot: bool = False) -> None:
+                                 values: dict[str, Any] | None = None, facts: dict[str, Any] | None = None, by_bot: bool = False,
+                                 depth: int = 0) -> None:
         """Other features tell automations what happened through
         bot.dispatch("automation_hook", ...) (see utils/automations/hooks.py)."""
         if guild is None or guild.id not in store.index(self.bot.storage_path) or not self._listening(guild, kind):
@@ -681,6 +752,7 @@ class Automations(commands.Cog):
             by_bot = True
         event = build_event(kind, guild, member=member, channel=channel, by_bot=by_bot, extra_values=values)
         event.facts.update(facts or {})
+        event.depth = depth  # set off by an automation's step: one level deeper (hooks.RUNNING)
         self.engine.dispatch(event)
 
     def command_event(self, kind: str, interaction: Any, command: Any, *, error: str | None = None, error_text: str = "") -> Event:
