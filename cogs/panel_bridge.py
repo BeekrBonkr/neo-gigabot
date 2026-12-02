@@ -46,6 +46,7 @@ from utils import forms as forms_store
 from utils import cases as case_store
 from utils import command_dates
 from utils import samples
+from utils import user_app
 from utils import newsletter as newsletter_store
 from utils import playlists as playlist_store
 from utils import reactionroles as reaction_role_store
@@ -1229,6 +1230,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
                     "added": command_dates.added_on(command.qualified_name),
                     "sample": samples.can_sample(command),
                     "sample_note": samples.sample_note(command),
+                    "user_app": user_app.works_as_user_app(command.qualified_name),  # also runs for people who added the bot to their account
                     "requires": self._required_permissions(command),
                     "params": [
                         {"name": p.display_name, "description": p.description if p.description != "…" else "", "required": p.required}
@@ -1244,7 +1246,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
                 result.append(
                     {"name": menu.name, "description": f"Right-click a {kind.name}, then Apps.", "group": None,
                      "category": "images" if "Image" in menu.name or owner.startswith("Image") else "other", "kind": "menu", "requires": [], "params": [],
-                     "added": command_dates.added_on(menu.name)}
+                     "added": command_dates.added_on(menu.name), "user_app": user_app.works_as_user_app(menu.name, menu=True)}
                 )
         result.sort(key=lambda c: (c["kind"] != "slash", c["name"]))
         return web.json_response({"commands": result, "categories": categories})

@@ -566,6 +566,9 @@ def test_command_catalogue_has_categories_parameters_and_permissions(storage):
     assert by_name["ping"]["category"] == "fun" and by_name["ping"]["requires"] == []
     assert by_name["owner restart"]["category"] == "owner"
     assert by_name["Set Image Source"]["kind"] == "menu" and by_name["Set Image Source"]["category"] == "images"
+    # which commands also work for people who added the bot to their own account
+    assert by_name["ping"]["user_app"] is True and by_name["kick"]["user_app"] is False and by_name["owner restart"]["user_app"] is False
+    assert by_name["Set Image Source"]["user_app"] is True
     assert [c["key"] for c in body["categories"]][:4] == ["fun", "images", "audio", "music"]
 
 
