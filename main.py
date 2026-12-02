@@ -201,6 +201,10 @@ class GigaBot(commands.Bot):
         if not await self.command_gate(interaction, command.qualified_name, exact=isinstance(command, app_commands.ContextMenu)):
             automation_hooks.command_used(self, interaction, command, "disabled")
             return False
+        # "A command is about to run" automations may block it (fails open, within about 1.5 s).
+        automations = self.get_cog("Automations")
+        if automations is not None and await automations.before_command(interaction, command):
+            return False
         return True
 
     async def command_gate(self, interaction: discord.Interaction, qualified_name: str, *, exact: bool = False) -> bool:

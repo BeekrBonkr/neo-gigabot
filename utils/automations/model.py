@@ -131,6 +131,12 @@ TRIGGERS: dict[str, dict[str, Any]] = {
         "label": "A signal is fired", "group": "Automations", "provides": ["signal", "member", "channel"],
         "fields": [field("signal", "Signal name", "name", required=True, help="Another automation fires it with a \"Fire a signal\" step.")],
     },
+    "command_before": {
+        "label": "A command is about to run", "group": "Commands", "provides": ["member", "channel", "command", "block"],
+        "fields": [field("command", "Only this command", "command", groups=True,
+                         help="Leave empty for every command. These can never be blocked: /automation, /settings, /help and /lockdown off. "
+                              "The automation has about 1.5 seconds to decide; if it takes longer or breaks, the command runs as usual.")],
+    },
     "command_used": {
         "label": "A command was used", "group": "Commands", "provides": ["member", "channel", "command"],
         "fields": [field("command", "Only this command", "command", groups=True,
@@ -268,13 +274,21 @@ STEPS: dict[str, dict[str, Any]] = {
                                    field("scope", "Keep it", "choice", default="server", choices=["server", "member"]),
                                    field("amount", "Add (use a minus sign to take away)", "integer", required=True, min=-1000000, max=1000000, default=1)]},
     "stop": {"label": "Stop here", "group": "Flow", "bot": [], "editor": [], "fields": []},
+    "block_command": {"label": "Block the command", "group": "Commands", "needs": "block", "bot": [], "editor": [],
+                      "fields": [field("message", "What the person sees (only them)", "template", max=500, default="You can't use this command right now.",
+                                       help="Leave empty to block without a message. The rest of this automation stops here.")]},
 }
+# The only steps a "A command is about to run" automation may have: deciding
+# has to be quick, so nothing that waits on Discord comes before the decision.
+# Acting on the command (logging it, telling a channel) is a job for a
+# "A command was used" automation, which sees blocked commands too.
+BEFORE_STEPS = ("block_command", "if", "stop", "set_variable", "change_variable")
 # Automations marked limit_exempt (only the ones the /autorole migration made,
 # owner decision 2026-12-02) skip the rate limits when one of these triggers
 # starts them directly. The bot can't cause these, so such a run can't loop;
 # anything it chains into is limited as usual.
 EXEMPT_TRIGGERS = ("member_join",)
-FLOW_TYPES = ("if", "wait", "run_automation", "fire_signal", "set_variable", "change_variable", "stop")
+FLOW_TYPES = ("if", "wait", "run_automation", "fire_signal", "set_variable", "change_variable", "stop", "block_command")
 _NAME = re.compile(r"^[a-z0-9_-]{1,32}$")
 
 # Permissions everyone needs to build automations at all (Manage Server); the
@@ -438,8 +452,14 @@ def validate_steps(steps: Any, trigger_type: str, where: str = "steps", *, count
         if counter[0] > LIMITS["steps_per_automation"]:
             raise RuleError(f"An automation can have up to {LIMITS['steps_per_automation']} steps.", where=here)
         needs = spec.get("needs")
+        if step["type"] == "block_command" and "block" not in have:
+            raise RuleError("Only a \"A command is about to run\" automation can block a command.", where=here)
         if needs and needs not in have:
             raise RuleError(f"\"{spec['label']}\" needs a {needs}, and this trigger doesn't have one.", where=here)
+        if trigger_type == "command_before" and step["type"] not in BEFORE_STEPS:
+            raise RuleError(f"\"{spec['label']}\" can't come before a command runs: there is only a moment to decide. "
+                            "Use Block the command, If, Stop and stored values here, and a \"A command was used\" automation "
+                            "(it sees blocked commands too) for the rest.", where=here)
         options = clean_options(spec, step.get("options"), here)
         if options.get("scope") == "member" and "member" not in have:
             raise RuleError("This trigger has no member to keep a value for.", where=f"{here}.scope")
@@ -510,6 +530,11 @@ def validate_rule(rule: Any) -> dict[str, Any]:
     trigger_type = trigger["type"]
     trigger_options = clean_options(TRIGGERS[trigger_type], trigger.get("options"), "trigger")
     _check_text_match(trigger_options, "trigger.text")
+    if trigger_type == "command_before" and trigger_options.get("command"):
+        from utils.automations.commands import blockable
+
+        if not blockable(trigger_options["command"]):
+            raise RuleError(f"/{trigger_options['command']} can never be blocked, so a server can always fix its automations.", where="trigger.command")
     have = provides(trigger_type)
     conditions = validate_conditions(rule.get("conditions") or [], trigger_type, "conditions")
     steps = validate_steps(rule.get("steps"), trigger_type)

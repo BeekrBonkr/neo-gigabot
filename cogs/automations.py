@@ -19,6 +19,7 @@ from discord.ext import commands, tasks
 
 from utils.automations import access, model, store, templates
 from utils.automations import commands as command_catalog
+from utils.automations import hooks
 from utils.automations.engine import Engine, Event, StepError, link_facts
 from utils.automations.variables import ago
 from utils.modules import module_enabled
@@ -697,6 +698,31 @@ class Automations(commands.Cog):
         where = f" in #{interaction.channel.name}" if getattr(interaction.channel, "name", None) else ""
         event.summary = f"{who} used {summary}{where}" + (f" ({facts['command_result']})" if facts.get("command_result", "worked") != "worked" else "")
         return event
+
+    async def before_command(self, interaction: Any, command: Any) -> bool:
+        """Whether a "A command is about to run" automation blocks this use of a
+        command. Called from the command tree's check (main.py) before the
+        command runs; tells the person privately when it does. Fails open."""
+        guild = interaction.guild
+        try:
+            if guild is None or not interaction.is_guild_integration() or not self._listening(guild, "command_before"):
+                return False
+            if not command_catalog.blockable(command_catalog.command_name(command)):
+                return False
+            event = self.command_event("command_before", interaction, command)
+        except Exception:  # noqa: BLE001 - failing open
+            LOGGER.exception("Could not check command automations")
+            return False
+        block = await self.engine.decide(event)
+        if block is None:
+            return False
+        try:
+            embed = self.bot.embeds.warning_embed("Not Now", block["message"] or "An automation in this server stopped this command.")
+            await interaction.response.send_message(embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            pass  # still blocked; Discord shows the person that the command didn't answer
+        hooks.command_used(self.bot, interaction, command, "blocked", f"blocked by {block['automation']}")
+        return True
 
     @commands.Cog.listener()
     async def on_automation_command(self, interaction: Any, command: Any, error: str | None = None, error_text: str = "") -> None:

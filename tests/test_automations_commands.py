@@ -235,3 +235,104 @@ def test_a_used_command_runs_the_automations_listening_for_it(storage):
     entry = store.find(storage, guild.id, "Thanks")
     sample = sample_event(entry, guild, mod, channel)
     assert sample.values["option.idea"] == "Add a channel for sharing pet photos" and sample.facts["command_result"] == "worked"
+
+
+# ---------- "A command is about to run" ----------
+
+def before_rule(command="music", steps=None, **extra):
+    return {"trigger": {"type": "command_before", "options": {"command": command}},
+            "steps": steps or [{"type": "block_command", "options": {"message": "Use {command.where} for /{command.name}, {member.name}"}}], **extra}
+
+
+def test_before_automations_only_hold_quick_steps_and_only_they_can_block():
+    model.validate_rule(before_rule())
+    model.validate_rule(before_rule(steps=[{"type": "change_variable", "options": {"name": "tries", "scope": "member", "amount": 1}},
+                                           {"type": "if", "options": {}, "conditions": [{"type": "not_in_channel", "options": {"channels": ["70"]}}],
+                                            "then": [{"type": "block_command", "options": {}}]}]))
+    for slow in ({"type": "send_message", "options": {"content": "x"}}, {"type": "wait", "options": {"seconds": 60}},
+                 {"type": "fire_signal", "options": {"signal": "x"}}, {"type": "dm_member", "options": {"content": "x"}}):
+        with pytest.raises(model.RuleError, match="only a moment"):
+            model.validate_rule(before_rule(steps=[slow, {"type": "block_command", "options": {}}]))
+    with pytest.raises(model.RuleError, match="Only a \"A command is about to run\""):
+        model.validate_rule({"trigger": {"type": "command_used"}, "steps": [{"type": "block_command", "options": {}}]})
+    for never in ("automation", "automation toggle", "settings", "help", "lockdown off"):
+        with pytest.raises(model.RuleError, match="never be blocked"):
+            model.validate_rule(before_rule(never))
+
+
+def test_a_before_automation_blocks_the_command_and_tells_the_person(storage):
+    from cogs.automations import Automations
+    from modfakes import Response
+
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    from utils.settings import update_guild_settings
+
+    update_guild_settings(storage, guild.id, {"bot_channels": [70]})
+    cog = Automations(bot)
+    sent = []
+    bot.dispatch = lambda *args: sent.append(args)
+    store.save(storage, guild.id, "Music here", before_rule(conditions=[{"type": "command_option", "options": {"name": "query", "compare": "contains", "value": "earrape"}}]), mod.id)
+    play = next(c for c in catalog._tree.walk_commands() if c.qualified_name == "music play")
+
+    def use(query, command=play):
+        interaction = namespace_interaction(guild, sam, channel, [("query", query)], command)
+        interaction.response = Response()
+        return interaction, asyncio.run(cog.before_command(interaction, command))
+
+    allowed, blocked = use("lofi")
+    assert blocked is False and allowed.response.sent == [] and sent == []
+    stopped, blocked = use("earrape remix")
+    assert blocked is True
+    content, kwargs = stopped.response.sent[0]
+    assert kwargs["ephemeral"] is True and kwargs["embed"].description == "Use <#70> for /music play, sam"
+    assert [(args[0], args[3]) for args in sent] == [("automation_command", "blocked")]  # "A command was used" hears about it
+    run = store.runs(storage, guild.id, store.find(storage, guild.id, "Music here")["id"], 5)
+    assert run[0]["status"] == "ok" and run[0]["detail"]["steps"][0]["result"].startswith("Blocked /music play")
+    # Switched off: nothing is blocked.
+    update_guild_settings(storage, guild.id, {"automations_enabled": False})
+    assert use("earrape")[1] is False
+
+
+def test_commands_that_are_never_blockable_run_whatever_automations_say(storage):
+    from cogs.automations import Automations
+    from modfakes import Response
+
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    cog = Automations(bot)
+    bot.dispatch = lambda *args: None
+    store.save(storage, guild.id, "Block everything", {"trigger": {"type": "command_before"}, "steps": [{"type": "block_command", "options": {}}]}, mod.id)
+    by_name = {c.qualified_name: c for c in catalog._tree.walk_commands()}
+    for name, expected in (("automation toggle", False), ("settings", False), ("help", False), ("lockdown off", False), ("ping", True)):
+        interaction = namespace_interaction(guild, mod, channel, [], by_name[name])
+        interaction.response = Response()
+        assert asyncio.run(cog.before_command(interaction, by_name[name])) is expected, name
+
+
+def test_deciding_fails_open_on_a_timeout_or_an_error(storage, monkeypatch, caplog):
+    from cogs.automations import Automations
+
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    cog = Automations(bot)
+    store.save(storage, guild.id, "Block", {"trigger": {"type": "command_before"}, "steps": [{"type": "block_command", "options": {}}]}, mod.id)
+    ping = next(c for c in catalog._tree.walk_commands() if c.qualified_name == "ping")
+    event = lambda: cog.command_event("command_before", namespace_interaction(guild, sam, channel, [], ping), ping)  # noqa: E731
+    assert asyncio.run(cog.engine.decide(event()))["automation"] == "Block"
+
+    real = cog.engine.consider
+
+    async def slow(automation, ev):
+        await asyncio.sleep(0.3)
+        return await real(automation, ev)
+
+    monkeypatch.setattr(cog.engine, "consider", slow)
+    assert asyncio.run(cog.engine.decide(event(), deadline=0.05)) is None
+    assert "took too long" in caplog.text
+
+    async def broken(automation, ev):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(cog.engine, "consider", broken)
+    assert asyncio.run(cog.engine.decide(event())) is None
+    from utils.automations import engine as engine_module
+
+    assert engine_module.BEFORE_DEADLINE <= 1.5  # Discord gives a command 3 seconds in all

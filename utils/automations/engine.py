@@ -26,6 +26,9 @@ from utils.automations.variables import render
 LOGGER = logging.getLogger(__name__)
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 _LINK = re.compile(r"https?://\S+", re.IGNORECASE)
+# How long "A command is about to run" automations get to decide. Discord
+# gives a command 3 seconds to answer, and the command needs the rest.
+BEFORE_DEADLINE = 1.5
 _INVITE = re.compile(r"(?:discord(?:app)?\.com/invite|discord\.gg|dsc\.gg)/[A-Za-z0-9-]+", re.IGNORECASE)
 
 
@@ -39,6 +42,7 @@ class Event:
     by_bot: bool = False   # caused by the bot itself
     depth: int = 0         # how many automations deep this run is
     summary: str = ""      # for the run log: what happened
+    block: dict[str, Any] | None = None  # set by a Block the command step
 
 
 class StepError(Exception):
@@ -370,6 +374,26 @@ class Engine:
             except Exception:  # noqa: BLE001 - one bad automation must not stop the server's others
                 LOGGER.exception("Automation run failed in guild %s", guild_id)
 
+    async def decide(self, event: Event, deadline: float | None = None) -> dict[str, Any] | None:
+        """Run the server's "A command is about to run" automations right away
+        (not through the queue) and say whether one blocked the command:
+        {"message": ..., "automation": ...} or None. Fails open: an error, or
+        no decision within the deadline, lets the command run."""
+        async def every() -> dict[str, Any] | None:
+            for automation in list(store.listening(self.storage_path, event.guild_id, event.type)):
+                await self.consider(automation, event)
+                if event.block is not None:
+                    return event.block
+            return None
+
+        try:
+            return await asyncio.wait_for(every(), timeout=BEFORE_DEADLINE if deadline is None else deadline)
+        except asyncio.TimeoutError:
+            LOGGER.warning("Automations in guild %s took too long to decide on /%s; it runs as usual", event.guild_id, event.facts.get("command_name"))
+        except Exception:  # noqa: BLE001 - failing open: a broken automation never stops a command
+            LOGGER.exception("Automations in guild %s failed to decide on /%s; it runs as usual", event.guild_id, event.facts.get("command_name"))
+        return None
+
     def stop(self) -> None:
         for worker in self._workers.values():
             worker.cancel()
@@ -613,8 +637,19 @@ async def _flow_value(engine: Engine, step, automation, event, results, dry, res
     event.values[("member.var." if scope == "member" else "var.") + name] = value
 
 
+async def _flow_block(engine: Engine, step, automation, event, results, dry, rest, text) -> None:
+    message = text(step["options"].get("message") or "")[:500]
+    shown = f" and tell them: {message}" if message else ""
+    if dry:
+        results.append({"type": "block_command", "label": "Block the command", "ok": True, "result": f"Would block /{event.facts.get('command_name', 'the command')}{shown}"[:300]})
+    else:
+        event.block = {"message": message, "automation": automation.get("name", "")}
+        results.append({"type": "block_command", "label": "Block the command", "ok": True, "result": f"Blocked /{event.facts.get('command_name', 'the command')}{shown}"[:300]})
+    raise Stop
+
+
 # Steps the engine carries out itself (branches, waits, chaining): type -> coroutine function.
 FLOW_STEPS: dict[str, Any] = {
     "if": _flow_if, "wait": _flow_wait, "run_automation": _flow_run, "fire_signal": _flow_signal,
-    "set_variable": _flow_value, "change_variable": _flow_value,
+    "set_variable": _flow_value, "change_variable": _flow_value, "block_command": _flow_block,
 }

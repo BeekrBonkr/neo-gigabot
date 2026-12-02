@@ -81,7 +81,7 @@ def make_bot(storage=None):
     home = types.SimpleNamespace(id=HOME, chunked=True, get_member=lambda user_id: object() if user_id == MEMBER else None)
     return types.SimpleNamespace(
         guilds=[home], embeds=Refusals(), storage_path=storage, application_id=77, config=None,
-        user=types.SimpleNamespace(name="Neo-GigaBot"),
+        user=types.SimpleNamespace(name="Neo-GigaBot"), get_cog=lambda name: None,
     )
 
 
