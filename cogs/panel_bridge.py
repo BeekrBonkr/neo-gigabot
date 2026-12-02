@@ -45,6 +45,7 @@ from utils import appeals as appeal_store
 from utils import forms as forms_store
 from utils import cases as case_store
 from utils import command_dates
+from utils import command_examples
 from utils import samples
 from utils import user_app
 from utils import newsletter as newsletter_store
@@ -1231,6 +1232,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
                     "sample": samples.can_sample(command),
                     "sample_note": samples.sample_note(command),
                     "user_app": user_app.works_as_user_app(command.qualified_name),  # also runs for people who added the bot to their account
+                    "example": command_examples.example(command.qualified_name),  # how someone might type it
                     "requires": self._required_permissions(command),
                     "params": [
                         {"name": p.display_name, "description": p.description if p.description != "…" else "", "required": p.required}
