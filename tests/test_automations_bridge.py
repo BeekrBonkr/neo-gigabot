@@ -190,3 +190,35 @@ def test_posting_a_buttons_message_from_the_website(storage):
         assert status == 400
 
     run(storage, scenario)
+
+
+def test_commands_through_the_bridge(storage):
+    from command_tree import bind_real_tree
+
+    bind_real_tree()
+    warn = {"trigger": {"type": "command_used", "options": {"command": "suggest"}},
+            "steps": [{"type": "run_command", "options": {"command": "warn", "reply": "channel", "reply_channel": "11"},
+                       "args": {"user": "{member}", "reason": "Suggested: {option.idea}"}}]}
+
+    async def scenario(w, get, post):
+        status, catalog = await get("/v1/automations/catalog")
+        by_name = {c["name"]: c for c in catalog["commands"]}
+        assert status == 200 and "command_used" in catalog["triggers"] and "command_before" in catalog["triggers"]
+        assert by_name["warn"]["unattended"] is None and by_name["warn"]["needs"] == ["Timeout Members"]
+        assert by_name["ban"]["unattended"] == "Automations never ban." and by_name["settings"]["blockable"] is False
+        assert not any(name.startswith("owner") for name in by_name) and "music" in catalog["command_groups"]
+        assert "block_command" in catalog["before_steps"] and "send_message" not in catalog["before_steps"]
+        assert any(v["name"] == "option.NAME" for v in catalog["variables_for"]["command_used"])
+        # The manager can build automations but can't time people out, so can't save a /warn step.
+        status, reply = await post(user_id=MANAGER, action="save", name="Warn", rule=warn)
+        assert status == 403 and "Timeout Members" in reply["error"]
+        status, reply = await post(user_id=ADMIN, action="save", name="Warn", rule={**warn, "steps": [{**warn["steps"][0], "args": {"user": "{member}"}}]})
+        assert status == 400 and reply["field"] == "steps.0.args.reason"
+        status, reply = await post(user_id=ADMIN, action="dryrun", rule=warn, channel_id="10")
+        assert status == 200
+        said = reply["result"]["detail"]["steps"][0]["result"]
+        assert said.startswith("Would run /warn user:<@4> reason:Suggested: Add a channel for sharing pet photos"), said
+        status, reply = await post(user_id=ADMIN, action="save", name="Warn", rule=warn)
+        assert status == 200
+
+    run(storage, scenario)

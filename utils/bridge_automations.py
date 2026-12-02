@@ -15,6 +15,7 @@ import discord
 from aiohttp import web
 
 from utils.automations import access, model, store, templates
+from utils.automations import commands as command_catalog
 from utils.automations.engine import Engine
 from utils.automations.variables import available
 from utils.modules import module_enabled
@@ -59,6 +60,11 @@ class AutomationRoutes:
                                     for key, spec in model.TRIGGERS.items()}
         catalog["templates"] = templates.gallery()
         catalog["template_categories"] = list(templates.CATEGORIES)
+        # The bot's commands for the command pickers: options for the step's form, the permission each needs
+        # (whoever saves it must have it), and why some can't be run or blocked.
+        catalog["commands"] = [{**spec, "needs": [access.label(p) for p in spec["permissions"]]} for spec in command_catalog.catalog()]
+        catalog["command_groups"] = command_catalog.groups()
+        catalog["before_steps"] = list(model.BEFORE_STEPS)
         return web.json_response(catalog)
 
     async def h_automations(self, request: web.Request) -> web.Response:
