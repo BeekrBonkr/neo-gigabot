@@ -53,7 +53,7 @@ CATEGORY_DEFS: Final[list[tuple[str, str, str, list[str]]]] = [
         "Moderation",
         [
             "kick", "ban", "tempban", "unban", "mute", "unmute", "warn", "warnings",
-            "purge", "clean", "lock", "unlock", "prune", "role", "autorole",
+            "purge", "clean", "lock", "unlock", "prune", "role",
             "nick", "poll", "say", "modhistory", "note", "softban", "slowmode", "lockdown", "verification", "honeypot",
         ],
     ),

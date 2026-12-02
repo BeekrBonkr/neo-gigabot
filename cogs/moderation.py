@@ -48,11 +48,6 @@ ROLE_ACTION_CHOICES = [
     app_commands.Choice(name="add", value="add"),
     app_commands.Choice(name="remove", value="remove"),
 ]
-AUTOROLE_ACTION_CHOICES = [
-    app_commands.Choice(name="add", value="add"),
-    app_commands.Choice(name="remove", value="remove"),
-    app_commands.Choice(name="apply", value="apply"),
-]
 
 
 class ConfirmView(discord.ui.View):
@@ -290,8 +285,8 @@ class Moderation(commands.Cog):
         """Why the invoker may not have the bot hand out (or take away) `role`,
         or None when they may. Discord never lets someone with Manage Roles
         touch a role at or above their own; the bot must not do it for them.
-        `automatic` is for roles given without anyone choosing each time
-        (autoroles): those may not carry moderation permissions at all."""
+        `automatic` is for roles given without anyone choosing each time:
+        those may not carry moderation permissions at all."""
         if role.is_default() or role.managed:
             return "That role can't be given or removed by a bot."
         if role >= interaction.guild.me.top_role:
@@ -1149,70 +1144,25 @@ class Moderation(commands.Cog):
             embed=self.bot.embeds.success_embed("Done", f"{'Added' if adding else 'Removed'} {role.mention} for {done} member(s).")
         )
 
-    @app_commands.command(name="autorole", description="Manage roles automatically assigned to new members.")
-    @app_commands.describe(action="add, remove, or apply to everyone right now", role="The role (not needed for 'apply')")
-    @app_commands.choices(action=AUTOROLE_ACTION_CHOICES)
-    @server_permissions(manage_roles=True)
+    @app_commands.command(name="autorole", description="Auto roles moved to Automations: this shows where yours went.")
     @app_commands.default_permissions(manage_roles=True)
-    @app_commands.checks.bot_has_permissions(manage_roles=True)
     @app_commands.guild_only()
-    async def autorole(self, interaction: discord.Interaction, action: app_commands.Choice[str], role: discord.Role | None = None) -> None:
-        settings = get_guild_settings(self.bot.storage_path, interaction.guild.id)
-        autoroles = settings.get("autoroles", []) or []
+    async def autorole(self, interaction: discord.Interaction) -> None:
+        """Kept for a while after auto roles moved to Automations (owner decision
+        2026-12-02, utils/automations/migrate_autoroles.py), to say where they went."""
+        from utils.automations import store as automation_store
 
-        if action.value == "add":
-            if role is None:
-                await self.bot.embeds.error_interaction(interaction, "Missing Role", "Provide a role to add.", ephemeral=True)
-                return
-            if role.id in autoroles:
-                await self.bot.embeds.warning_interaction(interaction, "Already An Autorole", f"{role.mention} is already an autorole.", ephemeral=True)
-                return
-            problem = self._role_problem(interaction, role, automatic=True)
-            if problem:
-                await self.bot.embeds.error_interaction(interaction, "Not Allowed", problem, ephemeral=True)
-                return
-            autoroles.append(role.id)
-            update_guild_settings(self.bot.storage_path, interaction.guild.id, {"autoroles": autoroles})
-            await self.bot.embeds.success_interaction(interaction, "Autorole Added", f"{role.mention} will now be given to new members.", ephemeral=True)
-            return
-
-        if action.value == "remove":
-            if role is None:
-                await self.bot.embeds.error_interaction(interaction, "Missing Role", "Provide a role to remove.", ephemeral=True)
-                return
-            if role.id not in autoroles:
-                await self.bot.embeds.warning_interaction(interaction, "Not An Autorole", f"{role.mention} isn't currently an autorole.", ephemeral=True)
-                return
-            autoroles.remove(role.id)
-            update_guild_settings(self.bot.storage_path, interaction.guild.id, {"autoroles": autoroles})
-            await self.bot.embeds.success_interaction(interaction, "Autorole Removed", f"{role.mention} will no longer be given to new members.", ephemeral=True)
-            return
-
-        # apply
-        if not autoroles:
-            await self.bot.embeds.info_interaction(interaction, "No Autoroles Configured", "Add one with `/autorole add` first.", ephemeral=True)
-            return
-
-        roles = [interaction.guild.get_role(rid) for rid in autoroles]
-        roles = [r for r in roles if r is not None and self._role_problem(interaction, r, automatic=True) is None]
-        if not roles:
-            await self.bot.embeds.error_interaction(interaction, "Not Allowed", "None of the configured autoroles are ones I can give out for you.", ephemeral=True)
-            return
-
-        targets = [m for m in interaction.guild.members if not m.bot and any(r not in m.roles for r in roles)]
-        if not targets:
-            await self.bot.embeds.info_interaction(interaction, "Nothing To Do", "Everyone already has the configured autoroles.", ephemeral=True)
-            return
-
-        await interaction.response.send_message(embed=self.bot.embeds.info_embed("Starting...", f"Applying autoroles to {min(len(targets), MAX_MASS_ACTION_TARGETS)} member(s)."))
-
-        async def _apply(member: discord.Member) -> None:
-            missing = [r for r in roles if r not in member.roles]
-            if missing:
-                await member.add_roles(*missing, reason="Autorole apply")
-
-        done = await self._mass_apply(interaction, targets, _apply, verb="Applying autoroles")
-        await interaction.edit_original_response(embed=self.bot.embeds.success_embed("Done", f"Applied autoroles to {done} member(s)."))
+        moved = [a for a in automation_store.list_for_guild(self.bot.storage_path, interaction.guild.id) if a["limit_exempt"]]
+        where = (f"Your auto roles are now the automation{'s' if len(moved) != 1 else ''} "
+                 + ", ".join(f"**{discord.utils.escape_markdown(a['name'])}**" for a in moved) + ". "
+                 if moved else "")
+        await self.bot.embeds.info_interaction(
+            interaction, "Auto Roles Moved to Automations",
+            f"{where}To give new members a role, use an automation: `/automation new` with the "
+            f"\"Give new members a role\" template, or the Automations page on the website. "
+            "See yours with `/automation list`. To give a role to everyone already here, use `/role`.",
+            ephemeral=True,
+        )
 
     @app_commands.command(name="prune", description="Mass-kick members matching a role criteria.")
     @app_commands.describe(
@@ -1233,8 +1183,9 @@ class Moderation(commands.Cog):
         non_bot_members = [m for m in interaction.guild.members if not m.bot]
 
         if mode_value == "default":
-            settings = get_guild_settings(self.bot.storage_path, interaction.guild.id)
-            default_role_ids = set(settings.get("autoroles", []) or [])
+            from utils.automations.migrate_autoroles import join_roles
+
+            default_role_ids = join_roles(self.bot.storage_path, interaction.guild.id)  # what every new member gets
             kick_list = [m for m in non_bot_members if all(r.is_default() or r.id in default_role_ids for r in m.roles)]
             reason_label = "having only default roles"
         elif mode_value == "specific":
@@ -1316,22 +1267,11 @@ class Moderation(commands.Cog):
                 ):
                     roles_to_add.append(role)
 
-        for role_id in settings.get("autoroles", []) or []:
-            role = member.guild.get_role(role_id)
-            if (
-                role is not None
-                and role < member.guild.me.top_role
-                and not role.managed
-                and not self._role_is_elevated(role)  # an autorole saved before this was refused, or set from the website
-                and role not in roles_to_add
-            ):
-                roles_to_add.append(role)
-
         if not roles_to_add:
             return
 
         try:
-            await member.add_roles(*roles_to_add, reason="Autorole / sticky roles on join")
+            await member.add_roles(*roles_to_add, reason="Sticky roles on join")
         except discord.HTTPException:
             pass
 

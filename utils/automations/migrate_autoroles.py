@@ -58,6 +58,12 @@ def _covered(automations: list[dict[str, Any]]) -> set[int]:
     return roles
 
 
+def join_roles(storage_path: Path, guild_id: int) -> set[int]:
+    """Roles every new member gets from the server's switched-on join
+    automations (what /prune's "default" mode treats as default roles)."""
+    return _covered([a for a in store.list_for_guild(storage_path, guild_id) if a["active"]])
+
+
 def _why_skipped(role: dict[str, Any] | None, bot_top: int) -> str | None:
     if role is None:
         return "deleted"

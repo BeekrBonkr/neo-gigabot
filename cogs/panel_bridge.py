@@ -134,6 +134,11 @@ INT_RANGES = {
 }
 
 
+# Settings no feature uses any more. Their stored values are kept as they were
+# (a save from the website or the owner panel can't change them).
+RETIRED_KEYS = ("autoroles",)  # moved to Automations, 2026-12-02
+
+
 class SettingsValidationError(ValueError):
     """Raised with a message that is safe to show to the panel user."""
 
@@ -598,6 +603,8 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         defaults = get_default_settings(self.storage)
         before = get_guild_settings(self.storage, int(raw))
         cleaned = sync_command_modules(before, validate_settings(body.get("settings"), defaults))
+        for key in RETIRED_KEYS:
+            cleaned[key] = before.get(key, defaults.get(key))
         if cleaned.get("welcome_card_background") == "image" and welcome_card.read_background(self.storage, raw) is None:
             cleaned["welcome_card_background"] = "gradient"  # nothing was uploaded to show
         if body.get("user_id") is not None:
