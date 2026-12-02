@@ -105,6 +105,15 @@ TRIGGERS: dict[str, dict[str, Any]] = {
     "boost_start": {"label": "A member starts boosting", "group": "Members", "provides": ["member"], "fields": []},
     "boost_stop": {"label": "A member stops boosting", "group": "Members", "provides": ["member"], "fields": []},
     "nickname_changed": {"label": "A member changes nickname", "group": "Members", "provides": ["member", "nickname"], "fields": []},
+    "button_pressed": {
+        "label": "Someone presses a button", "group": "Manual", "provides": ["member", "channel"],
+        "fields": [field("label", "Button text", "text", required=True, max=80, default="Press me"),
+                   field("button_emoji", "Button emoji (optional)", "emoji"),
+                   field("style", "Color", "choice", default="primary", choices=["primary", "secondary", "success", "danger"]),
+                   field("reply", "What the person sees afterwards (only them)", "template", max=500, default="Done!"),
+                   field("message", "Text posted above the button", "template", max=2000,
+                         help="Post the button from this page once it is saved, or with /automation button.")],
+    },
     "signal_received": {
         "label": "A signal is fired", "group": "Automations", "provides": ["signal", "member", "channel"],
         "fields": [field("signal", "Signal name", "name", required=True, help="Another automation fires it with a \"Fire a signal\" step.")],

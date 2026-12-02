@@ -37,6 +37,9 @@ class Channel:
     def permissions_for(self, member):
         return discord.Permissions(view_channel=True, send_messages=True)
 
+    async def send(self, content=None, view=None, allowed_mentions=None, **kwargs):
+        self.sent = getattr(self, "sent", []) + [(content, view)]
+
 
 def world(storage):
     old = datetime.now(timezone.utc) - timedelta(days=400)
@@ -169,5 +172,21 @@ def test_a_dry_run_shows_what_would_happen_without_doing_it(storage):
         status, reply = await post(user_id=MANAGER, action="dryrun", rule=rule, sample_text="where are the rules", skip_conditions=True)
         assert reply["result"]["detail"]["steps"][0]["result"] == "Would reply: Hi User 5, you said where are the rules"
         assert store.list_for_guild(w.storage, GUILD) == []
+
+    run(storage, scenario)
+
+
+def test_posting_a_buttons_message_from_the_website(storage):
+    async def scenario(w, get, post):
+        button = {"trigger": {"type": "button_pressed", "options": {"label": "Open", "message": "Need help? {server}"}},
+                  "steps": [{"type": "send_message", "options": {"channel": "11", "content": "{mention} needs help"}}]}
+        status, reply = await post(user_id=MANAGER, action="save", name="Help", rule=button)
+        assert status == 200
+        status, reply = await post(user_id=MANAGER, action="post_button", id=reply["id"], channel_id="10")
+        assert status == 200 and reply["detail"] == "Posted the button for Help in #general"
+        content, view = w.guild.get_channel(10).sent[0]
+        assert content == "Need help? Server" and view.children[0].item.label == "Open"
+        status, reply = await post(user_id=MANAGER, action="post_button", id=store.find(w.storage, GUILD, "Help")["id"], channel_id="99")
+        assert status == 400
 
     run(storage, scenario)

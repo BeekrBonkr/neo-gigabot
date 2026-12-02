@@ -8,6 +8,7 @@ the run log and a test run. The engine itself is in utils/automations/.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -136,6 +137,53 @@ def sample_event(automation: dict[str, Any], guild: Any, member: Any, channel: A
     event.objects["message_id"] = None  # a test never acts on someone's real message
     event.summary = f"Test by {getattr(member, 'display_name', member)}"
     return event
+
+
+BUTTON_STYLES = {"primary": discord.ButtonStyle.primary, "secondary": discord.ButtonStyle.secondary,
+                 "success": discord.ButtonStyle.success, "danger": discord.ButtonStyle.danger}
+
+
+class AutomationButton(discord.ui.DynamicItem[discord.ui.Button], template=r"gauto:(?P<automation_id>\d+)"):
+    """A button an automation posted. It carries the automation's ID, so it
+    keeps working after a restart and for as long as the automation exists."""
+
+    def __init__(self, automation_id: int, options: dict[str, Any] | None = None) -> None:
+        options = options or {}
+        super().__init__(discord.ui.Button(label=(options.get("label") or "Press me")[:80], emoji=options.get("button_emoji") or None,
+                                           style=BUTTON_STYLES.get(options.get("style"), discord.ButtonStyle.primary),
+                                           custom_id=f"gauto:{automation_id}"))
+        self.automation_id = automation_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match: re.Match[str]) -> "AutomationButton":
+        return cls(int(match["automation_id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        cog = interaction.client.get_cog("Automations")
+        if cog is not None:
+            await cog.pressed(interaction, self.automation_id)
+
+
+def button_message(automation: dict[str, Any], guild: Any) -> tuple[str | None, discord.ui.View]:
+    """What the bot posts for a button automation: its text and the button."""
+    options = automation["rule"]["trigger"]["options"]
+    view = discord.ui.View(timeout=None)
+    view.add_item(AutomationButton(automation["id"], options))
+    from utils.automations.variables import render  # the server's name and count can go in the text
+
+    text = render(options.get("message") or "", guild_values(guild, datetime.now(timezone.utc)))
+    return text[:2000] or None, view
+
+
+async def post_button(automation: dict[str, Any], guild: Any, channel: Any) -> Any:
+    permissions = channel.permissions_for(guild.me) if guild.me else discord.Permissions.none()
+    if not (permissions.view_channel and permissions.send_messages):
+        raise StepError(f"The bot can't post in #{channel.name}.")
+    content, view = button_message(automation, guild)
+    try:
+        return await channel.send(content=content, view=view, allowed_mentions=discord.AllowedMentions.none())
+    except discord.HTTPException as exc:
+        raise StepError(f"Discord refused: {exc.text or exc.status}") from exc
 
 
 class DiscordExecutor:
@@ -373,11 +421,38 @@ class Automations(commands.Cog):
         self.engine = Engine(bot.storage_path, self.executor)
 
     async def cog_load(self) -> None:
+        self.bot.add_dynamic_items(AutomationButton)
         self._waits.start()
 
     async def cog_unload(self) -> None:
+        self.bot.remove_dynamic_items(AutomationButton)
         self._waits.cancel()
         self.engine.stop()
+
+    async def pressed(self, interaction: discord.Interaction, automation_id: int) -> None:
+        """Someone pressed a button an automation posted: run it for them."""
+        guild = interaction.guild
+        automation = store.get(self.bot.storage_path, guild.id, automation_id) if guild else None
+        if automation is None or automation["rule"]["trigger"]["type"] != "button_pressed":
+            await interaction.response.send_message("This button doesn't do anything any more.", ephemeral=True)
+            return
+        if not automation["active"] or not module_enabled(self.bot.storage_path, guild.id, MODULE):
+            await interaction.response.send_message("This button is switched off right now.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        event = build_event("button_pressed", guild, member=interaction.user, channel=interaction.channel, by_bot=interaction.user.bot)
+        result = await self.engine.consider(automation, event)
+        if result is None:
+            text = "Slow down: try again in a little while."
+        elif result["status"] == "skipped":
+            text = "You can't use this button right now."
+        elif result["status"] in ("failed", "paused"):
+            text = "Something went wrong. The server's admins can see why in the automation's run log."
+        else:
+            from utils.automations.variables import render
+
+            text = render(automation["rule"]["trigger"]["options"].get("reply") or "Done!", event.values) or "Done!"
+        await interaction.followup.send(text[:2000], ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     @tasks.loop(seconds=30)
     async def _waits(self) -> None:
@@ -591,6 +666,25 @@ class Automations(commands.Cog):
         words = current.lower().split()
         hits = [t for t in templates.TEMPLATES if all(w in (t["name"] + " " + t["category"]).lower() for w in words)]
         return [app_commands.Choice(name=f"{t['category']}: {t['name']}"[:100], value=t["key"]) for t in hits][:25]
+
+    @automation.command(name="button", description="Post the button of a \"Someone presses a button\" automation in a channel.")
+    @app_commands.describe(name="Which automation", channel="Where to post the button")
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def button(self, interaction: discord.Interaction, name: str, channel: discord.TextChannel) -> None:
+        entry = await self._pick(interaction, name)
+        if entry is None:
+            return
+        if entry["rule"]["trigger"]["type"] != "button_pressed":
+            await self.bot.embeds.error_interaction(interaction, "Not a Button", "That automation doesn't start with \"Someone presses a button\".", ephemeral=True)
+            return
+        try:
+            await post_button(entry, interaction.guild, channel)
+        except StepError as exc:
+            await self.bot.embeds.error_interaction(interaction, "Not Posted", str(exc), ephemeral=True)
+            return
+        await self.bot.embeds.success_interaction(interaction, "Button Posted", f"The button for **{_plain(entry['name'])}** is in {channel.mention}.", ephemeral=True)
+
+    button.autocomplete("name")(_names)
 
     @automation.command(name="toggle", description="Switch an automation on or off.")
     @app_commands.describe(name="Which automation")

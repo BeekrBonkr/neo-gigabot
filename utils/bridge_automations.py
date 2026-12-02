@@ -148,6 +148,21 @@ class AutomationRoutes:
                     raise self.Error(409, problem)
             store.set_enabled(self.storage, guild.id, automation_id, turn_on)
             return web.json_response({"ok": True, "detail": f"Switched {entry['name']} {'on' if turn_on else 'off'}"})
+        if action == "post_button":
+            if entry["rule"]["trigger"]["type"] != "button_pressed":
+                raise self.Error(400, "That automation doesn't start with a button.")
+            channel_raw = str(body.get("channel_id", ""))
+            channel = guild.get_channel(int(channel_raw)) if is_digits(channel_raw) else None
+            if channel is None or not hasattr(channel, "send"):
+                raise self.Error(400, "Choose a channel.", field="channel")
+            from cogs.automations import post_button
+            from utils.automations.engine import StepError
+
+            try:
+                await post_button(entry, guild, channel)
+            except StepError as exc:
+                raise self.Error(409, str(exc)) from None
+            return web.json_response({"ok": True, "detail": f"Posted the button for {entry['name']} in #{channel.name}"})
         if action == "delete":
             store.delete(self.storage, guild.id, automation_id)
             return web.json_response({"ok": True, "detail": f"Deleted the automation {entry['name']}", "before": entry})

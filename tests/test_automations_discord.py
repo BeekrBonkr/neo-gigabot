@@ -168,3 +168,48 @@ def test_a_wait_is_picked_up_again_with_the_member_looked_up_fresh(storage):
     assert low in sam.roles and channel.sent[0][0] == "An hour ago <@20> joined"
     runs = store.runs(storage, guild.id, store.find(storage, guild.id, "Later")["id"])
     assert [r["status"] for r in runs] == ["ok", "waiting"] and runs[0]["detail"]["resumed"] is True
+
+
+def test_a_button_runs_the_automation_for_whoever_presses_it(storage):
+    from cogs.automations import AutomationButton, post_button
+
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    bot.get_cog = lambda name: None
+    cog = Automations(bot)
+    saved = store.save(storage, guild.id, "Get role", {"trigger": {"type": "button_pressed", "options": {
+        "label": "Get the role", "button_emoji": "🎉", "reply": "You got {role_name} now, {member.name}!", "message": "Press for **{server}**"}},
+        "cooldown": {"scope": "member", "seconds": 60}, "steps": [{"type": "add_role", "options": {"role": "1"}}]}, mod.id)
+    posted = []
+
+    async def send(content=None, view=None, allowed_mentions=None):
+        posted.append((content, view))
+
+    channel.send = send
+    channel.permissions_for = lambda member: discord.Permissions(view_channel=True, send_messages=True)
+    asyncio.run(post_button(saved, guild, channel))
+    content, view = posted[0]
+    button = view.children[0].item
+    assert content == "Press for **Server**" and button.label == "Get the role" and button.custom_id == f"gauto:{saved['id']}"
+
+    replies = []
+
+    def pressing():
+        interaction = make_interaction(guild, sam, channel)
+
+        async def followup(content=None, **kwargs):
+            replies.append(content)
+
+        interaction.followup = NS(send=followup)
+        asyncio.run(cog.pressed(interaction, saved["id"]))
+
+    pressing()
+    pressing()  # again, inside the cooldown
+    assert low in sam.roles and replies == ["You got {role_name} now, sam!", "Slow down: try again in a little while."]
+    store.set_enabled(storage, guild.id, saved["id"], False)
+    interaction = make_interaction(guild, sam, channel)
+    asyncio.run(cog.pressed(interaction, saved["id"]))
+    assert "switched off" in interaction.response.sent[0][0]
+    interaction = make_interaction(guild, sam, channel)
+    asyncio.run(cog.pressed(interaction, 9999))
+    assert "doesn't do anything" in interaction.response.sent[0][0]
+    assert isinstance(AutomationButton(saved["id"]).item, discord.ui.Button)
