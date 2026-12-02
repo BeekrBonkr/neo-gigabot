@@ -650,6 +650,16 @@ class Automations(commands.Cog):
                 "nickname.before": _plain(before.nick or before.name), "nickname.after": _plain(after.nick or after.name)}))
 
     @commands.Cog.listener()
+    async def on_ready(self) -> None:
+        """Move each server's /autorole roles into an automation, once (utils/automations/migrate_autoroles.py)."""
+        from utils.automations.migrate_autoroles import migrate_bot
+
+        try:
+            migrate_bot(self.bot)
+        except Exception:  # noqa: BLE001 - startup must go on
+            LOGGER.exception("Moving /autorole roles to automations failed")
+
+    @commands.Cog.listener()
     async def on_automation_hook(self, kind: str, guild: Any, member: Any = None, channel: Any = None,
                                  values: dict[str, Any] | None = None, facts: dict[str, Any] | None = None, by_bot: bool = False) -> None:
         """Other features tell automations what happened through

@@ -58,6 +58,14 @@ CREATE TABLE IF NOT EXISTS automation_pending (
     event TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS automation_pending_due ON automation_pending (run_at);
+CREATE TABLE IF NOT EXISTS automation_migrations (
+    guild_id INTEGER NOT NULL,
+    key TEXT NOT NULL,
+    created_ids TEXT NOT NULL DEFAULT '[]',
+    detail TEXT NOT NULL DEFAULT '{}',
+    at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (guild_id, key)
+);
 """
 MAX_VARIABLE_NAMES = 50
 MAX_MEMBER_VALUES = 100_000
@@ -170,10 +178,11 @@ def clean_name(name: Any) -> str:
 
 
 def save(storage_path: Path, guild_id: int, name: Any, rule: Any, user_id: int, automation_id: int | None = None,
-         *, enabled: bool | None = None) -> dict[str, Any]:
+         *, enabled: bool | None = None, bypass_limit: bool = False, limit_exempt: bool = False) -> dict[str, Any]:
     """Create (no automation_id) or replace one. Validates the rule; raises
     model.RuleError or AutomationError. Permission checks are the caller's
-    (utils/automations/access.py), since they need the live server."""
+    (utils/automations/access.py), since they need the live server.
+    `bypass_limit` and `limit_exempt` are for migrations only."""
     name = clean_name(name)
     cleaned = model.validate_rule(rule)
     ensure_tables(storage_path)
@@ -188,13 +197,13 @@ def save(storage_path: Path, guild_id: int, name: Any, rule: Any, user_id: int, 
         if automation_id is None:
             count = connection.execute("SELECT COUNT(*) FROM automations WHERE guild_id = ?", (int(guild_id),)).fetchone()[0]
             limit = model.LIMITS["automations_per_guild"]
-            if count >= limit:
+            if count >= limit and not bypass_limit:
                 raise AutomationError(f"This server already has {limit} automations. Delete one first.")
             cursor = connection.execute(
-                "INSERT INTO automations (guild_id, name, enabled, rule, schema_version, created_by, updated_by, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO automations (guild_id, name, enabled, rule, schema_version, created_by, updated_by, limit_exempt, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (int(guild_id), name, 1 if enabled is None else int(bool(enabled)), json.dumps(cleaned), model.SCHEMA_VERSION,
-                 int(user_id), int(user_id), now, now),
+                 int(user_id), int(user_id), int(bool(limit_exempt)), now, now),
             )
             automation_id = int(cursor.lastrowid)
         else:
@@ -418,3 +427,24 @@ def run_stats(storage_path: Path, guild_id: int, now: datetime | None = None) ->
             (since, since, int(guild_id)),
         ).fetchall()
     return {int(row["automation_id"]): {"last": row["last"], "today": int(row["today"] or 0), "failed": int(row["failed"] or 0)} for row in rows}
+
+
+# ---------- one-off migrations ----------
+
+def migration_done(storage_path: Path, guild_id: int, key: str) -> dict[str, Any] | None:
+    ensure_tables(storage_path)
+    with connect(storage_path) as connection:
+        row = connection.execute("SELECT * FROM automation_migrations WHERE guild_id = ? AND key = ?", (int(guild_id), key)).fetchone()
+    if row is None:
+        return None
+    entry = dict(row)
+    entry["created_ids"], entry["detail"] = json.loads(entry["created_ids"]), json.loads(entry["detail"])
+    return entry
+
+
+def mark_migration(storage_path: Path, guild_id: int, key: str, created_ids: list[int], detail: dict[str, Any]) -> None:
+    ensure_tables(storage_path)
+    with connect(storage_path) as connection:
+        connection.execute("INSERT OR IGNORE INTO automation_migrations (guild_id, key, created_ids, detail, at) VALUES (?, ?, ?, ?, ?)",
+                           (int(guild_id), key, json.dumps(created_ids), json.dumps(detail), _iso(datetime.now(timezone.utc))))
+
