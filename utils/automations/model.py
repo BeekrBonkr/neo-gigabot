@@ -258,6 +258,11 @@ STEPS: dict[str, dict[str, Any]] = {
                                    field("amount", "Add (use a minus sign to take away)", "integer", required=True, min=-1000000, max=1000000, default=1)]},
     "stop": {"label": "Stop here", "group": "Flow", "bot": [], "editor": [], "fields": []},
 }
+# Automations marked limit_exempt (only the ones the /autorole migration made,
+# owner decision 2026-12-02) skip the rate limits when one of these triggers
+# starts them directly. The bot can't cause these, so such a run can't loop;
+# anything it chains into is limited as usual.
+EXEMPT_TRIGGERS = ("member_join",)
 FLOW_TYPES = ("if", "wait", "run_automation", "fire_signal", "set_variable", "change_variable", "stop")
 _NAME = re.compile(r"^[a-z0-9_-]{1,32}$")
 

@@ -128,3 +128,28 @@ def test_a_dry_run_walks_through_waits_and_branches(storage):
     result = asyncio.run(engine.run(saved, event(), dry=True))
     assert [s["result"] for s in result["detail"]["steps"]] == ["Would wait 1 hour, then go on", "Would set value n = 2", "would send_message: n is 2"]
     assert store.get_values(storage, 1, None)["server"] == {} and store.take_due(storage, NOW + timedelta(days=2)) == []
+
+
+def test_only_migrated_join_automations_skip_the_rate_limits(storage):
+    from utils.automations.engine import Event, unlimited
+
+    executor = FakeExecutor()
+    engine = make_engine(storage, executor)
+    migrated = store.save(storage, 1, "Auto roles (from /autorole)", rule("member_join", steps=[send("migrated")]), 5)
+    store.set_limit_exempt(storage, 1, migrated["id"])
+    built = store.save(storage, 1, "Hand-built join", rule("member_join", steps=[send("built")]), 5)
+    for member in range(200):
+        asyncio.run(engine.process(event("member_join", member_id=1000 + member)))
+    sent = [text for _, text in executor.done]
+    # The migrated one ran for every join and is still on; the hand-built one paused at the per-minute limit.
+    assert sent.count("migrated") == 200 and store.get(storage, 1, migrated["id"])["active"]
+    assert sent.count("built") == model.LIMITS["runs_per_minute"] and not store.get(storage, 1, built["id"])["active"]
+    assert "loop" in store.get(storage, 1, built["id"])["paused_reason"]
+    # Saving it again (as the website or Discord would) keeps the mark.
+    resaved = store.save(storage, 1, "Auto roles (from /autorole)", rule("member_join", steps=[send("edited")]), 5, migrated["id"])
+    assert resaved["limit_exempt"] is True and store.get(storage, 1, built["id"])["limit_exempt"] is False
+    # Only straight from a join: what it chains into, or another trigger, is limited as usual.
+    exempt = store.get(storage, 1, migrated["id"])
+    assert unlimited(exempt, Event(guild_id=1, type="member_join", facts={}, values={}, objects={}))
+    assert not unlimited(exempt, Event(guild_id=1, type="member_join", facts={}, values={}, objects={}, depth=1))
+    assert not unlimited(exempt, Event(guild_id=1, type="message_sent", facts={}, values={}, objects={}))

@@ -212,6 +212,12 @@ def conditions_pass(rule: dict[str, Any], facts: dict[str, Any], now: datetime, 
     return (any(flags) if rule.get("match") == "any" else all(flags)), results
 
 
+def unlimited(automation: dict[str, Any], event: Event) -> bool:
+    """A run the rate limits don't apply to: an automation the /autorole
+    migration made, started straight from a member joining."""
+    return bool(automation.get("limit_exempt")) and event.depth == 0 and event.type in model.EXEMPT_TRIGGERS
+
+
 class Limits:
     """Cooldowns and rate limits, kept in memory (they reset on restart, which is fine)."""
 
@@ -364,7 +370,7 @@ class Engine:
             if problem:
                 await self._pause(automation, problem)
                 return self._log(automation, event, "paused", {"error": problem})
-            refusal = self.limits.run_allowed(automation)
+            refusal = None if unlimited(automation, event) else self.limits.run_allowed(automation)
             if refusal == "pause":
                 reason = f"It ran more than {model.LIMITS['runs_per_minute']} times in a minute, which looks like a loop."
                 await self._pause(automation, reason)
@@ -430,7 +436,7 @@ class Engine:
             if dry:
                 results.append({"type": step["type"], "label": label, "ok": True, "result": self.executor.describe(step, event, automation, text)})
                 continue
-            if not self.limits.step_allowed(event.guild_id):
+            if not unlimited(automation, event) and not self.limits.step_allowed(event.guild_id):
                 results.append({"type": step["type"], "label": label, "ok": False, "result": "This server ran too many automation steps this minute."})
                 raise StepError("rate")
             try:

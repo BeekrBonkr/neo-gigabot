@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS automations (
     created_by INTEGER NOT NULL,
     updated_by INTEGER NOT NULL,
     paused_reason TEXT NOT NULL DEFAULT '',
+    limit_exempt INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -85,6 +86,9 @@ def ensure_tables(storage_path: Path) -> None:
         return
     with connect(storage_path) as connection:
         connection.executescript(CREATE_SQL)
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(automations)")}
+        if "limit_exempt" not in columns:  # tables made before the column existed
+            connection.execute("ALTER TABLE automations ADD COLUMN limit_exempt INTEGER NOT NULL DEFAULT 0")
     _ready.add(key)
 
 
@@ -96,6 +100,7 @@ def _entry(row) -> dict[str, Any]:
         entry["rule"] = {}
     entry["enabled"] = bool(entry["enabled"])
     entry["active"] = entry["enabled"] and not entry["paused_reason"]
+    entry["limit_exempt"] = bool(entry.get("limit_exempt"))
     return entry
 
 
@@ -227,6 +232,15 @@ def variable_names(rule: dict[str, Any]) -> set[str]:
                 names.add(text[found + len(prefix):end])
             start = found + 1
     return names
+
+
+def set_limit_exempt(storage_path: Path, guild_id: int, automation_id: int, exempt: bool = True) -> None:
+    """Only the /autorole migration sets this: saving from Discord or the
+    website never changes it, so an edited migrated automation keeps it."""
+    ensure_tables(storage_path)
+    with connect(storage_path) as connection:
+        connection.execute("UPDATE automations SET limit_exempt = ? WHERE id = ? AND guild_id = ?", (int(exempt), int(automation_id), int(guild_id)))
+    _drop_index(storage_path)
 
 
 def delete(storage_path: Path, guild_id: int, automation_id: int) -> dict[str, Any] | None:
