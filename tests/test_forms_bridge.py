@@ -83,6 +83,8 @@ def world(storage):
                get_channel=channels.get, fetch_ban=fetch_ban, unban=unban, member_count=5, created_at=None, unavailable=False, voice_client=None)
     for member in people.values():
         member.guild = guild
+    for role in ROLES:
+        role.members = [member for member in (*people.values(), me) if role in member.roles]
     outsider = NS(id=OUTSIDER, dms=[])
 
     async def send(*args, **kwargs):
@@ -486,6 +488,7 @@ def test_form_data_and_embed_messages(storage):
 
 
 def test_thread_tickets_have_answering_roles_and_buttons(storage):
+    from utils import forms_service
     from utils.forms_service import FormsService
 
     async def scenario(w, get, post):
@@ -507,6 +510,9 @@ def test_thread_tickets_have_answering_roles_and_buttons(storage):
         assert service.ticket_action(form)["do"] == "thread" and service.answer_roles(form) == {STAFF_ROLE.id}
         await service.respond(w.guild, form, ROBIN, "robin", {"q1": "Broken"})
         thread = w.channels[12].threads[0]
+        assert thread.added == [ROBIN]                                                                        # they are added before the first message
+        await forms_service.settle()
+        assert thread.added == [ROBIN, STAFF]                                                                 # then everyone in the answering roles
         content, kwargs = thread.sent[0]
         assert content.startswith("Hi robin.") and [child.item.custom_id.split(":")[1] for child in kwargs["view"].children] == ["solved", "close"]
         response = forms.responses_of(storage, form["id"], ROBIN)[0]
@@ -521,5 +527,39 @@ def test_thread_tickets_have_answering_roles_and_buttons(storage):
         thread.history = history
         assert await service.close_ticket(w.guild, thread, form, response, w.people[STAFF])
         assert thread.deleted and w.channels[10].sent[-1][1]["file"].filename == "ticket-1.txt"
+
+    run(storage, scenario)
+
+
+def test_adding_staff_to_a_private_thread_respects_the_limits(storage, monkeypatch):
+    from utils import forms_service
+    from utils.forms_service import FormsService
+
+    async def scenario(w, get, post):
+        service = FormsService(w.cog.bot)
+        crowd = [Member(2000 + n, f"mod{n}", [EVERYONE, STAFF_ROLE]) for n in range(5)]
+        robot = Member(3000, "helper bot", [EVERYONE, STAFF_ROLE], bot=True)
+        STAFF_ROLE.members = [w.people[STAFF], *crowd, robot, w.people[ROBIN]]
+        thread = await w.channels[12].create_thread(name="t")
+        chunked = []
+
+        async def chunk():
+            chunked.append(True)
+
+        w.guild.chunked, w.guild.chunk = False, chunk
+        action = {"roles": [str(STAFF_ROLE.id), str(ADMIN_ROLE.id), "31337"]}                               # a deleted role is skipped
+        monkeypatch.setattr(forms_service, "STAFF_ADD_CAP", 4)
+        assert await service.add_staff(w.guild, thread, action, ROBIN) == 4
+        assert chunked == [True] and thread.added == [STAFF, 2000, 2001, 2002]                               # no bots, not the opener, capped
+        assert await service.add_staff(w.guild, thread, {"roles": []}, ROBIN) == 0
+        refused = await w.channels[12].create_thread(name="u")
+        calls = []
+
+        async def forbidden(user):
+            calls.append(user.id)
+            raise discord.Forbidden(NS(status=403, reason="x"), "Missing Permissions")
+
+        refused.add_user = forbidden
+        assert await service.add_staff(w.guild, refused, action, ROBIN) == 0 and len(calls) == 1             # stops at the first refusal
 
     run(storage, scenario)

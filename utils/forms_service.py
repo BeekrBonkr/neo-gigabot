@@ -7,6 +7,7 @@ same wherever it is filled in.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import logging
@@ -39,6 +40,21 @@ def days_since(moment: datetime | None) -> int:
 
 
 SOLVED_PREFIX = "solved-"  # put before a ticket channel's name once it is marked solved
+STAFF_ADD_CAP = 100  # most answering-role members added to one private thread, one API call each
+_background: set[asyncio.Task[Any]] = set()  # tasks started after a response, kept until done so they are not collected
+
+
+def in_background(work: Any) -> asyncio.Task[Any]:
+    task = asyncio.get_running_loop().create_task(work)
+    _background.add(task)
+    task.add_done_callback(_background.discard)
+    return task
+
+
+async def settle() -> None:
+    """Wait for the work started in the background (for tests)."""
+    while _background:
+        await asyncio.gather(*list(_background), return_exceptions=True)
 
 
 class FormsService:
@@ -470,7 +486,13 @@ class FormsService:
                     name = self.fill(action["name"], guild, form, response) if action["name"] else f"{forms.plain(form['title'])[:60]} - {response['user_name'] or response['user_id']}"
                     thread = await channel.create_thread(name=name[:100], type=discord.ChannelType.private_thread, invitable=False, reason=reason)
                     forms.set_thread(self.storage, response["id"], thread.id)
+                    if member is not None:
+                        try:
+                            await thread.add_user(member)  # not left to the ping in the first message: that can't add anyone without Manage Threads
+                        except discord.HTTPException as exc:
+                            log.info("Could not add someone to their own form thread in guild %s: %s", guild.id, exc)
                     await self._send_opening(thread, guild, form, response, action, only_them)
+                    in_background(self.add_staff(guild, thread, action, int(response["user_id"])))
                 elif do == "channel":
                     await self._open_channel(guild, form, response, action, member, reason, only_them)
             except (discord.HTTPException, FormError) as exc:
@@ -480,6 +502,40 @@ class FormsService:
                 failed.append(f"{do}: something went wrong")
                 log.exception("A form action broke in guild %s (form %s, %s on %s)", guild.id, form["id"], do, moment)
         return failed
+
+    async def add_staff(self, guild: discord.Guild, thread: Any, action: dict[str, Any], opener_id: int) -> int:
+        """Add the members of the roles that can answer this ticket to its
+        private thread, so it shows up for them. Without this only the person
+        and the bot are in it, and only people with Manage Threads could find it.
+        Members come from the bot's member cache (the members intent), so the
+        guild is chunked first if it hasn't been. At most STAFF_ADD_CAP are
+        added; past that the rest are left out and it is logged. Returns how many were added."""
+        roles = [role for role in (guild.get_role(int(raw)) for raw in action.get("roles", [])) if role is not None]
+        if not roles:
+            return 0
+        if not getattr(guild, "chunked", True):
+            try:
+                await guild.chunk()
+            except discord.HTTPException as exc:
+                log.info("Could not load the members of guild %s: %s", guild.id, exc)
+        staff: dict[int, Any] = {}
+        for role in roles:
+            for member in role.members:
+                if not member.bot and member.id != opener_id:
+                    staff.setdefault(member.id, member)
+        if len(staff) > STAFF_ADD_CAP:
+            log.warning("Form thread %s in guild %s: %d members can answer it, only the first %d were added", thread.id, guild.id, len(staff), STAFF_ADD_CAP)
+        added = 0
+        for member in list(staff.values())[:STAFF_ADD_CAP]:
+            try:
+                await thread.add_user(member)
+                added += 1
+            except discord.Forbidden as exc:
+                log.warning("The bot may not add members to form thread %s in guild %s: %s", thread.id, guild.id, exc)
+                break  # every other one would be refused too
+            except discord.HTTPException as exc:
+                log.info("Could not add %s to form thread %s: %s", member.id, thread.id, exc)
+        return added
 
     def _opening(self, guild: discord.Guild, form: dict[str, Any], response: dict[str, Any], action: dict[str, Any]) -> tuple[str | None, discord.Embed | None]:
         """The first message in a thread or channel opened for a response: it pings them, and says what the action says."""
