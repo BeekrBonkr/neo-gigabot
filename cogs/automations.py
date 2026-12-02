@@ -389,7 +389,8 @@ class DiscordExecutor:
                 raise StepError(f"/{name}: {exc}") from exc
         deliver = self._reply_to(options, event)
         try:
-            outcome = await command_runner.run(self.bot, command, guild, editor, channel, values, deliver, automation_id=automation.get("id", 0))
+            outcome = await command_runner.run(self.bot, command, guild, editor, channel, values, deliver, automation_id=automation.get("id", 0),
+                                               private_ok=options.get("reply", "here") != "here")
         except command_runner.CommandFailed as exc:
             raise StepError(str(exc)) from exc
         said = "; ".join(outcome.replies)[:150]

@@ -42,6 +42,16 @@ SAFE_TO_RUN = frozenset({
 SAFE_GROUPS = ("image transform", "image text", "image template", "image effects", "filter", "edit", "animate", "memegen", "audio")
 NOT_SAFE = frozenset({"animate togif", "edit collage"})  # they need files someone uploads
 
+# Safe commands whose answer is normally private (ephemeral: only whoever ran
+# it sees it). Owner decision 2026-12-02: an automation sends such an answer
+# only by DM to the member or to a channel the author chose, never to the
+# channel the trigger happened in. Saving refuses "here" for these, and the
+# runner holds back any private answer bound for "here" whatever the command,
+# so a command missing from this list still can't leak.
+PRIVATE_REPLIES = frozenset({"warnings view", "modhistory", "note add", "tags list"})
+PRIVATE_REPLY_NOTE = ("Its answer is private (normally only whoever runs it sees it), so it never goes to the channel "
+                      "it happened in: send it by DM to the member, to a channel you choose, or nowhere.")
+
 # Never blockable by a "A command is about to run" automation (provisional list).
 NEVER_BLOCKABLE = frozenset({"settings", "help", "lockdown off", "lockdown status"})
 NEVER_BLOCKABLE_GROUPS = ("automation", "owner")
@@ -147,6 +157,7 @@ def describe(command: Any) -> dict[str, Any]:
         "blockable": blockable(name),
     }
     spec["unattended"] = not_runnable_reason(spec)
+    spec["private_reply"] = name in PRIVATE_REPLIES
     spec["danger"] = "This removes members from the server automatically." if "kick_members" in permissions and spec["unattended"] is None else None
     return spec
 

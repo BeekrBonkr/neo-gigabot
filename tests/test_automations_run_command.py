@@ -77,6 +77,21 @@ def test_saving_needs_the_permission_the_command_needs(storage):
     assert "Kick Members" in access.editor_problems(guild, mod, kick)[0]
 
 
+def test_a_private_reply_can_never_go_to_the_channel_it_happened_in():
+    # Owner decision 2026-12-02: only by DM to the member or to a channel the author chose.
+    for name, args in (("warnings view", {"user": "{member}"}), ("modhistory", {"user": "{member}"}),
+                       ("note add", {"user": "{member}", "text": "x"}), ("tags list", {})):
+        assert catalog.get(name)["private_reply"] and catalog.get(name)["unattended"] is None, name
+        assert where(rule(step(name, args))) == ("steps.0.reply", f"/{name}: {catalog.PRIVATE_REPLY_NOTE}"), name
+        assert where(rule(step(name, args, reply="here")))[0] == "steps.0.reply", name
+        for reply, extra in (("dm", {}), ("channel", {"reply_channel": "71"}), ("none", {})):
+            assert model.validate_rule(rule(step(name, args, reply=reply, **extra)))["steps"][0]["options"]["reply"] == reply
+    assert not catalog.get("say")["private_reply"]
+    assert model.validate_rule(rule(step("say", {"message": "hi"})))  # public answers may still go "here"
+    reply_field = next(f for f in model.STEPS["run_command"]["fields"] if f["key"] == "reply")
+    assert "never goes to the channel it happened in" in reply_field["help"]
+
+
 # ---------- running: the stand-in interaction ----------
 
 class Probe(commands.Cog):
@@ -115,6 +130,16 @@ class Probe(commands.Cog):
         await interaction.response.defer(thinking=True)
         await interaction.edit_original_response(content="Done after thinking.")
 
+    @app_commands.command(name="secret")
+    async def secret(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_message("Only you can see this.", ephemeral=True)
+
+    @app_commands.command(name="secretlater")
+    async def secretlater(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.edit_original_response(content="Private, after thinking.")
+        await interaction.followup.send("A public follow-up.")
+
     @app_commands.command(name="crash")
     async def crash(self, interaction: discord.Interaction) -> None:
         raise ValueError("bug")
@@ -129,7 +154,7 @@ def channel_with_permissions(channel):
     return channel
 
 
-def run_probe(storage, name, values=None, *, user="mod", timeout=None):
+def run_probe(storage, name, values=None, *, user="mod", timeout=None, private_ok=True):
     bot, guild, channel, mod, sam, low, high = setup_server(storage)
     channel_with_permissions(channel)
     delivered = []
@@ -139,7 +164,8 @@ def run_probe(storage, name, values=None, *, user="mod", timeout=None):
         return NS(id=len(delivered), edit=None)
 
     async def go():
-        return await command_runner.run(bot, probe(bot, name), guild, {"mod": mod, "sam": sam}[user], channel, values or {}, deliver, timeout=timeout)
+        return await command_runner.run(bot, probe(bot, name), guild, {"mod": mod, "sam": sam}[user], channel, values or {}, deliver, timeout=timeout,
+                                           private_ok=private_ok)
 
     return asyncio.run(go()), delivered
 
@@ -170,6 +196,13 @@ def test_what_each_kind_of_command_does_when_an_automation_runs_it(storage):
     outcome, delivered = run_probe(storage, "menu")
     assert [p.get("content") for p in delivered] == ["Choose:", "Nobody chose."]  # it didn't wait for anyone
     assert "view" not in delivered[0] and outcome.notes == ["Its buttons were left off: nobody would be there to press them."]
+    # A private answer is held back when the reply would go to the channel it happened in, whatever the command.
+    outcome, delivered = run_probe(storage, "secret", private_ok=False)
+    assert delivered == [] and outcome.notes == [command_runner.PRIVATE_HELD]
+    outcome, delivered = run_probe(storage, "secretlater", private_ok=False)
+    assert [p.get("content") for p in delivered] == ["A public follow-up."] and outcome.notes == [command_runner.PRIVATE_HELD]
+    outcome, delivered = run_probe(storage, "secret")  # a DM or a chosen channel gets it
+    assert [p.get("content") for p in delivered] == ["Only you can see this."] and outcome.notes == []
     outcome, delivered = run_probe(storage, "later")
     assert [p.get("content") for p in delivered] == ["Done after thinking."]
     assert delivered[0]["allowed_mentions"].everyone is False and delivered[0]["allowed_mentions"].roles is False
@@ -234,9 +267,17 @@ def test_the_reply_goes_where_the_author_chose(storage, monkeypatch, reply):
 
     bot, guild, channel, other, mod, sam, cog, dispatched = warn_setup(storage, monkeypatch)
     sam.dms = []
+    seen, real_run = [], command_runner.run
+
+    async def spy(*args, **kwargs):
+        seen.append(kwargs["private_ok"])
+        return await real_run(*args, **kwargs)
+
+    monkeypatch.setattr(command_runner, "run", spy)
     entry = store.save(storage, guild.id, "Warn", warn_rule(reply=reply, reply_channel="71" if reply == "channel" else None), mod.id)
     result = run_for(cog, guild, channel, sam, entry)
     assert result["status"] == "ok", result
+    assert seen == [reply != "here"]  # a private answer may go anywhere but the channel it happened in
     assert count_warnings(storage, guild.id, sam.id) == 1
     told = [embed for embed in sam.dms if embed is not None and embed.title == "Member Warned"]
     posted = {"here": [e for _, e, _ in channel.sent if e is not None and e.title == "Member Warned"],

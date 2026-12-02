@@ -10,7 +10,9 @@ and switched-off modules apply too.
 
 What the command answers is caught and sent where the step says (the
 channel the trigger happened in, a chosen channel, a DM to the member, or
-nowhere). Things only a person could do fail at once with a clear reason
+nowhere). A private answer (ephemeral: normally only whoever ran the command
+sees it) is never posted in the channel the trigger happened in: unless the
+author chose a DM or a channel, it is held back and the run log says so. Things only a person could do fail at once with a clear reason
 instead of waiting: a form (modal) ends the run, and buttons or menus that
 wait for someone are left off the message and stopped. Nothing runs longer
 than RUN_TIMEOUT seconds.
@@ -32,6 +34,8 @@ from discord import app_commands
 from utils.automations.access import label as permission_label
 
 RUN_TIMEOUT = 60
+PRIVATE_HELD = ("Its reply was private, so it wasn't posted in the channel it happened in. "
+                "To get it, send the reply by DM or to a channel you choose.")
 _KEEP = ("content", "embed", "embeds", "file", "files", "view", "allowed_mentions", "suppress_embeds", "silent")
 _EDIT_KEEP = ("content", "embed", "embeds", "view", "allowed_mentions", "attachments", "suppress")
 
@@ -78,8 +82,10 @@ class _Stub:
 class CommandRun:
     """Catches what a command answers and sends it on with `deliver`."""
 
-    def __init__(self, deliver: Callable[[dict[str, Any]], Awaitable[Any]]) -> None:
+    def __init__(self, deliver: Callable[[dict[str, Any]], Awaitable[Any]], *, private_ok: bool = True) -> None:
         self.deliver = deliver
+        self.private_ok = private_ok  # False: the reply goes "here", where a private answer must never land
+        self.private_defer = False  # the command deferred privately, so its first answer is private too
         self.message: Any = None
         self.replies: list[str] = []
         self.refusal: str | None = None
@@ -99,9 +105,15 @@ class CommandRun:
         return payload
 
     async def reply(self, kwargs: dict[str, Any]) -> Any:
-        ephemeral = bool(kwargs.get("ephemeral"))
+        ephemeral = bool(kwargs.get("ephemeral")) or self.private_defer
+        self.private_defer = False  # only the answer that ends the "thinking…" inherits it; follow-ups say for themselves
         if _is_refusal(kwargs, ephemeral):
             self.refusal = self.refusal or _text(kwargs) or "it refused"
+            return _Stub(self)
+        if ephemeral and not self.private_ok:
+            self.replies.append("(a private reply, held back)")
+            if PRIVATE_HELD not in self.notes:
+                self.notes.append(PRIVATE_HELD)
             return _Stub(self)
         self.replies.append(_text(kwargs) or "(a reply)")
         sent = await self.deliver(self._clean(kwargs, _KEEP))
@@ -132,6 +144,8 @@ class _Response:
 
     async def defer(self, **kwargs: Any) -> None:
         self._done = True
+        if kwargs.get("ephemeral"):
+            self._run.private_defer = True
 
     async def edit_message(self, **kwargs: Any) -> None:
         self._done = True
@@ -228,13 +242,15 @@ def _failure(name: str, user: Any, channel: Any, error: BaseException, timeout: 
 
 
 async def run(bot: Any, command: Any, guild: Any, user: Any, channel: Any, values: dict[str, Any],
-              deliver: Callable[[dict[str, Any]], Awaitable[Any]], *, automation_id: int = 0, timeout: float | None = None) -> CommandRun:
+              deliver: Callable[[dict[str, Any]], Awaitable[Any]], *, automation_id: int = 0, timeout: float | None = None,
+              private_ok: bool = True) -> CommandRun:
     """Run `command` as `user` in `channel` with option `values` (already
     turned into what the command expects). Returns what it answered; raises
-    CommandFailed with a reason for the run log."""
+    CommandFailed with a reason for the run log. With private_ok False (the
+    reply goes to the channel it happened in) private answers are held back."""
     name = command.qualified_name
     timeout = RUN_TIMEOUT if timeout is None else timeout
-    outcome = CommandRun(deliver)
+    outcome = CommandRun(deliver, private_ok=private_ok)
     interaction = RunInteraction(bot, command, guild, user, channel, SimpleNamespace(**values), outcome, automation_id=automation_id)
     gate = getattr(bot, "command_gate", None)
     if gate is not None and not await gate(interaction, name):

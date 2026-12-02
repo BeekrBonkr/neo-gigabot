@@ -278,7 +278,9 @@ STEPS: dict[str, dict[str, Any]] = {
                     "fields": [field("command", "Command", "command", required=True, runnable=True,
                                      help="It runs as whoever saved this automation, with their permissions. Only commands that work without a person can be picked."),
                                field("channel", "Run it in", "channel", help="Commands that act on \"this channel\" act here. Leave empty for the channel it happened in."),
-                               field("reply", "Where its reply goes", "choice", default="here", choices=["here", "channel", "dm", "none"]),
+                               field("reply", "Where its reply goes", "choice", default="here", choices=["here", "channel", "dm", "none"],
+                                     help="A private reply (one only whoever runs the command would see) never goes to the channel it happened in: "
+                                          "it goes by DM to the member or to a channel you choose."),
                                field("reply_channel", "Reply channel", "channel", help="Only for \"A channel I choose\".")]},
     "block_command": {"label": "Block the command", "group": "Commands", "needs": "block", "bot": [], "editor": [],
                       "fields": [field("message", "What the person sees (only them)", "template", max=500, default="You can't use this command right now.",
@@ -561,6 +563,8 @@ def _run_command_extras(step: dict[str, Any], trigger_type: str, where: str, cou
                 raise RuleError(str(exc), where=here) from None
         args[name] = text
     have = provides(trigger_type)
+    if spec.get("private_reply") and options.get("reply", "here") == "here":
+        raise RuleError(f"/{spec['name']}: {commands.PRIVATE_REPLY_NOTE}", where=f"{where}.reply")
     if options.get("reply") == "channel" and not options.get("reply_channel"):
         raise RuleError("Choose the channel for its reply.", where=f"{where}.reply_channel")
     if options.get("reply") == "dm" and "member" not in have:
