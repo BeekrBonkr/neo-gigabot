@@ -1,0 +1,135 @@
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace as NS
+
+import discord
+
+from cogs.automations import Automations, build_event
+from modfakes import Member, Role, make_bot, make_guild, make_interaction, said
+from utils.automations import access, model, store
+from utils.settings import update_guild_settings
+
+MANAGE = discord.Permissions(manage_guild=True, manage_roles=True)
+
+
+class Channel:
+    def __init__(self, channel_id=70, name="general"):
+        self.id, self.name, self.mention, self.category_id, self.sent = channel_id, name, f"<#{channel_id}>", 300, []
+
+    async def send(self, content=None, embed=None, allowed_mentions=None):
+        self.sent.append((content, embed, allowed_mentions))
+        return NS(id=1)
+
+
+def setup_server(storage):
+    everyone = Role(4242, "@everyone", 0, default=True)
+    low, mid, high, bot_role = Role(1, "Low", 1), Role(2, "Mods", 5, MANAGE), Role(3, "Top", 9), Role(8, "Bot", 8, discord.Permissions(administrator=True))
+    bot_member = Member(999, "bot", [everyone, bot_role], bot=True)
+    mod = Member(10, "mod", [everyone, mid])
+    sam = Member(20, "sam", [everyone])
+    guild = make_guild(bot_member, mod, sam, roles=(everyone, low, mid, high, bot_role))
+    channel = Channel()
+    guild.get_channel = lambda cid: channel if cid == channel.id else None
+    guild.get_thread = lambda cid: None
+    guild.member_count = 3
+    guild.channels, guild.roles = [channel], [everyone, low, mid, high, bot_role]
+    bot = make_bot(storage)
+    bot.get_guild = lambda gid: guild if gid == guild.id else None
+    for member in (mod, sam):
+        member.display_name = member.name
+        member.created_at = datetime.now(timezone.utc) - timedelta(days=400)
+        member.joined_at = datetime.now(timezone.utc) - timedelta(days=3)
+        member.premium_since = None
+    update_guild_settings(storage, guild.id, {"automations_enabled": True})
+    return bot, guild, channel, mod, sam, low, high
+
+
+def welcome_rule(role="1"):
+    return {"trigger": {"type": "member_join"}, "steps": [
+        {"type": "add_role", "options": {"role": role}},
+        {"type": "send_message", "options": {"channel": "70", "content": "Welcome {mention}! @everyone {server} has {count}"}},
+    ]}
+
+
+def test_saving_needs_the_editors_own_permissions_and_roles_below_theirs(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    cleaned = model.validate_rule(welcome_rule("1"))
+    assert access.may_build(storage, guild, mod) and not access.may_build(storage, guild, sam)
+    assert access.editor_problems(guild, mod, cleaned) == []
+    assert access.editor_problems(guild, mod, model.validate_rule(welcome_rule("3"))) == ["Top is at or above the bot's highest role."]
+    purge = model.validate_rule({"trigger": {"type": "message_sent"}, "steps": [{"type": "purge", "options": {"count": 5}}]})
+    assert "Manage Messages" in access.editor_problems(guild, mod, purge)[0]
+    # The website's Modules area can stand in for Manage Server.
+    update_guild_settings(storage, guild.id, {"access_modules_manage": "manage_roles"})
+    sam.roles.append(Role(5, "Helpers", 2, discord.Permissions(manage_roles=True)))
+    assert access.may_build(storage, guild, sam)
+
+
+def test_a_join_gives_the_role_and_greets_with_only_the_member_pinged(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    cog = Automations(bot)
+    store.save(storage, guild.id, "Welcome", welcome_rule(), mod.id)
+    results = asyncio.run(cog.engine.process(build_event("member_join", guild, member=sam)))
+    assert results[0]["status"] == "ok", results
+    assert low in sam.roles
+    content, _, mentions = channel.sent[0]
+    assert content == "Welcome <@20>! @everyone Server has 3"
+    assert mentions.everyone is False and mentions.roles is False and mentions.users == [sam]
+    # The role the bot just gave doesn't count as someone else's change.
+    assert cog._was_own(guild.id, sam.id, low.id, "role_added")
+
+
+def test_it_pauses_when_the_editor_leaves_or_loses_permissions(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    cog = Automations(bot)
+    saved = store.save(storage, guild.id, "Welcome", welcome_rule(), mod.id)
+    mod.roles = [role for role in mod.roles if role.name != "Mods"]
+    result = asyncio.run(cog.engine.process(build_event("member_join", guild, member=sam)))[0]
+    assert result["status"] == "paused" and "can no longer build" in result["detail"]["error"] and low not in sam.roles
+    assert store.get(storage, guild.id, saved["id"])["paused_reason"] and not cog.engine.wanted(guild.id, "member_join")
+    guild.get_member = lambda member_id: None  # mod left
+    assert "no longer in the server" in access.runtime_problem(storage, guild, saved)
+
+
+def test_steps_refuse_roles_out_of_the_bots_reach(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    cog = Automations(bot)
+    entry = {"id": 0, "guild_id": guild.id, "name": "x", "updated_by": mod.id, "rule": model.validate_rule(welcome_rule("3"))}
+    result = asyncio.run(cog.engine.run(entry, build_event("member_join", guild, member=sam), skip_conditions=True))
+    assert result["status"] in ("paused", "failed")
+
+
+def test_the_module_switch_and_listeners(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    cog = Automations(bot)
+    store.save(storage, guild.id, "Welcome", welcome_rule(), mod.id)
+    assert cog._listening(guild, "member_join") and not cog._listening(guild, "message_sent")
+    update_guild_settings(storage, guild.id, {"automations_enabled": False})
+    assert not cog._listening(guild, "member_join")
+
+
+def test_events_carry_facts_and_variables(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    message = NS(id=555, content="see https://discord.gg/abc", attachments=[1])
+    event = build_event("message_sent", guild, member=sam, channel=channel, message=message)
+    assert event.facts["has_invite"] and event.facts["has_link"] and event.facts["has_attachment"] and event.facts["category_id"] == 300
+    assert event.values["message.link"] == f"https://discord.com/channels/{guild.id}/70/555" and event.values["member.joined_ago"] == "3 days"
+    assert event.summary == "A message is sent: sam in #general"
+
+
+def test_slash_commands_list_toggle_and_dry_run(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    cog = Automations(bot)
+    store.save(storage, guild.id, "Welcome", welcome_rule(), mod.id)
+    interaction = make_interaction(guild, mod, channel)
+    asyncio.run(cog.list_automations.callback(cog, interaction))
+    assert "Welcome" in said(interaction) and "When a member joins" in said(interaction)
+    interaction = make_interaction(guild, mod, channel)
+    asyncio.run(cog.toggle.callback(cog, interaction, "welcome"))
+    assert "now off" in said(interaction) and not cog.engine.wanted(guild.id, "member_join")
+    interaction = make_interaction(guild, mod, channel)
+    asyncio.run(cog.test.callback(cog, interaction, "Welcome", False))
+    text = said(interaction)
+    assert "Would give Low to mod" in text and channel.sent == [] and low not in mod.roles

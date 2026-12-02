@@ -53,6 +53,7 @@ COGS = [
     "cogs.rolemenus",
     "cogs.starboard",
     "cogs.garden",
+    "cogs.automations",
     "cogs.owner",
     "cogs.panel_bridge",
 ]

@@ -1,0 +1,404 @@
+"""Running automations: does the trigger match, do the conditions pass, then
+the steps in order, with cooldowns, rate limits and a log of every run.
+
+Nothing in here talks to Discord. An event arrives as plain facts (for
+matching and conditions), variable values (for text) and the Discord objects
+it came with (for the executor). The executor (cogs/automations.py) is what
+carries a step out; tests pass a fake one.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import random
+import re
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Protocol
+from zoneinfo import ZoneInfo
+
+from utils.automations import model, store
+from utils.automations.variables import render
+
+LOGGER = logging.getLogger(__name__)
+WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+_LINK = re.compile(r"https?://\S+", re.IGNORECASE)
+_INVITE = re.compile(r"(?:discord(?:app)?\.com/invite|discord\.gg|dsc\.gg)/[A-Za-z0-9-]+", re.IGNORECASE)
+
+
+@dataclass
+class Event:
+    guild_id: int
+    type: str
+    facts: dict[str, Any] = field(default_factory=dict)
+    values: dict[str, Any] = field(default_factory=dict)
+    objects: dict[str, Any] = field(default_factory=dict)
+    by_bot: bool = False   # caused by the bot itself
+    depth: int = 0         # how many automations deep this run is
+    summary: str = ""      # for the run log: what happened
+
+
+class StepError(Exception):
+    """A step that could not be done, with a reason fit for the run log."""
+
+
+class Stop(Exception):
+    """The rest of the run is skipped (a Stop step)."""
+
+
+class Executor(Protocol):
+    async def perform(self, step: dict[str, Any], event: Event, automation: dict[str, Any], text: Any) -> str: ...
+    def describe(self, step: dict[str, Any], event: Event, automation: dict[str, Any], text: Any) -> str: ...
+    def editor_problem(self, automation: dict[str, Any], event: Event) -> str | None: ...
+    async def paused(self, automation: dict[str, Any], reason: str) -> None: ...
+
+
+def link_facts(content: str) -> dict[str, bool]:
+    return {"has_link": bool(_LINK.search(content or "")), "has_invite": bool(_INVITE.search(content or ""))}
+
+
+def text_matches(mode: str, pattern: str, content: str) -> bool:
+    if not pattern:
+        return True
+    content = content or ""
+    if mode == "regex":
+        try:
+            return re.search(pattern, content[:4000], re.IGNORECASE) is not None
+        except re.error:
+            return False
+    low, needle = content.lower(), pattern.lower()
+    if mode == "exact":
+        return low.strip() == needle.strip()
+    if mode == "starts":
+        return low.startswith(needle)
+    if mode == "word":
+        return re.search(r"(?<!\w)" + re.escape(needle) + r"(?!\w)", low) is not None
+    return needle in low
+
+
+def _in_places(wanted: list[str], facts: dict[str, Any]) -> bool:
+    places = {str(facts.get(key)) for key in ("channel_id", "category_id", "parent_id") if facts.get(key)}
+    return bool(places & set(wanted))
+
+
+def trigger_matches(rule: dict[str, Any], event: Event) -> bool:
+    trigger = rule.get("trigger", {})
+    if trigger.get("type") != event.type:
+        return False
+    options, facts = trigger.get("options", {}), event.facts
+    if options.get("text") and not text_matches(options.get("match", "contains"), options["text"], facts.get("content", "")):
+        return False
+    for flag in ("has_attachment", "has_link", "has_invite"):
+        if options.get(flag) and not facts.get(flag):
+            return False
+    if options.get("channels") and not _in_places(options["channels"], facts):
+        return False
+    if options.get("roles") and str(facts.get("role_id")) not in set(options["roles"]):
+        return False
+    if options.get("emoji") and options["emoji"] != facts.get("emoji"):
+        return False
+    if options.get("message_id") and str(options["message_id"]) != str(facts.get("message_id")):
+        return False
+    return True
+
+
+def _days(moment: datetime | None, now: datetime) -> float | None:
+    if moment is None:
+        return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return (now - moment).total_seconds() / 86400
+
+
+def check_condition(condition: dict[str, Any], facts: dict[str, Any], now: datetime, rng: random.Random) -> tuple[bool, str]:
+    """(passed, why) for the run log."""
+    kind, options = condition["type"], condition.get("options", {})
+    roles = {str(r) for r in facts.get("member_role_ids", ())}
+    if kind == "has_role":
+        hit = roles & set(options["roles"])
+        return bool(hit), "has the role" if hit else "doesn't have any of the roles"
+    if kind == "lacks_role":
+        hit = roles & set(options["roles"])
+        return not hit, "doesn't have the roles" if not hit else "has one of the roles"
+    if kind in ("account_age", "member_age"):
+        days = _days(facts.get("member_created_at" if kind == "account_age" else "member_joined_at"), now)
+        if days is None:
+            return False, "the date is unknown"
+        older = days >= options["days"]
+        passed = older if options.get("compare", "older") == "older" else not older
+        return passed, f"{days:.1f} days"
+    if kind == "is_bot":
+        actual = bool(facts.get("member_bot"))
+        return actual == options.get("value", True), "is a bot" if actual else "is not a bot"
+    if kind == "is_boosting":
+        actual = bool(facts.get("member_boosting"))
+        return actual == options.get("value", True), "is boosting" if actual else "is not boosting"
+    if kind == "in_channel":
+        hit = _in_places(options["channels"], facts)
+        return hit, "in one of the channels" if hit else "somewhere else"
+    if kind == "not_in_channel":
+        hit = _in_places(options["channels"], facts)
+        return not hit, "in one of the channels" if hit else "not in those channels"
+    if kind == "message_text":
+        hit = text_matches(options.get("match", "contains"), options["text"], facts.get("content", ""))
+        return hit, "the text matches" if hit else "the text doesn't match"
+    if kind == "message_length":
+        length = len(facts.get("content") or "")
+        passed = length > options["length"] if options.get("compare", "longer") == "longer" else length < options["length"]
+        return passed, f"{length} characters"
+    if kind == "time_between":
+        local = now.astimezone(ZoneInfo(options.get("timezone") or "UTC"))
+        start, end, hour = options["start"], options["end"], local.hour
+        passed = start <= hour < end if start < end else hour >= start or hour < end
+        return passed, f"it is {local:%H:%M} {options.get('timezone') or 'UTC'}"
+    if kind == "weekday":
+        local = now.astimezone(ZoneInfo(options.get("timezone") or "UTC"))
+        day = WEEKDAYS[local.weekday()]
+        return day in options["days"], f"it is {day}"
+    if kind == "chance":
+        roll = rng.randint(1, 100)
+        return roll <= options["percent"], f"rolled {roll}"
+    extra = CONDITION_EXTRAS.get(kind)
+    if extra:
+        return extra(condition, facts, now)
+    return False, "unknown condition"
+
+
+# Condition types checked somewhere else (stored variables): type -> function.
+CONDITION_EXTRAS: dict[str, Any] = {}
+
+
+def conditions_pass(rule: dict[str, Any], facts: dict[str, Any], now: datetime, rng: random.Random) -> tuple[bool, list[dict[str, Any]]]:
+    conditions = rule.get("conditions", [])
+    if not conditions:
+        return True, []
+    results = []
+    for condition in conditions:
+        passed, why = check_condition(condition, facts, now, rng)
+        results.append({"type": condition["type"], "label": model.CONDITIONS.get(condition["type"], {}).get("label", condition["type"]),
+                        "passed": passed, "why": why})
+    flags = [r["passed"] for r in results]
+    return (any(flags) if rule.get("match") == "any" else all(flags)), results
+
+
+class Limits:
+    """Cooldowns and rate limits, kept in memory (they reset on restart, which is fine)."""
+
+    def __init__(self, clock=time.monotonic) -> None:
+        self.clock = clock
+        self.cooldowns: dict[tuple, float] = {}
+        self.runs: dict[int, deque] = {}
+        self.guild_steps: dict[int, deque] = {}
+        self.guild_runs: dict[int, deque] = {}
+
+    @staticmethod
+    def cooldown_key(automation: dict[str, Any], facts: dict[str, Any]) -> tuple | None:
+        cooldown = automation["rule"].get("cooldown", {})
+        scope = cooldown.get("scope", "none")
+        if scope == "none" or not cooldown.get("seconds"):
+            return None
+        who = {"member": facts.get("member_id"), "channel": facts.get("channel_id"), "server": 0}.get(scope)
+        return (automation["id"], scope, who)
+
+    def cooling(self, automation: dict[str, Any], facts: dict[str, Any]) -> bool:
+        key = self.cooldown_key(automation, facts)
+        return key is not None and self.cooldowns.get(key, 0) > self.clock()
+
+    def arm(self, automation: dict[str, Any], facts: dict[str, Any]) -> None:
+        key = self.cooldown_key(automation, facts)
+        if key is not None:
+            self.cooldowns[key] = self.clock() + automation["rule"]["cooldown"]["seconds"]
+            if len(self.cooldowns) > 50000:
+                now = self.clock()
+                self.cooldowns = {k: v for k, v in self.cooldowns.items() if v > now}
+
+    def _count(self, table: dict[int, deque], key: int, window: float) -> deque:
+        bucket = table.setdefault(key, deque())
+        edge = self.clock() - window
+        while bucket and bucket[0] <= edge:
+            bucket.popleft()
+        return bucket
+
+    def run_allowed(self, automation: dict[str, Any]) -> str | None:
+        """None, or why this run is refused. Too many runs of one automation pauses it."""
+        runs = self._count(self.runs, automation["id"], 60)
+        if len(runs) >= model.LIMITS["runs_per_minute"]:
+            return "pause"
+        hourly = self._count(self.guild_runs, automation["guild_id"], 3600)
+        if len(hourly) >= model.LIMITS["runs_per_hour_guild"]:
+            return "This server has reached its automation runs for this hour."
+        runs.append(self.clock())
+        hourly.append(self.clock())
+        return None
+
+    def step_allowed(self, guild_id: int) -> bool:
+        steps = self._count(self.guild_steps, guild_id, 60)
+        if len(steps) >= model.LIMITS["steps_per_minute_guild"]:
+            return False
+        steps.append(self.clock())
+        return True
+
+
+class Text:
+    """Fills in a step's text from the event's variables."""
+
+    def __init__(self, event: Event, rng: random.Random, extra: dict[str, Any] | None = None) -> None:
+        self.values = {**event.values, **(extra or {})}
+        self.rng = rng
+
+    def __call__(self, template: str) -> str:
+        return render(template or "", self.values, rng=self.rng)
+
+
+class Engine:
+    def __init__(self, storage_path, executor: Executor, *, clock=None, rng: random.Random | None = None,
+                 now=None) -> None:
+        self.storage_path = storage_path
+        self.executor = executor
+        self.limits = Limits(clock or time.monotonic)
+        self.rng = rng or random.Random()
+        self.now = now or (lambda: datetime.now(timezone.utc))
+        self._queues: dict[int, asyncio.Queue] = {}
+        self._workers: dict[int, asyncio.Task] = {}
+
+    # ---------- entry points ----------
+
+    def wanted(self, guild_id: int, event_type: str) -> bool:
+        """The hot-path check: is any automation in this server listening? A dictionary lookup."""
+        return bool(store.listening(self.storage_path, guild_id, event_type))
+
+    def dispatch(self, event: Event) -> None:
+        """Queue an event for its server. Each server has one worker, so steps
+        keep their order and one busy server never holds up the others."""
+        if not self.wanted(event.guild_id, event.type):
+            return
+        queue = self._queues.get(event.guild_id)
+        if queue is None:
+            queue = self._queues[event.guild_id] = asyncio.Queue(maxsize=500)
+        worker = self._workers.get(event.guild_id)
+        if worker is None or worker.done():
+            self._workers[event.guild_id] = asyncio.get_running_loop().create_task(self._work(event.guild_id, queue))
+        try:
+            queue.put_nowait(event)
+        except asyncio.QueueFull:
+            LOGGER.warning("Automation queue full in guild %s; dropped a %s event", event.guild_id, event.type)
+
+    async def _work(self, guild_id: int, queue: asyncio.Queue) -> None:
+        while True:
+            try:
+                event = await asyncio.wait_for(queue.get(), timeout=300)
+            except asyncio.TimeoutError:
+                self._workers.pop(guild_id, None)
+                return
+            try:
+                await self.process(event)
+            except Exception:  # noqa: BLE001 - one bad automation must not stop the server's others
+                LOGGER.exception("Automation run failed in guild %s", guild_id)
+
+    def stop(self) -> None:
+        for worker in self._workers.values():
+            worker.cancel()
+        self._workers.clear()
+        self._queues.clear()
+
+    async def process(self, event: Event) -> list[dict[str, Any]]:
+        """Run every automation of the event's server that listens for it."""
+        results = []
+        for automation in list(store.listening(self.storage_path, event.guild_id, event.type)):
+            result = await self.consider(automation, event)
+            if result is not None:
+                results.append(result)
+        return results
+
+    async def consider(self, automation: dict[str, Any], event: Event) -> dict[str, Any] | None:
+        """Run one automation for an event if its trigger, cooldown and limits
+        allow. None when it was not its event at all (nothing is logged)."""
+        rule = automation["rule"]
+        if event.by_bot and not rule.get("bot_actions"):
+            return None
+        if not trigger_matches(rule, event):
+            return None
+        if event.depth >= model.LIMITS["chain_depth"]:
+            return self._log(automation, event, "stopped", {"error": f"Stopped: automations started each other {model.LIMITS['chain_depth']} levels deep."})
+        if self.limits.cooling(automation, event.facts):
+            return None
+        return await self.run(automation, event)
+
+    async def run(self, automation: dict[str, Any], event: Event, *, dry: bool = False, skip_conditions: bool = False) -> dict[str, Any]:
+        """Check conditions and run the steps. With `dry`, steps are only described."""
+        rule = automation["rule"]
+        if not dry:
+            problem = self.executor.editor_problem(automation, event)
+            if problem:
+                await self._pause(automation, problem)
+                return self._log(automation, event, "paused", {"error": problem})
+            refusal = self.limits.run_allowed(automation)
+            if refusal == "pause":
+                reason = f"It ran more than {model.LIMITS['runs_per_minute']} times in a minute, which looks like a loop."
+                await self._pause(automation, reason)
+                return self._log(automation, event, "paused", {"error": reason})
+            if refusal:
+                return self._log(automation, event, "skipped", {"error": refusal})
+        passed, checks = (True, []) if skip_conditions else conditions_pass(rule, event.facts, self.now(), self.rng)
+        if not passed:
+            return self._log(automation, event, "skipped", {"conditions": checks}, dry=dry)
+        if not dry:
+            self.limits.arm(automation, event.facts)
+        results: list[dict[str, Any]] = []
+        status = "ok"
+        try:
+            await self.run_steps(rule["steps"], automation, event, results, dry=dry)
+        except Stop:
+            pass
+        except StepError:
+            status = "failed"
+        return self._log(automation, event, status, {"conditions": checks, "steps": results}, dry=dry)
+
+    async def run_steps(self, steps: list[dict[str, Any]], automation: dict[str, Any], event: Event,
+                        results: list[dict[str, Any]], *, dry: bool = False) -> None:
+        text = Text(event, self.rng)
+        for step in steps:
+            label = model.STEPS.get(step["type"], {}).get("label", step["type"])
+            if step["type"] == "stop":
+                results.append({"type": "stop", "label": label, "ok": True, "result": "Stopped here"})
+                raise Stop
+            flow = FLOW_STEPS.get(step["type"])
+            if flow is not None:
+                await flow(self, step, automation, event, results, dry)
+                continue
+            if dry:
+                results.append({"type": step["type"], "label": label, "ok": True, "result": self.executor.describe(step, event, automation, text)})
+                continue
+            if not self.limits.step_allowed(event.guild_id):
+                results.append({"type": step["type"], "label": label, "ok": False, "result": "This server ran too many automation steps this minute."})
+                raise StepError("rate")
+            try:
+                done = await self.executor.perform(step, event, automation, text)
+            except StepError as exc:
+                results.append({"type": step["type"], "label": label, "ok": False, "result": str(exc)})
+                raise
+            except Exception as exc:  # noqa: BLE001 - reported in the run log
+                LOGGER.warning("Automation %s step %s failed: %s", automation["id"], step["type"], exc)
+                results.append({"type": step["type"], "label": label, "ok": False, "result": f"Failed: {exc}"[:300]})
+                raise StepError(str(exc)) from exc
+            results.append({"type": step["type"], "label": label, "ok": True, "result": done})
+
+    async def _pause(self, automation: dict[str, Any], reason: str) -> None:
+        store.pause(self.storage_path, automation["id"], reason)
+        try:
+            await self.executor.paused(automation, reason)
+        except Exception:  # noqa: BLE001 - telling people is a courtesy
+            LOGGER.exception("Could not report the pause of automation %s", automation["id"])
+
+    def _log(self, automation: dict[str, Any], event: Event, status: str, detail: dict[str, Any], *, dry: bool = False) -> dict[str, Any]:
+        entry = {"automation_id": automation["id"], "status": status, "trigger": event.summary, "detail": detail, "dry": dry}
+        if not dry and automation.get("id"):
+            store.log_run(self.storage_path, automation, status, event.summary, detail, self.now())
+        return entry
+
+
+# Steps the engine carries out itself (branches, waits, chaining): type -> coroutine function.
+FLOW_STEPS: dict[str, Any] = {}

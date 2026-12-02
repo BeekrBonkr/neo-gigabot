@@ -144,6 +144,8 @@ DEFAULT_GUILD_SETTINGS: dict[str, Any] = {
     "reactionroles_enabled": True,
     "schedules_enabled": True,
     "snipe_enabled": True,
+    # Automations (utils/automations/) start off: they act on their own.
+    "automations_enabled": False,
 }
 
 # Modules that are a single command: module switch -> that command.

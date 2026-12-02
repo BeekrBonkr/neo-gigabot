@@ -139,6 +139,7 @@ old bot's data (see [Migrating from legacy gigabot](#migrating-from-legacy-gigab
 - **Sticky messages** (`/stick`, `/stickembed`, `/stickslow`, `/stickstop`, `/stickstart`,
   `/stickremove`, `/getstickies`): a message kept at the bottom of a channel
 - **Scheduled messages** (`/schedule add|list|remove`): announcements at a set time, once or on repeat
+- **Automations** (`/automation list|toggle|log|test`, built on the website): when something happens (a message, a join, a role change, a reaction), check some conditions and do a list of steps. Off until a server turns the module on; steps run with the permissions of whoever last saved them
 - **Temporary voice channels**: joining a hub channel creates a voice channel of your own
 - **Activity log**: message edits/deletes, joins/leaves, role/channel/voice changes to a
   log channel, with per-channel and per-user ignores

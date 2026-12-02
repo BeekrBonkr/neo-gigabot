@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ["GARDEN_ENABLED"] = "1"
 os.environ.pop("GARDEN_SPEED", None)
 
+from utils.automations.store import clear_cache as clear_automation_cache
 from utils.garden.store import clear_cache as clear_garden_cache
 from utils.reactionroles import clear_reaction_role_cache
 from utils.scamlinks import clear_cache as clear_scam_cache
@@ -28,6 +29,7 @@ def storage(tmp_path: Path) -> Path:
     clear_reaction_role_cache()
     clear_sticky_cache()
     clear_garden_cache()
+    clear_automation_cache()
     clear_scam_cache()
     clear_scam_post_cache()
     storage_path = tmp_path / "storage"

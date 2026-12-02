@@ -38,6 +38,7 @@ MODULES: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "reactionroles": ("reactionroles_enabled", "Reaction roles", ("reactionrole",)),
     "schedules": ("schedules_enabled", "Scheduled actions", ("schedule",)),
     "snipe": ("snipe_enabled", "Snipe", ("snipe",)),
+    "automations": ("automations_enabled", "Automations", ("automation",)),
 }
 _COMMAND_MODULE = {command: module for module, (_, _, commands) in MODULES.items() for command in commands}
 
