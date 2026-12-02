@@ -124,7 +124,7 @@ def test_building_saving_and_switching(storage):
 
         status, listing = await get(f"/v1/guilds/{GUILD}/automations", user_id=MANAGER)
         assert status == 200 and listing["automations"][0]["summary"].startswith("When a member joins: give the member a role @Member")
-        assert listing["automations"][0]["updated_by_name"] == "User 5"
+        assert listing["automations"][0]["updated_by_name"] == "User 5" and listing["automations"][0]["migrated"] is False
 
         purge = {"trigger": {"type": "message_sent"}, "steps": [{"type": "purge", "options": {"count": 10}}]}
         status, reply = await post(user_id=ADMIN, action="save", name="Purge", rule=purge)
