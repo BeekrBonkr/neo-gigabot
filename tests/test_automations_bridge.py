@@ -89,7 +89,10 @@ WELCOME = {"trigger": {"type": "member_join"}, "steps": [
 
 
 def test_every_template_fills_into_a_valid_rule():
-    values = {"channel": "10", "role": "2", "text": "hello", "message": "Hi there"}
+    from command_tree import bind_real_tree
+
+    bind_real_tree()  # templates that use commands are checked against the real ones
+    values ={"channel": "10", "role": "2", "text": "hello", "message": "Hi there"}
     assert len(templates.TEMPLATES) >= 12 and len({t["key"] for t in templates.TEMPLATES}) == len(templates.TEMPLATES)
     for template in templates.TEMPLATES:
         assert template["category"] in templates.CATEGORIES and {a["slot"] for a in template["ask"]} <= set(templates.SLOTS)

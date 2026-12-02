@@ -336,3 +336,36 @@ def test_deciding_fails_open_on_a_timeout_or_an_error(storage, monkeypatch, capl
     from utils.automations import engine as engine_module
 
     assert engine_module.BEFORE_DEADLINE <= 1.5  # Discord gives a command 3 seconds in all
+
+
+# ---------- templates ----------
+
+def test_the_command_templates_do_what_they_say(storage):
+    from cogs.automations import Automations
+    from modfakes import Response
+    from utils.automations import templates
+
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    cog = Automations(bot)
+    bot.dispatch = lambda *args: None
+    by_name = {c.qualified_name: c for c in catalog._tree.walk_commands()}
+    commands_templates = [t for t in templates.TEMPLATES if t["category"] == "Commands"]
+    assert {t["key"] for t in commands_templates} >= {"thank-suggestions", "log-ban-command", "wrong-channel-dm", "music-channel-only", "warn-invites"}
+    for template in commands_templates:
+        model.validate_rule(templates.fill(template["key"], {"channel": "70"}))
+
+    # Music commands outside the chosen channel are blocked; inside it they run.
+    store.save(storage, guild.id, "Music", templates.fill("music-channel-only", {"channel": "71"}), mod.id)
+    interaction = namespace_interaction(guild, sam, channel, [("query", "lofi")], by_name["music play"])
+    interaction.response = Response()
+    assert asyncio.run(cog.before_command(interaction, by_name["music play"])) is True
+    assert interaction.response.sent[0][1]["embed"].description == "Music commands go in the music channel, sam."
+    assert asyncio.run(cog.before_command(interaction, by_name["warnings view"])) is False  # not a music command
+
+    # The /ban log leaves options nobody typed empty.
+    store.save(storage, guild.id, "Ban log", templates.fill("log-ban-command", {"channel": "70"}), mod.id)
+    event = cog.command_event("command_used", namespace_interaction(guild, mod, channel, [("user", sam)], by_name["ban"]), by_name["ban"], error="error_reply",
+                              error_text="That member's highest role is above (or equal to) yours.")
+    assert asyncio.run(cog.engine.process(event))[0]["status"] == "ok"
+    assert channel.sent[-1][0] == ("🔨 mod used /ban on sam (20). Reason: . Result: refused "
+                                   "That member's highest role is above (or equal to) yours.")

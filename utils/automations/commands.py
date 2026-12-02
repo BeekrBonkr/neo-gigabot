@@ -410,6 +410,8 @@ def context(interaction: Any, command: Any, guild: Any, *, error: str | None = N
             values.update(more)
             objects[key] = thing
             shown.append(f"{key}: {display}"[:120])
+        for param in getattr(command, "parameters", []):  # options left out are empty, not a leftover {option.x}
+            values.setdefault(f"option.{param.display_name}", "")
     facts.update({"command_options": raw, "command_option_names": names})
     values["command.options"] = ", ".join(shown)[:1000] or "nothing"
     if not before:

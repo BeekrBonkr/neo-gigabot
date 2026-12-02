@@ -11,7 +11,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-CATEGORIES = ("Welcome", "Roles", "Moderation", "Engagement", "Utility", "Fun")
+CATEGORIES = ("Welcome", "Roles", "Moderation", "Engagement", "Utility", "Commands", "Fun")
 SLOTS = ("channel", "role", "text", "message")
 
 
@@ -208,8 +208,48 @@ TEMPLATES: list[dict[str, Any]] = [
                  "steps": [{"type": "reply", "options": {"content": "{random:Good morning|Morning|Rise and shine}, {member.name}! ☀️"}}]},
         "ask": [],
     },
+    {
+        "key": "thank-suggestions", "name": "Thank people for their suggestions", "category": "Commands",
+        "description": "After someone posts an idea with /suggest, send them a thank-you DM that repeats it.",
+        "rule": {"trigger": {"type": "command_used", "options": {"command": "suggest", "result": "worked"}},
+                 "steps": [{"type": "dm_member", "options": {"content": "Thanks for your suggestion in {server}! We'll take a look at: {option.idea}"}}]},
+        "ask": [{"slot": "message", "label": "Thank-you message", "path": ["steps", 0, "options", "content"], "optional": True}],
+    },
+    {
+        "key": "log-ban-command", "name": "Log every use of /ban", "category": "Commands",
+        "description": "Post who used /ban, on whom, why and how it went in a mod channel, refused tries included.",
+        "rule": {"trigger": {"type": "command_used", "options": {"command": "ban", "result": "any"}},
+                 "steps": [_send("🔨 {member.name} used /ban on {option.user.name} ({option.user.id}). Reason: {option.reason}. Result: {command.result} {command.error}")]},
+        "ask": [{"slot": "channel", "label": "Mod channel", "path": ["steps", 0, "options", "channel"]}],
+    },
+    {
+        "key": "wrong-channel-dm", "name": "Tell people where commands go", "category": "Commands",
+        "description": "When someone uses a command outside your bot channels, DM them where to use it.",
+        "rule": {"trigger": {"type": "command_used", "options": {"command": "", "result": "wrong_channel"}},
+                 "cooldown": {"scope": "member", "seconds": 300},
+                 "steps": [{"type": "dm_member", "options": {"content": "Hi {member.name}! In {server}, commands like /{command.name} go in {command.where}."}}]},
+        "ask": [{"slot": "message", "label": "Message", "path": ["steps", 0, "options", "content"], "optional": True}],
+    },
+    {
+        "key": "music-channel-only", "name": "Keep music commands in one channel", "category": "Commands",
+        "description": "Blocks /music commands outside the channel you choose, and tells the person privately.",
+        "rule": {"trigger": {"type": "command_before", "options": {"command": "music"}},
+                 "conditions": [{"type": "not_in_channel", "options": {"channels": []}}],
+                 "steps": [{"type": "block_command", "options": {"message": "Music commands go in the music channel, {member.name}."}}]},
+        "ask": [{"slot": "channel", "label": "The music channel", "path": ["conditions", 0, "options", "channels"], "list": True},
+                {"slot": "message", "label": "What they see", "path": ["steps", 0, "options", "message"], "optional": True}],
+    },
+    {
+        "key": "warn-invites", "name": "Warn people who post invite links", "category": "Commands",
+        "description": "Deletes the invite and runs /warn on the poster, so it counts like a moderator's warning. Whoever saves it needs Timeout Members.",
+        "rule": {"trigger": {"type": "message_sent", "options": {"has_invite": True}},
+                 "steps": [{"type": "delete_message", "options": {}},
+                           {"type": "run_command", "options": {"command": "warn", "reply": "none"},
+                            "args": {"user": "{member}", "reason": "Posted an invite link in #{channel.name}"}}]},
+        "ask": [],
+    },
 ]
-_BY_KEY = {template["key"]: template for template in TEMPLATES}
+_BY_KEY ={template["key"]: template for template in TEMPLATES}
 
 
 class TemplateError(ValueError):
