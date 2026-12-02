@@ -18,6 +18,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from utils.automations import access, model, store, templates
+from utils.automations import commands as command_catalog
 from utils.automations.engine import Engine, Event, StepError, link_facts
 from utils.automations.variables import ago
 from utils.modules import module_enabled
@@ -135,6 +136,12 @@ def sample_event(automation: dict[str, Any], guild: Any, member: Any, channel: A
         emoji=trigger["options"].get("emoji") or "⭐" if "emoji" in provides else None, role=role,
     )
     event.objects["message_id"] = None  # a test never acts on someone's real message
+    if trigger["type"].startswith("command_"):
+        facts, values = command_catalog.sample_context(trigger["options"].get("command") or "", trigger["options"].get("result"),
+                                                       before=trigger["type"] == "command_before")
+        event.facts.update(facts)
+        event.values.update(values)
+        event.values.setdefault("command.where", "any channel")
     event.summary = f"Test by {getattr(member, 'display_name', member)}"
     return event
 
@@ -490,6 +497,7 @@ class Automations(commands.Cog):
         self.engine = Engine(bot.storage_path, self.executor)
 
     async def cog_load(self) -> None:
+        command_catalog.bind(self.bot.tree)
         self.bot.add_dynamic_items(AutomationButton)
         self._waits.start()
 
@@ -673,6 +681,29 @@ class Automations(commands.Cog):
         event = build_event(kind, guild, member=member, channel=channel, by_bot=by_bot, extra_values=values)
         event.facts.update(facts or {})
         self.engine.dispatch(event)
+
+    def command_event(self, kind: str, interaction: Any, command: Any, *, error: str | None = None, error_text: str = "") -> Event:
+        """The event of a command someone used: who, where, the options they typed and how it went."""
+        guild = interaction.guild
+        member = interaction.user if hasattr(interaction.user, "roles") else guild.get_member(interaction.user.id)
+        facts, values, objects, summary = command_catalog.context(interaction, command, guild, error=error, error_text=error_text,
+                                                                  before=kind == "command_before")
+        bot_channels = [guild.get_channel(int(c)) for c in get_guild_settings(self.bot.storage_path, guild.id).get("bot_channels") or []]
+        values["command.where"] = ", ".join(c.mention for c in bot_channels if c is not None) or "any channel"
+        event = build_event(kind, guild, member=member, channel=interaction.channel, extra_values=values)
+        event.facts.update(facts)
+        event.objects.update(objects)
+        who = getattr(member, "display_name", None) or getattr(interaction.user, "name", "someone")
+        where = f" in #{interaction.channel.name}" if getattr(interaction.channel, "name", None) else ""
+        event.summary = f"{who} used {summary}{where}" + (f" ({facts['command_result']})" if facts.get("command_result", "worked") != "worked" else "")
+        return event
+
+    @commands.Cog.listener()
+    async def on_automation_command(self, interaction: Any, command: Any, error: str | None = None, error_text: str = "") -> None:
+        """A command someone used has finished, or was refused or blocked (utils/automations/hooks.py command_used)."""
+        if not self._listening(interaction.guild, "command_used"):
+            return
+        self.engine.dispatch(self.command_event("command_used", interaction, command, error=error, error_text=error_text))
 
     @commands.Cog.listener()
     async def on_voice_state_update(self, member: discord.Member, before: discord.VoiceState, after: discord.VoiceState) -> None:

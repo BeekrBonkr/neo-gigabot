@@ -114,7 +114,42 @@ def trigger_matches(rule: dict[str, Any], event: Event) -> bool:
         return False
     if event.type.startswith("voice_") and options.get("channel") and str(options["channel"]) != str(facts.get("channel_id")):
         return False
+    if event.type.startswith("command_"):
+        if options.get("command") and not command_matches(options["command"], str(facts.get("command_name", ""))):
+            return False
+        wanted = options.get("result")
+        if wanted == "wrong_channel" and facts.get("command_error") != "wrong_channel":
+            return False
+        if wanted not in (None, "", "any", "wrong_channel") and wanted != facts.get("command_result"):
+            return False
     return True
+
+
+def command_matches(wanted: str, name: str) -> bool:
+    """The command itself, or a group it is in ("music" matches "music play")."""
+    return not wanted or name == wanted or name.startswith(wanted + " ")
+
+
+def check_command_option(options: dict[str, Any], facts: dict[str, Any]) -> tuple[bool, str]:
+    name = options["name"].strip()
+    raw = str(facts.get("command_options", {}).get(name, ""))
+    shown = str(facts.get("command_option_names", {}).get(name, raw))
+    wanted, compare = (options.get("value") or "").strip(), options.get("compare", "eq")
+    if compare == "set":
+        return bool(raw), f"{name} is {shown or 'not given'}"
+    if compare == "empty":
+        return not raw, f"{name} is {shown or 'not given'}"
+    if compare in ("gt", "lt"):
+        try:
+            left, right = float(raw), float(wanted)
+        except ValueError:
+            return False, f"{name} is {shown or 'not given'}, not a number"
+        return (left > right if compare == "gt" else left < right), f"{name} is {shown}"
+    lowered = wanted.lstrip("#@").lower()
+    if compare == "contains":
+        return lowered in shown.lower() or lowered in raw.lower(), f"{name} is {shown or 'not given'}"
+    same = lowered in (raw.lower(), shown.lower()) or (wanted.strip("<@!&#>") == raw and raw != "")
+    return (same if compare == "eq" else not same), f"{name} is {shown or 'not given'}"
 
 
 def _days(moment: datetime | None, now: datetime) -> float | None:
@@ -186,6 +221,8 @@ def check_condition(condition: dict[str, Any], facts: dict[str, Any], now: datet
             return False, f"{options['name']} is {actual or 'not set'}, not a number"
         passed = {"eq": left == right, "ne": left != right, "gt": numeric and left > right, "lt": numeric and left < right}[compare]
         return passed, f"{options['name']} is {actual or 'not set'}"
+    if kind == "command_option":
+        return check_command_option(options, facts)
     if kind == "chance":
         roll = rng.randint(1, 100)
         return roll <= options["percent"], f"rolled {roll}"

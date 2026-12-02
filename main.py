@@ -12,6 +12,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from utils import user_app
+from utils.automations import hooks as automation_hooks
 from utils.command_log import record_command
 from utils.config import load_config
 from utils.embeds import EmbedManager
@@ -71,6 +72,16 @@ def permission_names(names: list[str]) -> str:
     """Permissions as Discord's settings show them: "**Kick Members** and **Timeout Members**"."""
     shown = [f"**{PERMISSION_NAMES.get(name, name.replace('_', ' ').title())}**" for name in names]
     return shown[0] if len(shown) == 1 else ", ".join(shown[:-1]) + " and " + shown[-1]
+
+
+def error_kind(error: app_commands.AppCommandError) -> str:
+    """What went wrong, as "A command was used" automations see it (utils/automations/commands.py ERRORS)."""
+    for kind, kinds in (("cooldown", app_commands.CommandOnCooldown), ("bot_missing_permission", app_commands.BotMissingPermissions),
+                        ("missing_permission", app_commands.MissingPermissions), ("server_only", app_commands.NoPrivateMessage),
+                        ("invalid_value", app_commands.TransformerError), ("not_allowed", app_commands.CheckFailure)):
+        if isinstance(error, kinds):
+            return kind
+    return "error"
 
 
 def invalid_value_message(error: app_commands.TransformerError) -> str:
@@ -187,7 +198,10 @@ class GigaBot(commands.Bot):
             return True
         # A menu's name is not a path of groups: "Edit Image" must not be
         # switched off by a block on the /edit group, so only its own name counts.
-        return await self.command_gate(interaction, command.qualified_name, exact=isinstance(command, app_commands.ContextMenu))
+        if not await self.command_gate(interaction, command.qualified_name, exact=isinstance(command, app_commands.ContextMenu)):
+            automation_hooks.command_used(self, interaction, command, "disabled")
+            return False
+        return True
 
     async def command_gate(self, interaction: discord.Interaction, qualified_name: str, *, exact: bool = False) -> bool:
         """Whether this server lets `qualified_name` run: not on its blocked
@@ -254,6 +268,7 @@ class GigaBot(commands.Bot):
 
         bot_channels = settings.get("bot_channels") or []
         if bot_channels and int(interaction.channel.id) not in {int(c) for c in bot_channels}:
+            automation_hooks.refused(interaction, "wrong_channel", "used outside the bot channels")
             await self.embeds.warning_interaction(
                 interaction,
                 "Wrong Channel",
@@ -282,6 +297,7 @@ class GigaBot(commands.Bot):
         command: app_commands.Command | app_commands.ContextMenu,
     ) -> None:
         await record_command(self.storage_path, interaction, command, status="OK")
+        automation_hooks.command_used(self, interaction, command)
 
     async def on_app_command_error(
         self,
@@ -289,6 +305,7 @@ class GigaBot(commands.Bot):
         error: app_commands.AppCommandError,
     ) -> None:
         command = interaction.command
+        automation_hooks.command_used(self, interaction, command, error_kind(error))
 
         if isinstance(error, app_commands.CommandOnCooldown):
             await record_command(self.storage_path, interaction, command, status="COOLDOWN")

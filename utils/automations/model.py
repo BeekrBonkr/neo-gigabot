@@ -131,6 +131,13 @@ TRIGGERS: dict[str, dict[str, Any]] = {
         "label": "A signal is fired", "group": "Automations", "provides": ["signal", "member", "channel"],
         "fields": [field("signal", "Signal name", "name", required=True, help="Another automation fires it with a \"Fire a signal\" step.")],
     },
+    "command_used": {
+        "label": "A command was used", "group": "Commands", "provides": ["member", "channel", "command"],
+        "fields": [field("command", "Only this command", "command", groups=True,
+                         help="Leave empty for every command. A group (like music) means every command in it. Fires after the command has run."),
+                   field("result", "Only when it", "choice", default="worked", choices=["any", "worked", "refused", "wrong_channel", "failed", "blocked"],
+                         help="Refused: the command said no (a missing permission, a cooldown, the wrong channel, switched off). Failed: it broke.")],
+    },
 }
 
 # ---------- conditions ----------
@@ -176,6 +183,10 @@ CONDITIONS: dict[str, dict[str, Any]] = {
                             field("scope", "Kept", "choice", default="server", choices=["server", "member"]),
                             field("compare", "Is", "choice", default="eq", choices=["eq", "ne", "gt", "lt"]),
                             field("value", "Value", "text", max=200)]},
+    "command_option": {"label": "A command option", "group": "Command", "needs": "command",
+                       "fields": [field("name", "Option name", "text", required=True, max=32, help="As the command shows it, like query or user."),
+                                  field("compare", "Is", "choice", default="eq", choices=["eq", "ne", "contains", "set", "empty", "gt", "lt"]),
+                                  field("value", "Value", "text", max=200, help="Members, roles and channels match by ID or by name.")]},
     "chance": {"label": "By chance", "group": "Other", "needs": None,
                "fields": [field("percent", "Percent chance", "number", required=True, min=1, max=99)]},
 }
@@ -371,6 +382,13 @@ def _clean_value(spec: dict[str, Any], raw: Any, where: str) -> Any:
         text = str(raw).strip()
         if not (_EMOJI_CUSTOM.match(text) or (0 < len(text) <= 16 and not any(c.isspace() or c.isascii() and c.isalnum() for c in text))):
             raise RuleError(f"{label}: give one emoji.", where=where)
+        return text
+    if kind == "command":
+        from utils.automations import commands  # here: the catalog reads the bot's command tree
+
+        text = " ".join(str(raw).strip().lstrip("/").split())
+        if commands.get(text) is None and not (spec.get("groups") and text in commands.groups()):
+            raise RuleError(f"{label}: the bot has no command /{text[:60]}.", where=where)
         return text
     if kind == "timezone":
         from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -579,6 +597,11 @@ def summary(rule: dict[str, Any], names: dict[str, str] | None = None) -> str:
         text += " in " + ", ".join(name(c, "#") for c in options["channels"][:3])
     if options.get("roles"):
         text += " (" + ", ".join(name(r, "@") for r in options["roles"][:3]) + ")"
+    if trigger.get("type", "").startswith("command_"):
+        text += f" (/{options['command']})" if options.get("command") else " (any command)"
+        if options.get("result") not in (None, "", "any"):
+            text += {"worked": " and it worked", "refused": " and it was refused", "wrong_channel": " in the wrong channel",
+                     "failed": " and it broke", "blocked": " and an automation blocked it"}.get(options["result"], "")
     conditions = rule.get("conditions", [])
     if conditions:
         joiner = " and " if rule.get("match") != "any" else " or "

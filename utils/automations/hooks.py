@@ -36,6 +36,40 @@ def form_submitted(bot: Any, guild: Any, form: dict[str, Any], user_id: int) -> 
           facts={"form_title": str(form.get("title") or ""), "form_id": form.get("id")})
 
 
+def refused(interaction: Any, kind: str, text: str = "") -> None:
+    """Mark a command that said no without raising (an error reply, the wrong
+    channel), so "A command was used" reports it as refused, not as worked."""
+    extras = getattr(interaction, "extras", None)
+    if isinstance(extras, dict) and "automation_refused" not in extras:
+        extras["automation_refused"] = kind
+        extras["automation_refused_text"] = str(text or "")[:200]
+
+
+def command_used(bot: Any, interaction: Any, command: Any, error: str | None = None, error_text: str = "") -> None:
+    """A command finished, was refused or was blocked (error is an error kind
+    of utils/automations/commands.py ERRORS, None when it worked). Only in
+    servers that added the bot, never for the bot owner's commands, and never
+    for commands an automation ran (that could loop)."""
+    extras = getattr(interaction, "extras", None) or {}
+    if command is None or extras.get("automation_run") or extras.get("automation_reported"):
+        return
+    guild = getattr(interaction, "guild", None)
+    is_guild = getattr(interaction, "is_guild_integration", None)
+    if guild is None or (is_guild is not None and not is_guild()):
+        return
+    from utils.automations.commands import command_name  # here: it reads discord's command classes
+
+    if command_name(command).startswith("owner"):
+        return
+    if error is None and extras.get("automation_refused"):
+        error, error_text = extras["automation_refused"], extras.get("automation_refused_text", "")
+    if isinstance(getattr(interaction, "extras", None), dict):
+        interaction.extras["automation_reported"] = True  # once per use, whichever path reports it first
+    dispatch = getattr(bot, "dispatch", None)
+    if dispatch is not None:
+        dispatch("automation_command", interaction, command, error, error_text)
+
+
 def suggestion_posted(bot: Any, guild: Any, member: Any, channel: Any, suggestion: dict[str, Any], link: str) -> None:
     _send(bot, "suggestion_posted", guild, member=member, channel=channel,
           values={"suggestion.text": _plain(suggestion.get("text")), "suggestion.number": str(suggestion.get("number")), "suggestion.link": link})

@@ -76,6 +76,17 @@ CATALOG: dict[str, list[tuple[str, str, str]]] = {
         ("signal.name", "The signal's name", "raid-suspected"),
         ("signal.value", "The value sent with the signal", "3"),
     ],
+    "command": [
+        ("command.name", "The command's full name, groups included", "music play"),
+        ("command.kind", "slash, or menu for a right-click menu", "slash"),
+        ("command.options", "Every option the person typed, with its value", "query: lofi beats"),
+        ("option.NAME", "One option the person typed (its name in place of NAME); members and channels link, roles show their name", "lofi beats"),
+        ("option.NAME.id", "The ID of a member, role or channel option", "123456789012345678"),
+        ("option.NAME.name", "The name of a member, role or channel option", "Sam"),
+        ("command.result", "worked, refused, failed or blocked (after it ran)", "worked"),
+        ("command.error", "Why it didn't work, when it didn't", "used outside the bot channels"),
+        ("command.where", "The server's bot channels, if it has some", "#bot-commands"),
+    ],
     "values": [
         ("var.NAME", "A value stored for the server (put its name in place of NAME)", "12"),
         ("member.var.NAME", "A value stored for the member (put its name in place of NAME)", "3"),
