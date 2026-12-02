@@ -108,6 +108,8 @@ def trigger_matches(rule: dict[str, Any], event: Event) -> bool:
         return False
     if options.get("signal") and options["signal"] != facts.get("signal"):
         return False
+    if event.type.startswith("voice_") and options.get("channel") and str(options["channel"]) != str(facts.get("channel_id")):
+        return False
     return True
 
 

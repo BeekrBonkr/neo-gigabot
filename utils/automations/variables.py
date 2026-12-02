@@ -59,6 +59,7 @@ CATALOG: dict[str, list[tuple[str, str, str]]] = {
         ("nickname.before", "The old nickname", "Sammy"),
         ("nickname.after", "The new nickname", "Sam"),
     ],
+    "voice": [("voice.before", "The voice channel they left", "Lounge")],
     "signal": [
         ("signal.name", "The signal's name", "raid-suspected"),
         ("signal.value", "The value sent with the signal", "3"),

@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import discord
@@ -192,6 +192,7 @@ class DiscordExecutor:
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+        self._renames: dict[int, list[float]] = {}
         self._own: dict[tuple, float] = {}
 
     def remember_own(self, *key: Any) -> None:
@@ -319,6 +320,57 @@ class DiscordExecutor:
             return f"Would {kind} {channel_name()}"
         return f"Would {model.STEPS.get(kind, {}).get('label', kind).lower()}"
 
+    async def _moderate(self, kind: str, options: dict[str, Any], event: Event, automation: dict[str, Any], text: Any) -> str:
+        """Warn, time out or kick, recorded as a case and in the mod-log like
+        a moderator's own action, with the person who saved the automation
+        as the moderator."""
+        from cogs.moderation import MAX_TIMEOUT  # the cog module is loaded by then
+        from utils.warnings import add_warning, count_warnings
+
+        guild, member = event.objects["guild"], event.objects.get("member")
+        if member is None or not hasattr(member, "top_role"):
+            raise StepError("The member is no longer in the server.")
+        editor = guild.get_member(int(automation["updated_by"]))
+        if member.bot or member.id == guild.owner_id:
+            raise StepError("Automations don't moderate bots or the server owner.")
+        if guild.me is not None and member.top_role >= guild.me.top_role:
+            raise StepError("The member's highest role is at or above the bot's.")
+        if editor is not None and editor.id != guild.owner_id and member.top_role >= editor.top_role:
+            raise StepError("The member's highest role is at or above that of whoever saved this automation.")
+        moderator = editor or self.bot.user
+        reason = (text(options.get("reason") or "") or "No reason given")[:450] + f" (automation: {automation['name']})"
+        moderation = self.bot.get_cog("Moderation")
+        embeds = self.bot.embeds
+        if kind == "warn_member":
+            add_warning(self.bot.storage_path, guild.id, member.id, moderator.id, reason)
+            total = count_warnings(self.bot.storage_path, guild.id, member.id)
+            if moderation is not None:
+                if options.get("notify", True):
+                    await moderation._try_dm(member, embeds.warning_embed("You Were Warned", f"You were warned in **{guild.name}**.\nReason: {reason}"), guild_id=guild.id)
+                await moderation._log_mod_action(guild, event="warn", title="⚠️ Automation Warning", color=embeds.warning_color,
+                                                 target=member, moderator=moderator, reason=reason)
+                await moderation.escalate_warning(guild, member, total)
+            return f"Warned {member.display_name} (warning {total})"
+        if kind == "timeout_member":
+            from utils.automations.variables import ago
+
+            seconds = int(options["seconds"])
+            delta = min(timedelta(seconds=seconds), MAX_TIMEOUT)
+            await member.timeout(delta, reason=reason)
+            if moderation is not None:
+                if options.get("notify", True):
+                    await moderation._try_dm(member, embeds.warning_embed("You Were Muted", f"You were muted in **{guild.name}** for {ago(seconds)}.\nReason: {reason}"), guild_id=guild.id)
+                await moderation._log_mod_action(guild, event="mute", title="🔇 Automation Timeout", color=embeds.warning_color,
+                                                 target=member, moderator=moderator, reason=reason, duration=ago(seconds))
+            return f"Timed out {member.display_name} for {ago(seconds)}"
+        if moderation is not None and options.get("notify", True):
+            await moderation._try_dm(member, embeds.warning_embed("You Were Kicked", f"You were kicked from **{guild.name}**.\nReason: {reason}"), guild_id=guild.id)
+        await member.kick(reason=reason)
+        if moderation is not None:
+            await moderation._log_mod_action(guild, event="kick", title="👢 Automation Kick", color=embeds.warning_color,
+                                             target=member, moderator=moderator, reason=reason)
+        return f"Kicked {member.display_name}"
+
     async def perform(self, step: dict[str, Any], event: Event, automation: dict[str, Any], text: Any) -> str:
         kind, options = step["type"], step["options"]
         guild = event.objects["guild"]
@@ -385,6 +437,22 @@ class DiscordExecutor:
                 self.remember_own(guild.id, member.id, "nick")
                 await member.edit(nick=nick, reason=reason)
                 return f"Renamed {member.name} to {nick}"
+            if kind == "rename_channel":
+                channel = self._channel(step, event)
+                name = text(options["name"]).strip()[:100]
+                if not name:
+                    raise StepError("The new name came out empty.")
+                if name == channel.name:
+                    return f"#{channel.name} already has that name"
+                recent = [t for t in self._renames.get(channel.id, []) if time.monotonic() - t < 600]
+                if len(recent) >= 2:
+                    self._renames[channel.id] = recent
+                    return f"Skipped: #{channel.name} was renamed twice in the last 10 minutes, which is all Discord allows"
+                await channel.edit(name=name, reason=reason)
+                self._renames[channel.id] = [*recent, time.monotonic()]
+                return f"Renamed the channel to {name}"
+            if kind in ("warn_member", "timeout_member", "kick_member"):
+                return await self._moderate(kind, options, event, automation, text)
             if kind in ("lock", "unlock"):
                 channel = self._channel(step, event)
                 overwrite = channel.overwrites_for(guild.default_role)
@@ -579,6 +647,21 @@ class Automations(commands.Cog):
             own = self.executor.was_own(guild.id, after.id, "nick")
             self.engine.dispatch(build_event("nickname_changed", guild, member=after, by_bot=own, extra_values={
                 "nickname.before": _plain(before.nick or before.name), "nickname.after": _plain(after.nick or after.name)}))
+
+    @commands.Cog.listener()
+    async def on_voice_state_update(self, member: discord.Member, before: discord.VoiceState, after: discord.VoiceState) -> None:
+        guild = member.guild
+        if guild is None or guild.id not in store.index(self.bot.storage_path) or before.channel == after.channel:
+            return
+        if before.channel is None:
+            kind, channel = "voice_join", after.channel
+        elif after.channel is None:
+            kind, channel = "voice_leave", before.channel
+        else:
+            kind, channel = "voice_move", after.channel
+        if self._listening(guild, kind):
+            extra = {"voice.before": _plain(before.channel.name)} if kind == "voice_move" else None
+            self.engine.dispatch(build_event(kind, guild, member=member, channel=channel, by_bot=member.bot, extra_values=extra))
 
     # ---------- /automation ----------
 

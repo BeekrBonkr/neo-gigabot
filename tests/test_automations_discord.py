@@ -213,3 +213,64 @@ def test_a_button_runs_the_automation_for_whoever_presses_it(storage):
     asyncio.run(cog.pressed(interaction, 9999))
     assert "doesn't do anything" in interaction.response.sent[0][0]
     assert isinstance(AutomationButton(saved["id"]).item, discord.ui.Button)
+
+
+def test_voice_triggers_and_moderation_steps_record_cases(storage):
+    from utils.cases import list_cases
+    from utils.warnings import count_warnings
+
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    mod.roles[1].permissions = discord.Permissions(manage_guild=True, manage_roles=True, moderate_members=True, kick_members=True, manage_channels=True)
+    logged = []
+
+    class Moderation:
+        async def _try_dm(self, user, embed, guild_id=None):
+            await user.send(embed=embed)
+
+        async def _log_mod_action(self, guild, **kwargs):
+            from utils.cases import add_case
+
+            add_case(storage, guild.id, kwargs["target"].id, kwargs["moderator"].id, kwargs["event"], kwargs["reason"])
+            logged.append(kwargs)
+
+        async def escalate_warning(self, guild, member, total):
+            logged.append({"escalate": total})
+
+    bot.get_cog = lambda name: Moderation() if name == "Moderation" else None
+    cog = Automations(bot)
+    voice = Channel(71, "Lounge")
+    store.save(storage, guild.id, "Voice warn", {"trigger": {"type": "voice_join", "options": {"channel": "71"}}, "steps": [
+        {"type": "warn_member", "options": {"reason": "Joined {channel.name}"}}, {"type": "kick_member", "options": {"notify": False}}]}, mod.id)
+    asyncio.run(cog.engine.process(build_event("voice_join", guild, member=sam, channel=channel)))  # another channel: nothing
+    assert count_warnings(storage, guild.id, sam.id) == 0
+    result = asyncio.run(cog.engine.process(build_event("voice_join", guild, member=sam, channel=voice)))[0]
+    assert result["status"] == "ok", result
+    assert count_warnings(storage, guild.id, sam.id) == 1 and sam.kicked and len(sam.dms) == 1
+    cases = list_cases(storage, guild.id, sam.id)
+    assert {c["action"] for c in cases} == {"warn", "kick"} and all(c["moderator_id"] == mod.id for c in cases)
+    assert logged[0]["reason"] == "Joined Lounge (automation: Voice warn)" and {"escalate": 1} in logged
+    # Someone at or above the editor's top role is never touched.
+    boss = Member(30, "boss", [guild.default_role, high])
+    boss.display_name, boss.guild = "boss", guild
+    result = asyncio.run(cog.engine.process(build_event("voice_join", guild, member=boss, channel=voice)))[0]
+    assert result["status"] == "failed" and "at or above" in result["detail"]["steps"][0]["result"] and not boss.kicked
+
+
+def test_renaming_a_channel_stays_inside_discords_limit(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    mod.roles[1].permissions = discord.Permissions(manage_guild=True, manage_roles=True, manage_channels=True)
+    renames = []
+
+    async def edit(name=None, reason=None):
+        renames.append(name)
+        channel.name = name
+
+    channel.edit = edit
+    cog = Automations(bot)
+    store.save(storage, guild.id, "Counter", {"trigger": {"type": "member_join"}, "steps": [
+        {"type": "rename_channel", "options": {"channel": "70", "name": "members-{count}"}}]}, mod.id)
+    results = []
+    for count in range(6):
+        guild.member_count = 10 + count
+        results += asyncio.run(cog.engine.process(build_event("member_join", guild, member=sam)))
+    assert renames == ["members-10", "members-11"] and any("Skipped" in r["detail"]["steps"][0]["result"] for r in results)
