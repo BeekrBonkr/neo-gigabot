@@ -32,10 +32,11 @@ class Channel:
     def __init__(self, cid, name, writers=None):
         self.id, self.name, self.sent, self.threads, self.writers = cid, name, [], [], writers
         self.mention = f"<#{cid}>"
+        self.bot_moderates = True  # whether the bot has Manage Threads here
 
     def permissions_for(self, member):
         can = self.writers is None or member.id in self.writers or getattr(member, "bot", False)
-        return discord.Permissions(view_channel=True, send_messages=can, embed_links=True)
+        return discord.Permissions(view_channel=True, send_messages=can, embed_links=True, manage_threads=getattr(member, "bot", False) and self.bot_moderates)
 
     async def send(self, content=None, **kwargs):
         self.sent.append((content, kwargs))
@@ -43,6 +44,15 @@ class Channel:
 
     async def create_thread(self, **kwargs):
         thread = Channel(9000 + len(self.threads), kwargs["name"])
+        thread.added, thread.deleted, thread.parent = [], False, self
+
+        async def add_user(user):
+            thread.added.append(user.id)
+
+        async def delete(reason=None):
+            thread.deleted = True
+
+        thread.add_user, thread.delete = add_user, delete
         self.threads.append(thread)
         return thread
 
@@ -471,5 +481,45 @@ def test_form_data_and_embed_messages(storage):
         assert embed.description.startswith(f"<@{ROBIN}> ({ROBIN}) joined Server as #1 of 1.") and "**Name**\nRob" in embed.description
         assert len(embed.footer.text) == 10                                                                    # the date
         assert set(FormsService.DATA) >= {"number", "answers", "date", "user_id", "joined", "account_created", "members", "form_link"}
+
+    run(storage, scenario)
+
+
+def test_thread_tickets_have_answering_roles_and_buttons(storage):
+    from utils.forms_service import FormsService
+
+    async def scenario(w, get, post):
+        service = FormsService(w.cog.bot)
+        _, made = await post("forms", user_id=str(ADMIN), action="create", template="blank", title="Support", answered_in="website")
+        items = [{"kind": "short", "text": "Problem", "required": True}]
+        action = {"on": "submit", "do": "thread", "channel_id": "12", "roles": [str(STAFF_ROLE.id)], "buttons": ["solved", "close"], "log_channel_id": "10",
+                  "name": "help {number}", "text": "Hi {user}."}
+        assert forms.clean_action({**action, "do": "post", "channel_id": "10"})["roles"] == []                # only tickets have answering roles
+        w.channels[12].bot_moderates = False
+        refused = await post("forms", user_id=str(ADMIN), action="update", form_id=made["form"]["id"], items=items, status="open", options={"actions": [action]})
+        assert refused[0] == 400 and "Manage Threads" in refused[1]["error"]
+        w.channels[12].bot_moderates = True
+        bogus = await post("forms", user_id=str(ADMIN), action="update", form_id=made["form"]["id"], items=items, options={"actions": [{**action, "roles": ["31337"]}]})
+        assert bogus[0] == 400 and "can answer this ticket" in bogus[1]["error"]
+        assert (await post("forms", user_id=str(ADMIN), action="update", form_id=made["form"]["id"], items=items, status="open", options={"actions": [action]}))[0] == 200
+        form = service.get(GUILD, made["form"]["id"])
+        assert form["options"]["actions"][0]["roles"] == [str(STAFF_ROLE.id)] and form["options"]["actions"][0]["buttons"] == ["solved", "close"]
+        assert service.ticket_action(form)["do"] == "thread" and service.answer_roles(form) == {STAFF_ROLE.id}
+        await service.respond(w.guild, form, ROBIN, "robin", {"q1": "Broken"})
+        thread = w.channels[12].threads[0]
+        content, kwargs = thread.sent[0]
+        assert content.startswith("Hi robin.") and [child.item.custom_id.split(":")[1] for child in kwargs["view"].children] == ["solved", "close"]
+        response = forms.responses_of(storage, form["id"], ROBIN)[0]
+        assert service.may_close(w.guild, form, response, w.people[ROBIN]) and service.may_close(w.guild, form, response, w.people[STAFF])
+        assert service.may_close(w.guild, form, response, w.people[ADMIN]) and not service.may_close(w.guild, form, response, w.people[SAM])
+        assert service.answers_tickets(w.guild, form, w.people[STAFF]) and not service.answers_tickets(w.guild, form, w.people[ROBIN])
+
+        async def history(limit=None, oldest_first=False):
+            for text, _kwargs in thread.sent:
+                yield NS(created_at=datetime(2026, 12, 2, tzinfo=timezone.utc), author=NS(id=999, __str__=lambda self: "bot"), content=text or "", embeds=[], attachments=[])
+
+        thread.history = history
+        assert await service.close_ticket(w.guild, thread, form, response, w.people[STAFF])
+        assert thread.deleted and w.channels[10].sent[-1][1]["file"].filename == "ticket-1.txt"
 
     run(storage, scenario)

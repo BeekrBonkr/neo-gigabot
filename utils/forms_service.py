@@ -306,20 +306,25 @@ class FormsService:
                 raise FormError("Changing nicknames needs the Manage Nicknames permission.")
         elif do in ("post", "summary", "thread"):
             channel = text_channel(action["channel_id"])
-            if do == "thread" and not hasattr(channel, "create_thread"):
-                raise FormError(f"#{channel.name} can't hold threads.")
+            if do == "thread":
+                if not hasattr(channel, "create_thread"):
+                    raise FormError(f"#{channel.name} can't hold threads.")
+                if not channel.permissions_for(guild.me).manage_threads:
+                    # private threads are opened with invitable off, so only a moderator can add the staff to one, and only a moderator can delete one
+                    raise FormError(f"The bot needs the Manage Threads permission in #{channel.name} to add the staff to private threads and close them.")
         elif do == "channel":
             if not (is_owner or perms.manage_channels):
                 raise FormError("Opening a channel needs the Manage Channels permission.")
-            if action["log_channel_id"]:
-                text_channel(action["log_channel_id"], "the transcripts")
             if action["category_id"]:
                 category = guild.get_channel(int(action["category_id"]))
                 if not isinstance(category, discord.CategoryChannel):
                     raise FormError("Choose a category of this server for the new channels, or none.")
+        if do in forms.TICKET_ACTIONS:
+            if action["log_channel_id"]:
+                text_channel(action["log_channel_id"], "the transcripts")
             for raw in action["roles"]:
                 if guild.get_role(int(raw)) is None:
-                    raise FormError("One of the roles that can see the new channel isn't a role of this server.")
+                    raise FormError("One of the roles that can answer this ticket isn't a role of this server.")
         if action["ping_role_id"]:
             role = guild.get_role(int(action["ping_role_id"]))
             if role is None:
@@ -465,8 +470,7 @@ class FormsService:
                     name = self.fill(action["name"], guild, form, response) if action["name"] else f"{forms.plain(form['title'])[:60]} - {response['user_name'] or response['user_id']}"
                     thread = await channel.create_thread(name=name[:100], type=discord.ChannelType.private_thread, invitable=False, reason=reason)
                     forms.set_thread(self.storage, response["id"], thread.id)
-                    content, embed = self._opening(guild, form, response, action)
-                    await thread.send(content, embed=embed, allowed_mentions=only_them)
+                    await self._send_opening(thread, guild, form, response, action, only_them)
                 elif do == "channel":
                     await self._open_channel(guild, form, response, action, member, reason, only_them)
             except (discord.HTTPException, FormError) as exc:
@@ -505,14 +509,19 @@ class FormsService:
         name = re.sub(r"[^a-z0-9_-]+", "-", wanted.lower()).strip("-")[:90] or "form-response"
         channel = await guild.create_text_channel(name, category=category, overwrites=overwrites, reason=reason)
         forms.set_thread(self.storage, response["id"], channel.id)
+        await self._send_opening(channel, guild, form, response, action, only_them)
+
+    async def _send_opening(self, where: Any, guild: discord.Guild, form: dict[str, Any], response: dict[str, Any], action: dict[str, Any],
+                            only_them: discord.AllowedMentions) -> None:
+        """The first message in a thread or channel opened for a response, with the ticket buttons the action turned on."""
         content, embed = self._opening(guild, form, response, action)
         buttons = forms.ticket_buttons(form, action)
         if buttons:
             from cogs.forms import ticket_view  # the cog's own buttons, so presses are handled the same way
 
-            await channel.send(content, embed=embed, view=ticket_view(response["id"], buttons), allowed_mentions=only_them)
+            await where.send(content, embed=embed, view=ticket_view(response["id"], buttons), allowed_mentions=only_them)
         else:
-            await channel.send(content, embed=embed, allowed_mentions=only_them)
+            await where.send(content, embed=embed, allowed_mentions=only_them)
 
     def summary_embed(self, guild: discord.Guild, form: dict[str, Any], response: dict[str, Any], action: dict[str, Any]) -> discord.Embed:
         """The whole response, one field a question, for a summary posted in a channel."""
@@ -528,19 +537,29 @@ class FormsService:
     # ---------- tickets ----------
 
     def ticket_action(self, form: dict[str, Any]) -> dict[str, Any] | None:
-        """The action that opens this form's private channels with buttons under them."""
-        return next((action for action in form["options"]["actions"] if action["do"] == "channel" and forms.ticket_buttons(form, action)), None)
+        """The action that opens this form's private channels or threads with buttons under them."""
+        return next((action for action in form["options"]["actions"] if action["do"] in forms.TICKET_ACTIONS and forms.ticket_buttons(form, action)), None)
 
-    def may_close(self, guild: discord.Guild, form: dict[str, Any], response: dict[str, Any], user: Any) -> bool:
-        """The person the ticket is for, the staff roles that can see it, and anyone who can manage channels."""
-        if user.id in (int(response["user_id"]), guild.owner_id):
+    @staticmethod
+    def answer_roles(form: dict[str, Any]) -> set[int]:
+        """The roles that can answer this form's tickets: those its thread and
+        channel actions name under "Roles that can answer this ticket"."""
+        return {int(raw) for action in form["options"]["actions"] if action["do"] in forms.TICKET_ACTIONS for raw in action.get("roles", [])}
+
+    def answers_tickets(self, guild: discord.Guild, form: dict[str, Any], user: Any) -> bool:
+        """Whether this person is staff for the form's tickets: one of its
+        answering roles, an administrator, someone who can manage channels, or the owner."""
+        if user.id == guild.owner_id:
             return True
         permissions = getattr(user, "guild_permissions", None)
         if permissions is not None and (permissions.administrator or permissions.manage_channels):
             return True
-        action = self.ticket_action(form) or {}
-        staff = {int(raw) for raw in action.get("roles", [])}
+        staff = self.answer_roles(form)
         return any(role.id in staff for role in getattr(user, "roles", []))
+
+    def may_close(self, guild: discord.Guild, form: dict[str, Any], response: dict[str, Any], user: Any) -> bool:
+        """The person the ticket is for, and the staff who answer it."""
+        return user.id == int(response["user_id"]) or self.answers_tickets(guild, form, user)
 
     async def close_ticket(self, guild: discord.Guild, channel: Any, form: dict[str, Any], response: dict[str, Any], closer: Any, reason: str = "") -> bool:
         """Save the ticket's conversation to the transcript channel, if one was

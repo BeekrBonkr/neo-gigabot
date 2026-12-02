@@ -149,7 +149,7 @@ class ConfirmClose(discord.ui.View):
         super().__init__(timeout=120)
         self.cog, self.response_id, self.user_id = cog, response_id, user_id
 
-    @discord.ui.button(label="Close and delete this channel", style=discord.ButtonStyle.danger, emoji="🔒")
+    @discord.ui.button(label="Close and delete this ticket", style=discord.ButtonStyle.danger, emoji="🔒")
     async def confirm(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
         if interaction.user.id != self.user_id:
             await interaction.response.send_message("Only whoever asked to close it can confirm.", ephemeral=True)
@@ -461,7 +461,7 @@ class Forms(commands.Cog):
         """The ticket a button belongs to, if this person may use its buttons; otherwise they are told why not."""
         guild, form, response = self._ticket(interaction, response_id)
         if form is None or response is None:
-            await self.bot.embeds.error_interaction(interaction, "Ticket", "This ticket's form no longer exists. Delete the channel by hand.", ephemeral=True)
+            await self.bot.embeds.error_interaction(interaction, "Ticket", "This ticket's form no longer exists. Delete it by hand.", ephemeral=True)
             return None
         if not self.service.may_close(guild, form, response, interaction.user):
             await self.bot.embeds.error_interaction(interaction, "Ticket", "Only the person who opened this ticket and the staff can do that.", ephemeral=True)
@@ -491,7 +491,7 @@ class Forms(commands.Cog):
         guild, form, response = found
         action = self.service.ticket_action(form) or {}
         saved = " A transcript is saved for the staff first." if action.get("log_channel_id") else ""
-        await interaction.response.send_message(embed=self.bot.embeds.warning_embed("Close This Ticket?", f"This channel will be deleted.{saved}"),
+        await interaction.response.send_message(embed=self.bot.embeds.warning_embed("Close This Ticket?", f"This {'thread' if isinstance(interaction.channel, discord.Thread) else 'channel'} will be deleted.{saved}"),
                                                 view=ConfirmClose(self, response_id, interaction.user.id), ephemeral=True)
 
     async def close(self, interaction: discord.Interaction, response_id: int, reason: str = "") -> None:

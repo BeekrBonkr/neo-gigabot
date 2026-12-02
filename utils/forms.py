@@ -294,6 +294,7 @@ def clean_options(value: Any, current: dict[str, Any] | None = None) -> dict[str
 
 
 TICKET_BUTTONS = ("solved", "close", "reason")  # under the first message of a channel opened for a response, in this order
+TICKET_ACTIONS = ("channel", "thread")  # actions that open a place to talk about a response: they have answering roles and buttons
 
 
 def clean_buttons(raw: dict[str, Any]) -> list[str]:
@@ -339,8 +340,8 @@ def clean_action(raw: dict[str, Any]) -> dict[str, Any]:
         raise FormError(needs[action["do"]][1])
     if action["do"] == "post" and not action["text"] and not action["title"]:
         raise FormError("Write the message.")
-    if action["do"] != "channel":
-        action["buttons"] = []
+    if action["do"] not in TICKET_ACTIONS:
+        action["buttons"], action["roles"] = [], []
     if not any(button in action["buttons"] for button in ("close", "reason")):
         action["log_channel_id"] = ""  # a transcript is saved when the channel is closed
     action["close_button"] = bool(action["buttons"])  # what earlier versions stored and read
