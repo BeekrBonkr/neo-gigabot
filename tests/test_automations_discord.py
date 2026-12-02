@@ -133,3 +133,23 @@ def test_slash_commands_list_toggle_and_dry_run(storage):
     asyncio.run(cog.test.callback(cog, interaction, "Welcome", False))
     text = said(interaction)
     assert "Would give Low to mod" in text and channel.sent == [] and low not in mod.roles
+
+
+def test_new_from_a_template_in_discord(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    update_guild_settings(storage, guild.id, {"automations_enabled": False})
+    cog = Automations(bot)
+    interaction = make_interaction(guild, mod, channel)
+    asyncio.run(cog.new.callback(cog, interaction, "auto-role"))
+    assert "needs a role" in said(interaction) and store.list_for_guild(storage, guild.id) == []
+    interaction = make_interaction(guild, mod, channel)
+    asyncio.run(cog.new.callback(cog, interaction, "auto-role", role=high))
+    assert "bot's highest role" in said(interaction)
+    interaction = make_interaction(guild, mod, channel)
+    asyncio.run(cog.new.callback(cog, interaction, "auto-role", name="Starter role", role=low))
+    assert "Starter role" in said(interaction) and "give the member a role @Low" in said(interaction)
+    assert store.find(storage, guild.id, "starter role")["rule"]["steps"][0]["options"]["role"] == "1"
+    from utils.settings import get_guild_settings
+    assert get_guild_settings(storage, guild.id)["automations_enabled"] is True
+    choices = asyncio.run(cog._templates.callback(cog, interaction, "welcome role")) if hasattr(cog._templates, "callback") else asyncio.run(cog._templates(interaction, "welcome role"))
+    assert any(choice.value == "auto-role" for choice in choices)

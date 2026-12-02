@@ -16,11 +16,11 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from utils.automations import access, model, store
+from utils.automations import access, model, store, templates
 from utils.automations.engine import Engine, Event, StepError, link_facts
 from utils.automations.variables import ago
 from utils.modules import module_enabled
-from utils.settings import get_logging_channel_id, get_mod_log_channel_id
+from utils.settings import get_guild_settings, get_logging_channel_id, get_mod_log_channel_id, update_guild_settings
 from utils.website import site_link
 
 LOGGER = logging.getLogger(__name__)
@@ -500,6 +500,53 @@ class Automations(commands.Cog):
         text += "\n\n" + self._website_line(guild.id)
         title = f"Automations ({len(entries)}/{model.LIMITS['automations_per_guild']})"
         await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed(title, text[:4000]), ephemeral=True)
+
+    @automation.command(name="new", description="Make an automation from a template. For anything bigger, use the website.")
+    @app_commands.describe(
+        template="Which template", name="A name for it (default: the template's)", channel="The channel the template asks for",
+        role="The role the template asks for", text="The word or phrase the template looks for", message="What the bot should say",
+    )
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def new(self, interaction: discord.Interaction, template: str, name: str | None = None, channel: discord.TextChannel | None = None,
+                  role: discord.Role | None = None, text: app_commands.Range[str, 1, 500] | None = None,
+                  message: app_commands.Range[str, 1, 2000] | None = None) -> None:
+        guild, member = interaction.guild, interaction.user
+        found = templates.get(template) or next((t for t in templates.TEMPLATES if t["name"].lower() == template.lower()), None)
+        if found is None:
+            await self.bot.embeds.error_interaction(interaction, "Unknown Template", "Pick one of the templates from the list.", ephemeral=True)
+            return
+        values = {"channel": channel.id if channel else None, "role": role.id if role else None, "text": text,
+                  "message": message.replace("\\n", "\n") if message else None}
+        try:
+            rule = model.validate_rule(templates.fill(found["key"], values))
+        except (templates.TemplateError, model.RuleError) as exc:
+            asks = ", ".join(f"`{a['slot']}` ({a['label'].lower()})" for a in found["ask"] if not a.get("optional"))
+            await self.bot.embeds.error_interaction(interaction, "Something's Missing", f"{exc}\nThis template needs: {asks or 'nothing'}.", ephemeral=True)
+            return
+        problems = access.editor_problems(guild, member, rule)
+        if problems:
+            await self.bot.embeds.error_interaction(interaction, "Not Allowed", problems[0], ephemeral=True)
+            return
+        first = not store.list_for_guild(self.bot.storage_path, guild.id)
+        try:
+            saved = store.save(self.bot.storage_path, guild.id, name or found["name"], rule, member.id)
+        except store.AutomationError as exc:
+            await self.bot.embeds.error_interaction(interaction, "Not Saved", str(exc), ephemeral=True)
+            return
+        if first and not get_guild_settings(self.bot.storage_path, guild.id).get("automations_enabled"):
+            update_guild_settings(self.bot.storage_path, guild.id, {"automations_enabled": True})
+        names = {str(c.id): c.name for c in guild.channels} | {str(r.id): r.name for r in guild.roles}
+        lines = [f"**{_plain(saved['name'])}** is on.", f"> {model.summary(rule, names)[:300]}"]
+        lines += [f"⚠️ {w}" for w in access.bot_warnings(guild, rule)]
+        where = site_link(self.bot, "the website", f"/app/{guild.id}/automations/{saved['id']}")
+        lines.append(f"Try it with `/automation test`, change it on {where}." if where else "Try it with `/automation test`.")
+        await self.bot.embeds.success_interaction(interaction, "Automation Created", "\n".join(lines), ephemeral=True)
+
+    @new.autocomplete("template")
+    async def _templates(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+        words = current.lower().split()
+        hits = [t for t in templates.TEMPLATES if all(w in (t["name"] + " " + t["category"]).lower() for w in words)]
+        return [app_commands.Choice(name=f"{t['category']}: {t['name']}"[:100], value=t["key"]) for t in hits][:25]
 
     @automation.command(name="toggle", description="Switch an automation on or off.")
     @app_commands.describe(name="Which automation")
