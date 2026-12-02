@@ -1,0 +1,173 @@
+"""Ready-made automations most servers start from. Each is a normal rule with
+a few blanks ("ask"): the website opens it in the builder with the blanks
+marked, and /automation new fills them from the command's options.
+
+Slots a template can ask for: channel, role, text (what to look for) and
+message (what to say).
+"""
+
+from __future__ import annotations
+
+import copy
+from typing import Any
+
+CATEGORIES = ("Welcome", "Roles", "Moderation", "Engagement", "Utility", "Fun")
+SLOTS = ("channel", "role", "text", "message")
+
+
+def _send(content: str, channel: str = "") -> dict[str, Any]:
+    return {"type": "send_message", "options": {"channel": channel, "content": content}}
+
+
+TEMPLATES: list[dict[str, Any]] = [
+    {
+        "key": "auto-role", "name": "Give new members a role", "category": "Welcome",
+        "description": "Everyone who joins gets a role straight away.",
+        "rule": {"trigger": {"type": "member_join"}, "steps": [{"type": "add_role", "options": {"role": ""}}]},
+        "ask": [{"slot": "role", "label": "Role to give", "path": ["steps", 0, "options", "role"]}],
+    },
+    {
+        "key": "welcome-after-verify", "name": "Welcome members once they are verified", "category": "Welcome",
+        "description": "When someone gets your verified role, greet them in a channel.",
+        "rule": {"trigger": {"type": "role_added", "options": {"roles": []}},
+                 "steps": [_send("Welcome {mention}! You're now verified in {server}. 🎉")]},
+        "ask": [{"slot": "role", "label": "Verified role", "path": ["trigger", "options", "roles"], "list": True},
+                {"slot": "channel", "label": "Where to greet them", "path": ["steps", 0, "options", "channel"]},
+                {"slot": "message", "label": "Greeting", "path": ["steps", 0, "options", "content"], "optional": True}],
+    },
+    {
+        "key": "goodbye", "name": "Say goodbye when someone leaves", "category": "Welcome",
+        "description": "Post a short note when a member leaves.",
+        "rule": {"trigger": {"type": "member_leave"}, "steps": [_send("{member.name} has left. We're now {count} members.")]},
+        "ask": [{"slot": "channel", "label": "Where to post", "path": ["steps", 0, "options", "channel"]},
+                {"slot": "message", "label": "Message", "path": ["steps", 0, "options", "content"], "optional": True}],
+    },
+    {
+        "key": "thank-boosters", "name": "Thank boosters", "category": "Roles",
+        "description": "Thank members who boost the server, in a channel of your choice.",
+        "rule": {"trigger": {"type": "boost_start"}, "steps": [_send("Thank you {mention} for boosting {server}! 💜")]},
+        "ask": [{"slot": "channel", "label": "Where to thank them", "path": ["steps", 0, "options", "channel"]},
+                {"slot": "message", "label": "Message", "path": ["steps", 0, "options", "content"], "optional": True}],
+    },
+    {
+        "key": "role-congrats", "name": "Congratulate members on a new role", "category": "Roles",
+        "description": "When someone gets one of your roles, say so in a channel.",
+        "rule": {"trigger": {"type": "role_added", "options": {"roles": []}},
+                 "steps": [_send("Congratulations {mention}, you are now **{role}**!")]},
+        "ask": [{"slot": "role", "label": "Which role", "path": ["trigger", "options", "roles"], "list": True},
+                {"slot": "channel", "label": "Where to post", "path": ["steps", 0, "options", "channel"]}],
+    },
+    {
+        "key": "quarantine-new-accounts", "name": "Hold back brand-new accounts", "category": "Moderation",
+        "description": "Accounts younger than 7 days get a quarantine role, and moderators are told.",
+        "rule": {"trigger": {"type": "member_join"},
+                 "conditions": [{"type": "account_age", "options": {"compare": "newer", "days": 7}}],
+                 "steps": [{"type": "add_role", "options": {"role": ""}},
+                           _send("{mention} joined with an account only {member.created_ago} old and was given the quarantine role.")]},
+        "ask": [{"slot": "role", "label": "Quarantine role", "path": ["steps", 0, "options", "role"]},
+                {"slot": "channel", "label": "Moderators' channel", "path": ["steps", 1, "options", "channel"]}],
+    },
+    {
+        "key": "no-invites", "name": "Delete Discord invites", "category": "Moderation",
+        "description": "Messages with an invite to another server are deleted, and the sender is told why.",
+        "rule": {"trigger": {"type": "message_sent", "options": {"has_invite": True}},
+                 "steps": [{"type": "delete_message", "options": {}},
+                           {"type": "dm_member", "options": {"content": "Invites to other servers aren't allowed in {server}, so your message was removed."}}]},
+        "ask": [],
+    },
+    {
+        "key": "media-only", "name": "Keep a channel for pictures only", "category": "Moderation",
+        "description": "Messages without an attachment are removed from one channel.",
+        "rule": {"trigger": {"type": "message_sent", "options": {"channels": []}},
+                 "conditions": [{"type": "message_has", "options": {"what": "attachment", "value": False}}],
+                 "steps": [{"type": "delete_message", "options": {}},
+                           {"type": "dm_member", "options": {"content": "{channel} is for pictures and videos only, so your message was removed."}}]},
+        "ask": [{"slot": "channel", "label": "Pictures-only channel", "path": ["trigger", "options", "channels"], "list": True}],
+    },
+    {
+        "key": "no-links", "name": "Remove links from a channel", "category": "Moderation",
+        "description": "Messages with links are removed from one channel.",
+        "rule": {"trigger": {"type": "message_sent", "options": {"has_link": True, "channels": []}},
+                 "steps": [{"type": "delete_message", "options": {}},
+                           {"type": "dm_member", "options": {"content": "Links aren't allowed in {channel}, so your message was removed."}}]},
+        "ask": [{"slot": "channel", "label": "Channel without links", "path": ["trigger", "options", "channels"], "list": True}],
+    },
+    {
+        "key": "auto-responder", "name": "Answer a keyword", "category": "Engagement",
+        "description": "When a message contains a word, the bot replies. Good for FAQs like \"how do I join\".",
+        "rule": {"trigger": {"type": "message_sent", "options": {"match": "word", "text": ""}},
+                 "cooldown": {"scope": "channel", "seconds": 30},
+                 "steps": [{"type": "reply", "options": {"content": ""}}]},
+        "ask": [{"slot": "text", "label": "Word or phrase to answer", "path": ["trigger", "options", "text"]},
+                {"slot": "message", "label": "Reply", "path": ["steps", 0, "options", "content"]}],
+    },
+    {
+        "key": "suggestion-votes", "name": "Add vote reactions in a channel", "category": "Engagement",
+        "description": "Every message in a channel gets 👍 and 👎 so people can vote on it.",
+        "rule": {"trigger": {"type": "message_sent", "options": {"channels": []}},
+                 "steps": [{"type": "react", "options": {"emoji": "👍"}}, {"type": "react", "options": {"emoji": "👎"}}]},
+        "ask": [{"slot": "channel", "label": "Channel", "path": ["trigger", "options", "channels"], "list": True}],
+    },
+    {
+        "key": "auto-thread", "name": "Start a thread on every message", "category": "Utility",
+        "description": "Each message in a channel gets its own thread, so replies stay together.",
+        "rule": {"trigger": {"type": "message_sent", "options": {"channels": []}},
+                 "steps": [{"type": "create_thread", "options": {"name": "{member.name}: {message.content}"}}]},
+        "ask": [{"slot": "channel", "label": "Channel", "path": ["trigger", "options", "channels"], "list": True}],
+    },
+    {
+        "key": "auto-publish", "name": "Publish announcements automatically", "category": "Utility",
+        "description": "Messages in an announcement channel are published to the servers that follow it.",
+        "rule": {"trigger": {"type": "message_sent", "options": {"channels": []}}, "steps": [{"type": "publish_message", "options": {}}]},
+        "ask": [{"slot": "channel", "label": "Announcement channel", "path": ["trigger", "options", "channels"], "list": True}],
+    },
+    {
+        "key": "good-morning", "name": "Say good morning back", "category": "Fun",
+        "description": "Answers \"good morning\" with a random greeting, at most once every 10 minutes per member.",
+        "rule": {"trigger": {"type": "message_sent", "options": {"match": "contains", "text": "good morning"}},
+                 "cooldown": {"scope": "member", "seconds": 600},
+                 "steps": [{"type": "reply", "options": {"content": "{random:Good morning|Morning|Rise and shine}, {member.name}! ☀️"}}]},
+        "ask": [],
+    },
+]
+_BY_KEY = {template["key"]: template for template in TEMPLATES}
+
+
+class TemplateError(ValueError):
+    """Raised with a message that is safe to show."""
+
+
+def get(key: str) -> dict[str, Any] | None:
+    return _BY_KEY.get(key)
+
+
+def gallery() -> list[dict[str, Any]]:
+    """Every template, for the website."""
+    return [copy.deepcopy(template) for template in TEMPLATES]
+
+
+def _set(rule: dict[str, Any], path: list[Any], value: Any) -> None:
+    node: Any = rule
+    for part in path[:-1]:
+        if isinstance(node, dict):
+            node = node.setdefault(part, {})
+        else:
+            node = node[part]
+    node[path[-1]] = value
+
+
+def fill(key: str, values: dict[str, Any]) -> dict[str, Any]:
+    """The template's rule with its blanks filled from `values` (slot -> value).
+    Raises TemplateError naming a missing blank."""
+    template = get(key)
+    if template is None:
+        raise TemplateError("There is no template with that name.")
+    rule = copy.deepcopy(template["rule"])
+    for ask in template["ask"]:
+        value = values.get(ask["slot"])
+        if value in (None, ""):
+            if ask.get("optional"):
+                continue
+            raise TemplateError(f"This template needs a {ask['slot']}: {ask['label']}.")
+        _set(rule, ask["path"], [str(value)] if ask.get("list") else str(value))
+    return rule

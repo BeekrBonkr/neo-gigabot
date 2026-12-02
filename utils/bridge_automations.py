@@ -1,0 +1,154 @@
+"""The panel bridge's routes for automations (mixed into cogs/panel_bridge.py).
+
+Building an automation needs Manage Server, or managing the Modules area of
+the server's pages (utils/automations/access.py). Saving also checks that the
+person may have the bot do each step themselves: the automation then runs
+with their permissions. The bot checks all of it for every request; it never
+relies on the website for it.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import discord
+from aiohttp import web
+
+from utils.automations import access, model, store, templates
+from utils.automations.engine import Engine
+from utils.automations.variables import available
+from utils.modules import module_enabled
+from utils.numbers import is_digits
+from utils.settings import get_guild_settings, update_guild_settings
+
+
+class AutomationRoutes:
+    """Needs, from the class it is mixed into: bot, storage, Error, _guild, _json, _user_id."""
+
+    def add_automation_routes(self, router: Any) -> None:
+        router.add_get("/v1/automations/catalog", self.h_automation_catalog)
+        router.add_get("/v1/guilds/{guild_id}/automations", self.h_automations)
+        router.add_get("/v1/guilds/{guild_id}/automations/{automation_id}", self.h_automation)
+        router.add_post("/v1/guilds/{guild_id}/automations", self.h_automations_action)
+
+    def _builder(self, guild: discord.Guild, user_id: int) -> discord.Member:
+        member = guild.get_member(user_id)
+        if member is None:
+            raise self.Error(403, "You are not a member of this server.")
+        if not access.may_build(self.storage, guild, member):
+            raise self.Error(403, "Building automations needs the Manage Server permission, or the permission this server chose for changing modules on the website.")
+        return member
+
+    def _names(self, guild: discord.Guild) -> dict[str, str]:
+        return {str(c.id): c.name for c in getattr(guild, "channels", [])} | {str(r.id): r.name for r in getattr(guild, "roles", [])}
+
+    def _automation_view(self, guild: discord.Guild, entry: dict[str, Any], stats: dict[int, dict[str, Any]], names: dict[str, str]) -> dict[str, Any]:
+        editor = guild.get_member(int(entry["updated_by"]))
+        return {
+            "id": entry["id"], "name": entry["name"], "enabled": entry["enabled"], "active": entry["active"], "paused_reason": entry["paused_reason"],
+            "rule": entry["rule"], "summary": model.summary(entry["rule"], names), "trigger": entry["rule"].get("trigger", {}).get("type"),
+            "updated_by": str(entry["updated_by"]), "updated_by_name": editor.display_name if editor else None,
+            "created_at": entry["created_at"], "updated_at": entry["updated_at"],
+            "stats": stats.get(entry["id"], {"last": None, "today": 0, "failed": 0}),
+        }
+
+    async def h_automation_catalog(self, request: web.Request) -> web.Response:
+        catalog = model.catalog()
+        catalog["variables_for"] = {key: [{"name": n, "about": a, "sample": s} for n, a, s in available(spec.get("provides", []))]
+                                    for key, spec in model.TRIGGERS.items()}
+        catalog["templates"] = templates.gallery()
+        catalog["template_categories"] = list(templates.CATEGORIES)
+        return web.json_response(catalog)
+
+    async def h_automations(self, request: web.Request) -> web.Response:
+        guild = self._guild(request)
+        user_id = self._user_id(request, request.query.get("user_id", ""))
+        member = guild.get_member(user_id)
+        can_build = member is not None and access.may_build(self.storage, guild, member)
+        if not can_build:
+            raise self.Error(403, "Building automations needs the Manage Server permission.")
+        names = self._names(guild)
+        stats = store.run_stats(self.storage, guild.id)
+        entries = [self._automation_view(guild, entry, stats, names) for entry in store.list_for_guild(self.storage, guild.id)]
+        return web.json_response({"automations": entries, "module_on": module_enabled(self.storage, guild.id, "automations"),
+                                  "limits": model.LIMITS, "can_build": can_build})
+
+    async def h_automation(self, request: web.Request) -> web.Response:
+        guild = self._guild(request)
+        self._builder(guild, self._user_id(request, request.query.get("user_id", "")))
+        raw = request.match_info["automation_id"]
+        entry = store.get(self.storage, guild.id, int(raw)) if is_digits(raw) else None
+        if entry is None:
+            raise self.Error(404, "That automation no longer exists.")
+        names = self._names(guild)
+        view = self._automation_view(guild, entry, store.run_stats(self.storage, guild.id), names)
+        view["runs"] = store.runs(self.storage, guild.id, entry["id"], int(request.query.get("runs", "100")) if is_digits(request.query.get("runs", "100")) else 100)
+        return web.json_response({"automation": view, "module_on": module_enabled(self.storage, guild.id, "automations")})
+
+    def _rule_or_error(self, raw: Any) -> dict[str, Any]:
+        try:
+            return model.validate_rule(raw)
+        except model.RuleError as exc:
+            raise self.Error(400, str(exc), field=exc.where) from None
+
+    async def h_automations_action(self, request: web.Request) -> web.Response:
+        guild = self._guild(request)
+        body = await self._json(request)
+        member = self._builder(guild, self._user_id(request, str(body.get("user_id", ""))))
+        action = str(body.get("action", ""))
+        raw_id = str(body.get("id", ""))
+        automation_id = int(raw_id) if is_digits(raw_id) else None
+        if action == "save":
+            rule = self._rule_or_error(body.get("rule"))
+            problems = access.editor_problems(guild, member, rule)
+            if problems:
+                raise self.Error(403, problems[0])
+            unconfirmed = [warning for warning in model.dangers(rule) if not body.get("confirmed")]
+            if unconfirmed:
+                raise self.Error(409, f"Confirm this first: {unconfirmed[0]}", field="confirm")
+            first = not store.list_for_guild(self.storage, guild.id)
+            before = store.get(self.storage, guild.id, automation_id) if automation_id else None
+            try:
+                saved = store.save(self.storage, guild.id, body.get("name"), rule, member.id, automation_id,
+                                   enabled=None if body.get("enabled") is None else bool(body.get("enabled")))
+            except store.AutomationError as exc:
+                raise self.Error(400, str(exc), field="name") from None
+            if first and automation_id is None and not get_guild_settings(self.storage, guild.id).get("automations_enabled"):
+                update_guild_settings(self.storage, guild.id, {"automations_enabled": True})  # building the first one is setting the module up
+            return web.json_response({"ok": True, "detail": f"{'Saved' if before else 'Created'} the automation {saved['name']}", "id": saved["id"],
+                                      "warnings": access.bot_warnings(guild, rule), "before": before})
+        if action == "dryrun":
+            rule = self._rule_or_error(body.get("rule"))
+            from cogs.automations import DiscordExecutor, sample_event  # the cog module is loaded by then; imported here to keep the import order free
+
+            channel_raw = str(body.get("channel_id", ""))
+            channel = guild.get_channel(int(channel_raw)) if is_digits(channel_raw) else None
+            if channel is None:
+                channel = next((c for c in getattr(guild, "text_channels", []) if c.permissions_for(member).view_channel), None)
+            automation = {"id": 0, "guild_id": guild.id, "name": str(body.get("name") or "Draft"), "updated_by": member.id, "rule": rule}
+            event = sample_event(automation, guild, member, channel)
+            sample = str(body.get("sample_text", ""))[:2000]
+            if sample and "message" in model.provides(rule["trigger"]["type"]):
+                event.facts["content"] = sample
+                event.values["message.content"] = sample
+            result = await Engine(self.storage, DiscordExecutor(self.bot)).run(automation, event, dry=True, skip_conditions=bool(body.get("skip_conditions")))
+            problems = access.editor_problems(guild, member, rule)
+            return web.json_response({"ok": True, "result": result, "problems": problems, "warnings": access.bot_warnings(guild, rule),
+                                      "dangers": model.dangers(rule), "summary": model.summary(rule, self._names(guild))})
+        if automation_id is None:
+            raise self.Error(400, "Choose an automation.")
+        entry = store.get(self.storage, guild.id, automation_id)
+        if entry is None:
+            raise self.Error(404, "That automation no longer exists.")
+        if action == "toggle":
+            turn_on = bool(body.get("enabled", not entry["active"]))
+            if turn_on:
+                problem = access.runtime_problem(self.storage, guild, entry)
+                if problem:
+                    raise self.Error(409, problem)
+            store.set_enabled(self.storage, guild.id, automation_id, turn_on)
+            return web.json_response({"ok": True, "detail": f"Switched {entry['name']} {'on' if turn_on else 'off'}"})
+        if action == "delete":
+            store.delete(self.storage, guild.id, automation_id)
+            return web.json_response({"ok": True, "detail": f"Deleted the automation {entry['name']}", "before": entry})
+        raise self.Error(400, "Unknown action.")

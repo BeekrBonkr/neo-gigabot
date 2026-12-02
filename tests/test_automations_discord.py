@@ -78,7 +78,7 @@ def test_a_join_gives_the_role_and_greets_with_only_the_member_pinged(storage):
     assert content == "Welcome <@20>! @everyone Server has 3"
     assert mentions.everyone is False and mentions.roles is False and mentions.users == [sam]
     # The role the bot just gave doesn't count as someone else's change.
-    assert cog._was_own(guild.id, sam.id, low.id, "role_added")
+    assert cog.executor.was_own(guild.id, sam.id, low.id, "role_added")
 
 
 def test_it_pauses_when_the_editor_leaves_or_loses_permissions(storage):

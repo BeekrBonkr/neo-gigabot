@@ -117,118 +117,43 @@ def build_event(kind: str, guild: Any, *, member: Any = None, channel: Any = Non
     return Event(guild_id=guild.id, type=kind, facts=facts, values=values, objects=objects, by_bot=by_bot, summary=summary[:300])
 
 
-class Automations(commands.Cog):
-    """When something happens in the server, check some conditions and do some steps."""
-
-    automation = app_commands.Group(
-        name="automation", description="Rules that make the bot act on its own when something happens.", guild_only=True,
-        default_permissions=discord.Permissions(manage_guild=True),
+def sample_event(automation: dict[str, Any], guild: Any, member: Any, channel: Any) -> Event:
+    """An event as if `member` had just set the trigger off in `channel`."""
+    trigger = automation["rule"]["trigger"]
+    provides = model.provides(trigger["type"])
+    role = None
+    if "role" in provides:
+        wanted = trigger["options"].get("roles") or []
+        role = guild.get_role(int(wanted[0])) if wanted else None
+        role = role or getattr(member, "top_role", None)
+    sample_text = trigger["options"].get("text") if trigger["options"].get("match") != "regex" else ""
+    event = build_event(
+        trigger["type"], guild, member=member if "member" in provides else None, channel=channel if "channel" in provides or "message" in provides else None,
+        message=None, message_id=getattr(channel, "last_message_id", None) or 0 if "message" in provides else None,
+        content=(sample_text or "This is a test message.") if "message" in provides else None,
+        emoji=trigger["options"].get("emoji") or "⭐" if "emoji" in provides else None, role=role,
     )
+    event.objects["message_id"] = None  # a test never acts on someone's real message
+    event.summary = f"Test by {getattr(member, 'display_name', member)}"
+    return event
+
+
+class DiscordExecutor:
+    """Carries steps out in Discord, describes them for dry runs, and checks
+    the permissions of whoever saved the automation (utils/automations/engine.py Executor)."""
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-        self.engine = Engine(bot.storage_path, self)
         self._own: dict[tuple, float] = {}
 
-    async def cog_unload(self) -> None:
-        self.engine.stop()
-
-    # ---------- turning Discord events into automation events ----------
-
-    def _listening(self, guild: Any, kind: str) -> bool:
-        """Hot path: a dictionary lookup first, the module switch only when something listens."""
-        return guild is not None and self.engine.wanted(guild.id, kind) and module_enabled(self.bot.storage_path, guild.id, MODULE)
-
-    def _by_bot(self, user: Any) -> bool:
-        return bool(getattr(user, "bot", False))
-
-    def _remember_own(self, *key: Any) -> None:
+    def remember_own(self, *key: Any) -> None:
         now = time.monotonic()
         self._own[key] = now + OWN_ACTION_SECONDS
         if len(self._own) > 5000:
             self._own = {k: v for k, v in self._own.items() if v > now}
 
-    def _was_own(self, *key: Any) -> bool:
+    def was_own(self, *key: Any) -> bool:
         return self._own.get(key, 0) > time.monotonic()
-
-    @commands.Cog.listener()
-    async def on_message(self, message: discord.Message) -> None:
-        if not self._listening(message.guild, "message_sent"):
-            return
-        self.engine.dispatch(build_event("message_sent", message.guild, member=message.author, channel=message.channel, message=message,
-                                         by_bot=self._by_bot(message.author)))
-
-    @commands.Cog.listener()
-    async def on_message_edit(self, before: discord.Message, after: discord.Message) -> None:
-        if before.content == after.content or not self._listening(after.guild, "message_edited"):
-            return
-        self.engine.dispatch(build_event("message_edited", after.guild, member=after.author, channel=after.channel, message=after,
-                                         by_bot=self._by_bot(after.author), extra_values={"message.before": before.content}))
-
-    @commands.Cog.listener()
-    async def on_message_delete(self, message: discord.Message) -> None:
-        if not self._listening(message.guild, "message_deleted"):
-            return
-        event = build_event("message_deleted", message.guild, member=message.author, channel=message.channel, message=message,
-                            by_bot=self._by_bot(message.author))
-        event.objects["message"] = None  # gone: nothing can reply to it or react on it
-        self.engine.dispatch(event)
-
-    async def _reaction(self, payload: discord.RawReactionActionEvent, kind: str) -> None:
-        guild = self.bot.get_guild(payload.guild_id) if payload.guild_id else None
-        if not self._listening(guild, kind):
-            return
-        member = payload.member or guild.get_member(payload.user_id)
-        if member is None:
-            return
-        channel = guild.get_channel(payload.channel_id) or guild.get_thread(payload.channel_id)
-        own = self.bot.user is not None and payload.user_id == self.bot.user.id
-        event = build_event(kind, guild, member=member, channel=channel, message_id=payload.message_id, content="", emoji=str(payload.emoji),
-                            by_bot=own or member.bot)
-        event.objects["message"] = None  # fetched only if a step needs it
-        self.engine.dispatch(event)
-
-    @commands.Cog.listener()
-    async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
-        await self._reaction(payload, "reaction_added")
-
-    @commands.Cog.listener()
-    async def on_raw_reaction_remove(self, payload: discord.RawReactionActionEvent) -> None:
-        await self._reaction(payload, "reaction_removed")
-
-    @commands.Cog.listener()
-    async def on_member_join(self, member: discord.Member) -> None:
-        if self._listening(member.guild, "member_join"):
-            self.engine.dispatch(build_event("member_join", member.guild, member=member))
-
-    @commands.Cog.listener()
-    async def on_member_remove(self, member: discord.Member) -> None:
-        if self._listening(member.guild, "member_leave"):
-            self.engine.dispatch(build_event("member_leave", member.guild, member=member))
-
-    @commands.Cog.listener()
-    async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
-        guild = after.guild
-        if guild is None or guild.id not in store.index(self.bot.storage_path):
-            return
-        if before.roles != after.roles:
-            gained = [r for r in after.roles if r not in before.roles]
-            lost = [r for r in before.roles if r not in after.roles]
-            for kind, roles in (("role_added", gained), ("role_removed", lost)):
-                if roles and self._listening(guild, kind):
-                    for role in roles:
-                        own = self._was_own(guild.id, after.id, role.id, kind)
-                        self.engine.dispatch(build_event(kind, guild, member=after, role=role, by_bot=own))
-        if before.premium_since is None and after.premium_since is not None and self._listening(guild, "boost_start"):
-            self.engine.dispatch(build_event("boost_start", guild, member=after))
-        if before.premium_since is not None and after.premium_since is None and self._listening(guild, "boost_stop"):
-            self.engine.dispatch(build_event("boost_stop", guild, member=after))
-        if before.nick != after.nick and self._listening(guild, "nickname_changed"):
-            own = self._was_own(guild.id, after.id, "nick")
-            self.engine.dispatch(build_event("nickname_changed", guild, member=after, by_bot=own, extra_values={
-                "nickname.before": _plain(before.nick or before.name), "nickname.after": _plain(after.nick or after.name)}))
-
-    # ---------- the executor: carrying steps out ----------
 
     def editor_problem(self, automation: dict[str, Any], event: Event) -> str | None:
         guild = event.objects.get("guild") or self.bot.get_guild(event.guild_id)
@@ -334,6 +259,8 @@ class Automations(commands.Cog):
             return f"Would react with {options['emoji']}"
         if kind in ("add_role", "remove_role"):
             return f"Would {'give' if kind == 'add_role' else 'take'} {role_name()} {'to' if kind == 'add_role' else 'from'} {who}"
+        if kind == "create_thread":
+            return f"Would start the thread {text(options['name'])[:100]}"
         if kind == "set_nickname":
             return f"Would rename {who} to {text(options['nickname'])[:32]}"
         if kind == "slowmode":
@@ -373,6 +300,15 @@ class Automations(commands.Cog):
                 message = await self._message(event)
                 await message.delete()
                 return "Deleted the message"
+            if kind == "create_thread":
+                message = await self._message(event)
+                name = text(options["name"])[:100] or "Thread"
+                await message.create_thread(name=name, reason=reason)
+                return f"Started the thread {name}"
+            if kind == "publish_message":
+                message = await self._message(event)
+                await message.publish()
+                return "Published the message"
             if kind == "pin_message":
                 message = await self._message(event)
                 await message.pin(reason=reason)
@@ -384,12 +320,12 @@ class Automations(commands.Cog):
                 if kind == "add_role":
                     if role in member.roles:
                         return f"{member.display_name} already has {role.name}"
-                    self._remember_own(guild.id, member.id, role.id, "role_added")
+                    self.remember_own(guild.id, member.id, role.id, "role_added")
                     await member.add_roles(role, reason=reason)
                     return f"Gave {role.name} to {member.display_name}"
                 if role not in member.roles:
                     return f"{member.display_name} doesn't have {role.name}"
-                self._remember_own(guild.id, member.id, role.id, "role_removed")
+                self.remember_own(guild.id, member.id, role.id, "role_removed")
                 await member.remove_roles(role, reason=reason)
                 return f"Took {role.name} from {member.display_name}"
             if kind == "set_nickname":
@@ -398,7 +334,7 @@ class Automations(commands.Cog):
                 if member.id == guild.owner_id or (guild.me is not None and member.top_role >= guild.me.top_role):
                     raise StepError("The bot can't rename someone at or above its highest role, or the server owner.")
                 nick = text(options["nickname"])[:32] or None
-                self._remember_own(guild.id, member.id, "nick")
+                self.remember_own(guild.id, member.id, "nick")
                 await member.edit(nick=nick, reason=reason)
                 return f"Renamed {member.name} to {nick}"
             if kind in ("lock", "unlock"):
@@ -420,6 +356,110 @@ class Automations(commands.Cog):
         except discord.HTTPException as exc:
             raise StepError(f"Discord refused: {exc.text or exc.status}"[:300]) from exc
         raise StepError("This step isn't supported yet.")
+
+
+
+class Automations(commands.Cog):
+    """When something happens in the server, check some conditions and do some steps."""
+
+    automation = app_commands.Group(
+        name="automation", description="Rules that make the bot act on its own when something happens.", guild_only=True,
+        default_permissions=discord.Permissions(manage_guild=True),
+    )
+
+    def __init__(self, bot: commands.Bot) -> None:
+        self.bot = bot
+        self.executor = DiscordExecutor(bot)
+        self.engine = Engine(bot.storage_path, self.executor)
+
+    async def cog_unload(self) -> None:
+        self.engine.stop()
+
+    # ---------- turning Discord events into automation events ----------
+
+    def _listening(self, guild: Any, kind: str) -> bool:
+        """Hot path: a dictionary lookup first, the module switch only when something listens."""
+        return guild is not None and self.engine.wanted(guild.id, kind) and module_enabled(self.bot.storage_path, guild.id, MODULE)
+
+    def _by_bot(self, user: Any) -> bool:
+        return bool(getattr(user, "bot", False))
+
+    @commands.Cog.listener()
+    async def on_message(self, message: discord.Message) -> None:
+        if not self._listening(message.guild, "message_sent"):
+            return
+        self.engine.dispatch(build_event("message_sent", message.guild, member=message.author, channel=message.channel, message=message,
+                                         by_bot=self._by_bot(message.author)))
+
+    @commands.Cog.listener()
+    async def on_message_edit(self, before: discord.Message, after: discord.Message) -> None:
+        if before.content == after.content or not self._listening(after.guild, "message_edited"):
+            return
+        self.engine.dispatch(build_event("message_edited", after.guild, member=after.author, channel=after.channel, message=after,
+                                         by_bot=self._by_bot(after.author), extra_values={"message.before": before.content}))
+
+    @commands.Cog.listener()
+    async def on_message_delete(self, message: discord.Message) -> None:
+        if not self._listening(message.guild, "message_deleted"):
+            return
+        event = build_event("message_deleted", message.guild, member=message.author, channel=message.channel, message=message,
+                            by_bot=self._by_bot(message.author))
+        event.objects["message"] = None  # gone: nothing can reply to it or react on it
+        self.engine.dispatch(event)
+
+    async def _reaction(self, payload: discord.RawReactionActionEvent, kind: str) -> None:
+        guild = self.bot.get_guild(payload.guild_id) if payload.guild_id else None
+        if not self._listening(guild, kind):
+            return
+        member = payload.member or guild.get_member(payload.user_id)
+        if member is None:
+            return
+        channel = guild.get_channel(payload.channel_id) or guild.get_thread(payload.channel_id)
+        own = self.bot.user is not None and payload.user_id == self.bot.user.id
+        event = build_event(kind, guild, member=member, channel=channel, message_id=payload.message_id, content="", emoji=str(payload.emoji),
+                            by_bot=own or member.bot)
+        event.objects["message"] = None  # fetched only if a step needs it
+        self.engine.dispatch(event)
+
+    @commands.Cog.listener()
+    async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
+        await self._reaction(payload, "reaction_added")
+
+    @commands.Cog.listener()
+    async def on_raw_reaction_remove(self, payload: discord.RawReactionActionEvent) -> None:
+        await self._reaction(payload, "reaction_removed")
+
+    @commands.Cog.listener()
+    async def on_member_join(self, member: discord.Member) -> None:
+        if self._listening(member.guild, "member_join"):
+            self.engine.dispatch(build_event("member_join", member.guild, member=member))
+
+    @commands.Cog.listener()
+    async def on_member_remove(self, member: discord.Member) -> None:
+        if self._listening(member.guild, "member_leave"):
+            self.engine.dispatch(build_event("member_leave", member.guild, member=member))
+
+    @commands.Cog.listener()
+    async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
+        guild = after.guild
+        if guild is None or guild.id not in store.index(self.bot.storage_path):
+            return
+        if before.roles != after.roles:
+            gained = [r for r in after.roles if r not in before.roles]
+            lost = [r for r in before.roles if r not in after.roles]
+            for kind, roles in (("role_added", gained), ("role_removed", lost)):
+                if roles and self._listening(guild, kind):
+                    for role in roles:
+                        own = self.executor.was_own(guild.id, after.id, role.id, kind)
+                        self.engine.dispatch(build_event(kind, guild, member=after, role=role, by_bot=own))
+        if before.premium_since is None and after.premium_since is not None and self._listening(guild, "boost_start"):
+            self.engine.dispatch(build_event("boost_start", guild, member=after))
+        if before.premium_since is not None and after.premium_since is None and self._listening(guild, "boost_stop"):
+            self.engine.dispatch(build_event("boost_stop", guild, member=after))
+        if before.nick != after.nick and self._listening(guild, "nickname_changed"):
+            own = self.executor.was_own(guild.id, after.id, "nick")
+            self.engine.dispatch(build_event("nickname_changed", guild, member=after, by_bot=own, extra_values={
+                "nickname.before": _plain(before.nick or before.name), "nickname.after": _plain(after.nick or after.name)}))
 
     # ---------- /automation ----------
 
@@ -514,7 +554,7 @@ class Automations(commands.Cog):
         entry = await self._pick(interaction, name)
         if entry is None:
             return
-        event = self.sample_event(entry, interaction.guild, interaction.user, interaction.channel)
+        event = sample_event(entry, interaction.guild, interaction.user, interaction.channel)
         if for_real:
             problem = access.runtime_problem(self.bot.storage_path, interaction.guild, entry)
             if problem:
@@ -533,27 +573,6 @@ class Automations(commands.Cog):
         await self.bot.embeds.respond(interaction, embed=embed, ephemeral=True)
 
     test.autocomplete("name")(_names)
-
-    def sample_event(self, automation: dict[str, Any], guild: Any, member: Any, channel: Any) -> Event:
-        """An event as if `member` had just set the trigger off in `channel`."""
-        trigger = automation["rule"]["trigger"]
-        provides = model.provides(trigger["type"])
-        role = None
-        if "role" in provides:
-            wanted = trigger["options"].get("roles") or []
-            role = guild.get_role(int(wanted[0])) if wanted else None
-            role = role or getattr(member, "top_role", None)
-        sample_text = trigger["options"].get("text") if trigger["options"].get("match") != "regex" else ""
-        event = build_event(
-            trigger["type"], guild, member=member if "member" in provides else None, channel=channel if "channel" in provides or "message" in provides else None,
-            message=None, message_id=getattr(channel, "last_message_id", None) or 0 if "message" in provides else None,
-            content=(sample_text or "This is a test message.") if "message" in provides else None,
-            emoji=trigger["options"].get("emoji") or "⭐" if "emoji" in provides else None, role=role,
-        )
-        event.objects["message_id"] = None  # a test never acts on someone's real message
-        event.summary = f"Test by {getattr(member, 'display_name', member)}"
-        return event
-
 
 async def setup(bot: commands.Bot) -> None:
     await bot.add_cog(Automations(bot))

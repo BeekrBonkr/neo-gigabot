@@ -145,6 +145,9 @@ def check_condition(condition: dict[str, Any], facts: dict[str, Any], now: datet
     if kind == "message_text":
         hit = text_matches(options.get("match", "contains"), options["text"], facts.get("content", ""))
         return hit, "the text matches" if hit else "the text doesn't match"
+    if kind == "message_has":
+        actual = bool(facts.get("has_" + options.get("what", "attachment")))
+        return actual == options.get("value", True), f"{'has' if actual else 'has no'} {options.get('what', 'attachment')}"
     if kind == "message_length":
         length = len(facts.get("content") or "")
         passed = length > options["length"] if options.get("compare", "longer") == "longer" else length < options["length"]
