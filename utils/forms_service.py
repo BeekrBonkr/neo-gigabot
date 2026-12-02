@@ -22,6 +22,7 @@ from utils.automations import hooks
 from utils import appeals as appeal_store
 from utils import forms
 from utils import tempbans as tempban_store
+from utils import ticket_names
 from utils.db import connect
 from utils.forms import FormError
 from utils.numbers import is_digits
@@ -39,7 +40,6 @@ def days_since(moment: datetime | None) -> int:
     return (datetime.now(timezone.utc) - moment).days if moment else 0
 
 
-SOLVED_PREFIX = "solved-"  # put before a ticket channel's name once it is marked solved
 STAFF_ADD_CAP = 100  # most answering-role members added to one private thread, one API call each
 _background: set[asyncio.Task[Any]] = set()  # tasks started after a response, kept until done so they are not collected
 
@@ -57,9 +57,34 @@ async def settle() -> None:
         await asyncio.gather(*list(_background), return_exceptions=True)
 
 
+class TicketDesk:
+    """What the bot keeps in memory about open tickets, one per bot: which
+    channels may be tickets (so not every message in every server is looked
+    up), and the renamer that keeps their names showing their status."""
+
+    def __init__(self, storage: Path) -> None:
+        self.storage = storage
+        self.channels: set[int] = {int(response["thread_id"]) for response in forms.open_tickets(storage)}
+        self.renamer = ticket_names.Renamer(self.state_of)
+
+    def state_of(self, channel_id: int) -> str | None:
+        """The status to show in this channel's name, or None to leave it alone
+        (closed, or opened before statuses were kept and not touched since)."""
+        response = forms.ticket_in(self.storage, channel_id)
+        return (response["ticket_state"] or None) if response else None
+
+
 class FormsService:
     def __init__(self, bot: Any) -> None:
         self.bot = bot
+
+    @property
+    def desk(self) -> TicketDesk:
+        desk = getattr(self.bot, "_ticket_desk", None)
+        if desk is None:
+            desk = TicketDesk(self.storage)
+            self.bot._ticket_desk = desk
+        return desk
 
     @property
     def storage(self) -> Path:
@@ -484,8 +509,9 @@ class FormsService:
                     if channel is None or not hasattr(channel, "create_thread"):
                         raise FormError("the channel can't hold threads")
                     name = self.fill(action["name"], guild, form, response) if action["name"] else f"{forms.plain(form['title'])[:60]} - {response['user_name'] or response['user_id']}"
-                    thread = await channel.create_thread(name=name[:100], type=discord.ChannelType.private_thread, invitable=False, reason=reason)
-                    forms.set_thread(self.storage, response["id"], thread.id)
+                    thread = await channel.create_thread(name=ticket_names.with_status(name, forms.WAITING_ON_STAFF, thread=True),
+                                                         type=discord.ChannelType.private_thread, invitable=False, reason=reason)
+                    self._opened(response, thread)
                     if member is not None:
                         try:
                             await thread.add_user(member)  # not left to the ping in the first message: that can't add anyone without Manage Threads
@@ -563,9 +589,15 @@ class FormsService:
                 overwrites[role] = seen
         wanted = self.fill(action["name"], guild, form, response) if action["name"] else f"{forms.plain(form['title'])}-{response['user_name'] or response['user_id']}"
         name = re.sub(r"[^a-z0-9_-]+", "-", wanted.lower()).strip("-")[:90] or "form-response"
-        channel = await guild.create_text_channel(name, category=category, overwrites=overwrites, reason=reason)
-        forms.set_thread(self.storage, response["id"], channel.id)
+        channel = await guild.create_text_channel(ticket_names.with_status(name, forms.WAITING_ON_STAFF, thread=False), category=category,
+                                                  overwrites=overwrites, reason=reason)
+        self._opened(response, channel)
         await self._send_opening(channel, guild, form, response, action, only_them)
+
+    def _opened(self, response: dict[str, Any], where: Any) -> None:
+        """Remember the thread or channel opened for a response: it starts out waiting on the staff."""
+        forms.set_thread(self.storage, response["id"], where.id)
+        self.desk.channels.add(where.id)
 
     async def _send_opening(self, where: Any, guild: discord.Guild, form: dict[str, Any], response: dict[str, Any], action: dict[str, Any],
                             only_them: discord.AllowedMentions) -> None:
@@ -640,7 +672,7 @@ class FormsService:
             embed = self.bot.embeds.info_embed(
                 f"🎫 Ticket closed: {forms.plain(form['title'])[:200]} #{response.get('number') or response['id']}",
                 f"Opened by <@{response['user_id']}>, closed by {closer.mention}. {len(lines)} message{'s' if len(lines) != 1 else ''}."
-                + (" It was marked solved." if str(getattr(channel, "name", "")).startswith(SOLVED_PREFIX) else "") + (f"\n**Reason:** {reason}" if reason else ""))
+                + (" It was marked solved." if self._state(response, channel) == forms.SOLVED else "") + (f"\n**Reason:** {reason}" if reason else ""))
             try:
                 await log_channel.send(embed=embed, file=discord.File(io.BytesIO(text.encode("utf-8")), filename=f"ticket-{response.get('number') or response['id']}.txt"))
                 saved = True
@@ -655,19 +687,72 @@ class FormsService:
             except discord.HTTPException:
                 pass  # their direct messages are closed; the reason is in the transcript
         await channel.delete(reason=f"Ticket closed by {closer} ({closer.id})" + (f": {reason}" if reason else "")[:400])
+        forms.set_ticket_state(self.storage, response["id"], forms.CLOSED)
+        self.desk.channels.discard(channel.id)
         return saved
 
-    async def solve_ticket(self, channel: Any, solver: Any) -> None:
-        """Mark a ticket solved: say so in the channel and put it in the
-        channel's name. The channel stays until it is closed."""
+    async def solve_ticket(self, channel: Any, solver: Any, response: dict[str, Any]) -> None:
+        """Mark a ticket solved: say so in the channel and show it in the
+        channel's name. The channel stays until it is closed, and stays solved
+        whoever writes in it."""
+        forms.set_ticket_state(self.storage, response["id"], forms.SOLVED)
+        self.desk.channels.add(channel.id)
+        self.desk.renamer.request(channel)
         await channel.send(embed=self.bot.embeds.success_embed("Solved", f"{solver.mention} marked this ticket as solved. It stays open until it is closed."),
                            allowed_mentions=discord.AllowedMentions.none())
-        name = str(getattr(channel, "name", ""))
-        if name and not name.startswith(SOLVED_PREFIX):
-            try:
-                await channel.edit(name=(SOLVED_PREFIX + name)[:100], reason=f"Ticket marked solved by {solver} ({solver.id})")
-            except discord.HTTPException as exc:
-                log.info("Could not rename a solved ticket channel: %s", exc)  # Discord limits renames; the notice is enough
+
+    @staticmethod
+    def _state(response: dict[str, Any], channel: Any) -> str:
+        """A ticket's status. One opened before statuses were kept counts as
+        solved if its name says so, and as waiting on the staff otherwise."""
+        if response.get("ticket_state"):
+            return response["ticket_state"]
+        return forms.SOLVED if str(getattr(channel, "name", "")).startswith(ticket_names.LEGACY_PREFIX) else forms.WAITING_ON_STAFF
+
+    async def note_message(self, message: Any) -> str | None:
+        """Someone wrote in a ticket: when it is the person it is for, it is
+        waiting on the staff again; when it is someone who answers tickets, it
+        is waiting on them. Anyone else (and bots) change nothing, and a solved
+        ticket stays solved. Returns the new status, if it changed."""
+        guild, channel = getattr(message, "guild", None), message.channel
+        if guild is None or message.author.bot or channel.id not in self.desk.channels:
+            return None
+        response = forms.ticket_in(self.storage, channel.id)
+        form = self.get(guild.id, response["form_id"]) if response is not None else None
+        if response is None or form is None:
+            self.desk.channels.discard(channel.id)
+            return None
+        state = self._state(response, channel)
+        if state == forms.SOLVED:
+            new = forms.SOLVED  # only for a ticket from before statuses were kept: it gets its emoji
+        elif message.author.id == int(response["user_id"]):
+            new = forms.WAITING_ON_STAFF
+        elif self.answers_tickets(guild, form, message.author):
+            new = forms.WAITING_ON_THEM
+        else:
+            return None
+        if new == response["ticket_state"]:
+            return None
+        forms.set_ticket_state(self.storage, response["id"], new)
+        self.desk.renamer.request(channel)
+        return new
+
+    def catch_up(self) -> int:
+        """After a restart: queue a rename for every open ticket whose name may
+        not show its status (one changed while the bot was away, or a rename that
+        was waiting when it stopped). Returns how many were looked at."""
+        count = 0
+        for response in forms.open_tickets(self.storage):
+            guild = self.bot.get_guild(int(response["guild_id"]))
+            if guild is None or not response["ticket_state"]:
+                continue
+            find = getattr(guild, "get_channel_or_thread", guild.get_channel)
+            channel = find(int(response["thread_id"]))
+            if channel is not None:
+                self.desk.channels.add(channel.id)
+                self.desk.renamer.request(channel)
+                count += 1
+        return count
 
     async def make_ticket(self, guild: discord.Guild, member: discord.Member, *, title: str, button_channel_id: str, staff_roles: list[str],
                           category_id: str, log_channel_id: str, post_now: bool) -> tuple[dict[str, Any], str]:

@@ -134,6 +134,10 @@ def ensure_tables(storage_path: Path) -> None:
                 "UPDATE form_responses SET number = (SELECT COUNT(*) FROM form_responses AS earlier WHERE earlier.form_id = form_responses.form_id"
                 " AND earlier.test = 0 AND earlier.id <= form_responses.id) WHERE test = 0"
             )
+        if "ticket_state" not in {row[1] for row in connection.execute("PRAGMA table_info(form_responses)")}:
+            # Where the thread or channel opened for a response stands (TICKET_STATES); "" for none, or one opened before this was kept.
+            connection.execute("ALTER TABLE form_responses ADD COLUMN ticket_state TEXT NOT NULL DEFAULT ''")
+        connection.execute("CREATE INDEX IF NOT EXISTS form_responses_thread ON form_responses (thread_id)")
 
 
 def _now() -> datetime:
@@ -752,8 +756,39 @@ def decide(storage_path: Path, guild_id: int, response_id: int, approved: bool, 
 
 
 def set_thread(storage_path: Path, response_id: int, thread_id: int) -> None:
+    """The thread or channel opened for a response. It starts out waiting on the staff."""
     with connect(storage_path) as connection:
-        connection.execute("UPDATE form_responses SET thread_id = ? WHERE id = ?", (int(thread_id), int(response_id)))
+        connection.execute("UPDATE form_responses SET thread_id = ?, ticket_state = ? WHERE id = ?", (int(thread_id), WAITING_ON_STAFF, int(response_id)))
+
+
+# Where a ticket (the thread or channel opened for a response) stands. The bot keeps it at the front of the name.
+WAITING_ON_STAFF, WAITING_ON_THEM, SOLVED, CLOSED = "staff", "them", "solved", "closed"
+TICKET_STATES = (WAITING_ON_STAFF, WAITING_ON_THEM, SOLVED, CLOSED)
+
+
+def set_ticket_state(storage_path: Path, response_id: int, state: str) -> None:
+    if state not in TICKET_STATES:
+        raise ValueError(state)
+    ensure_tables(storage_path)
+    with connect(storage_path) as connection:
+        connection.execute("UPDATE form_responses SET ticket_state = ? WHERE id = ?", (state, int(response_id)))
+
+
+def ticket_in(storage_path: Path, channel_id: int) -> dict[str, Any] | None:
+    """The response whose thread or channel this is, unless it was closed."""
+    ensure_tables(storage_path)
+    with connect(storage_path) as connection:
+        row = connection.execute("SELECT * FROM form_responses WHERE thread_id = ? AND ticket_state != ? ORDER BY id DESC LIMIT 1",
+                                 (int(channel_id), CLOSED)).fetchone()
+    return _response(row) if row else None
+
+
+def open_tickets(storage_path: Path) -> list[dict[str, Any]]:
+    """Every response with a thread or channel that has not been closed."""
+    ensure_tables(storage_path)
+    with connect(storage_path) as connection:
+        rows = connection.execute("SELECT * FROM form_responses WHERE thread_id IS NOT NULL AND ticket_state != ?", (CLOSED,)).fetchall()
+    return [_response(row) for row in rows]
 
 
 def list_responses(storage_path: Path, form_id: int, *, status: str = "", limit: int = 50, offset: int = 0, include_tests: bool = True) -> tuple[list[dict[str, Any]], int]:

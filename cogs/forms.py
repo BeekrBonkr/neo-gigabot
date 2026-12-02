@@ -451,6 +451,20 @@ class Forms(commands.Cog):
 
     # ---------- tickets ----------
 
+    @commands.Cog.listener()
+    async def on_message(self, message: discord.Message) -> None:
+        """Keep a ticket's status (in its name) in step with who wrote last."""
+        try:
+            await self.service.note_message(message)
+        except Exception:  # noqa: BLE001 - a status that is not updated must never get in the way of anything else
+            LOGGER.exception("Could not update a ticket's status")
+
+    @commands.Cog.listener()
+    async def on_ready(self) -> None:
+        caught = self.service.catch_up()
+        if caught:
+            LOGGER.info("Checking the names of %d open tickets", caught)
+
     def _ticket(self, interaction: discord.Interaction, response_id: int) -> tuple[Any, dict[str, Any] | None, dict[str, Any] | None]:
         guild = home_guild(interaction)
         response = forms.get_response(self.bot.storage_path, guild.id, response_id) if guild is not None else None
@@ -472,11 +486,11 @@ class Forms(commands.Cog):
         found = await self._allowed(interaction, response_id)
         if found is None:
             return
-        _guild, form, _response = found
+        _guild, form, response = found
         buttons = forms.ticket_buttons(form, self.service.ticket_action(form) or {})
         await interaction.response.edit_message(view=ticket_view(response_id, buttons or ["solved"], solved=True))
         try:
-            await self.service.solve_ticket(interaction.channel, interaction.user)
+            await self.service.solve_ticket(interaction.channel, interaction.user, response)
         except discord.HTTPException as exc:
             LOGGER.info("Could not say a ticket was solved: %s", exc)
 

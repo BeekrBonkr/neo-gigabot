@@ -42,9 +42,13 @@ class Channel:
         self.sent.append((content, kwargs))
         return NS(jump_url=f"https://discord.test/{self.id}/{len(self.sent)}")
 
+    async def edit(self, name=None, reason=None):
+        self.renamed = getattr(self, "renamed", 0) + 1
+        self.name = name
+
     async def create_thread(self, **kwargs):
         thread = Channel(9000 + len(self.threads), kwargs["name"])
-        thread.added, thread.deleted, thread.parent = [], False, self
+        thread.added, thread.deleted, thread.parent, thread.is_thread = [], False, self, True
 
         async def add_user(user):
             thread.added.append(user.id)
@@ -196,7 +200,7 @@ def test_review_actions_and_anonymous_forms(storage):
             status, sent = await post(f"forms/{form_id}/respond", user_id=str(user), user_name=f"user{user}", answers=required)
             assert status == 200 and sent["review"] is True
             ids[user] = sent["response_id"]
-        assert [thread.name for thread in w.channels[12].threads] == ["Staff application - user100", "Staff application - user101"]
+        assert [thread.name for thread in w.channels[12].threads] == ["🔴 Staff application - user100", "🔴 Staff application - user101"]
         assert w.channels[12].threads[0].sent[0][0].startswith("Thanks user100.")
         assert (await post(f"forms/{form_id}/decide", user_id=str(ROBIN), action="approve", response_id=ids[ROBIN]))[0] == 403
         status, done = await post(f"forms/{form_id}/decide", user_id=str(STAFF), action="approve", response_id=ids[ROBIN], note="Welcome!")
@@ -351,7 +355,7 @@ def test_actions_use_the_answers_and_only_run_when_they_match(storage):
         assert not any("Blue team" in str(content) for content, _ in w.channels[10].sent)                # the condition was not met
         assert any(role.id == 77 for role in w.people[ROBIN].roles)                                          # the role they picked
         (room,) = made_channels
-        assert room.name == "team-rob" and room.overwrites[EVERYONE].view_channel is False and room.overwrites[STAFF_ROLE].view_channel is True
+        assert room.name == "🔴-team-rob" and room.overwrites[EVERYONE].view_channel is False and room.overwrites[STAFF_ROLE].view_channel is True
         assert room.sent[0][0].startswith("Your team chat, robin.")
 
         await service.respond(w.guild, {**form, "options": {**form["options"], "multiple": True}}, SAM, "sam", {"q1": "Sam", "q2": "Blue", "q3": str(ADMIN_ROLE.id)}, via="discord")
@@ -410,7 +414,7 @@ def test_a_ticket_form_is_set_up_in_one_step_and_its_channel_closes_with_a_trans
         form = service.get(GUILD, made["form"]["id"])
         for user in (ROBIN, SAM):
             await service.respond(w.guild, form, user, f"user{user}", {"q1": "A question", "q2": f"help me {user}"}, via="discord")
-        assert [channel.name for channel in made_channels] == ["ticket-1", "ticket-2"]                        # numbered in order
+        assert [channel.name for channel in made_channels] == ["🔴-ticket-1", "🔴-ticket-2"]                        # numbered in order
         first = made_channels[0].sent[0]
         assert first[0] == f"<@{ROBIN}>" and first[1]["embed"].title == "Ticket #1: A question" and "help me 100" in first[1]["embed"].description
         assert first[1]["view"].children[0].item.custom_id.startswith("gform:close:")
@@ -443,9 +447,12 @@ def test_a_ticket_form_is_set_up_in_one_step_and_its_channel_closes_with_a_trans
             second.name = kwargs.get("name", second.name)
 
         second.edit = edit
-        await service.solve_ticket(second, w.people[STAFF])
-        assert "marked this ticket as solved" in second.sent[-1][1]["embed"].description and second.name == "solved-ticket-2"
-        await service.solve_ticket(second, w.people[STAFF])
+        seconds = forms.responses_of(storage, form["id"], SAM)[0]
+        await service.solve_ticket(second, w.people[STAFF], seconds)
+        await service.desk.renamer.settle()
+        assert "marked this ticket as solved" in second.sent[-1][1]["embed"].description and second.name == "✅-ticket-2"
+        await service.solve_ticket(second, w.people[STAFF], seconds)
+        await service.desk.renamer.settle()
         assert len(edits) == 1                                                                                # renamed once
         told = []
 
@@ -487,7 +494,8 @@ def test_form_data_and_embed_messages(storage):
     run(storage, scenario)
 
 
-def test_thread_tickets_have_answering_roles_and_buttons(storage):
+def test_thread_tickets_have_answering_roles_and_buttons(storage, monkeypatch):
+    monkeypatch.setattr("utils.ticket_names.RENAMES_PER_WINDOW", 100)  # the window itself is tested in test_ticket_names.py
     from utils import forms_service
     from utils.forms_service import FormsService
 
@@ -520,6 +528,33 @@ def test_thread_tickets_have_answering_roles_and_buttons(storage):
         assert service.may_close(w.guild, form, response, w.people[ADMIN]) and not service.may_close(w.guild, form, response, w.people[SAM])
         assert service.answers_tickets(w.guild, form, w.people[STAFF]) and not service.answers_tickets(w.guild, form, w.people[ROBIN])
 
+        # the status in the name follows who wrote last
+        async def says(who, *, bot=False):
+            author = w.people.get(who) or Member(who, f"user{who}", [EVERYONE], bot=bot)
+            changed = await service.note_message(NS(guild=w.guild, channel=thread, author=author))
+            await service.desk.renamer.settle()
+            return changed
+
+        assert thread.name == "🔴 help 1"
+        assert await says(STAFF) == forms.WAITING_ON_THEM and thread.name == "🟡 help 1"
+        assert await says(STAFF) is None and thread.renamed == 1                                             # no change, no rename
+        assert await says(ROBIN) == forms.WAITING_ON_STAFF and thread.name == "🔴 help 1"
+        assert await says(SAM) is None and await says(999, bot=True) is None                                 # not staff, not the person; bots
+        assert await says(ADMIN) == forms.WAITING_ON_THEM                                                    # admins count as staff
+        assert await service.note_message(NS(guild=w.guild, channel=w.channels[10], author=w.people[ROBIN])) is None   # not a ticket
+        await service.solve_ticket(thread, w.people[STAFF], forms.get_response(storage, GUILD, response["id"]))
+        await service.desk.renamer.settle()
+        assert thread.name == "✅ help 1" and await says(ROBIN) is None and thread.name == "✅ help 1"      # solved stays solved
+        response = forms.get_response(storage, GUILD, response["id"])
+
+        # after a restart, a name left behind is put right
+        thread.name = "🟡 help 1"
+        w.cog.bot._ticket_desk = None
+        w.guild.get_channel_or_thread = lambda cid: thread if cid == thread.id else None
+        assert service.catch_up() == 1
+        await service.desk.renamer.settle()
+        assert thread.name == "✅ help 1"
+
         async def history(limit=None, oldest_first=False):
             for text, _kwargs in thread.sent:
                 yield NS(created_at=datetime(2026, 12, 2, tzinfo=timezone.utc), author=NS(id=999, __str__=lambda self: "bot"), content=text or "", embeds=[], attachments=[])
@@ -527,6 +562,8 @@ def test_thread_tickets_have_answering_roles_and_buttons(storage):
         thread.history = history
         assert await service.close_ticket(w.guild, thread, form, response, w.people[STAFF])
         assert thread.deleted and w.channels[10].sent[-1][1]["file"].filename == "ticket-1.txt"
+        assert "marked solved" in w.channels[10].sent[-1][1]["embed"].description
+        assert forms.ticket_in(storage, thread.id) is None and thread.id not in service.desk.channels and service.catch_up() == 0
 
     run(storage, scenario)
 
@@ -563,3 +600,43 @@ def test_adding_staff_to_a_private_thread_respects_the_limits(storage, monkeypat
         assert await service.add_staff(w.guild, refused, action, ROBIN) == 0 and len(calls) == 1             # stops at the first refusal
 
     run(storage, scenario)
+
+
+def test_tickets_from_before_statuses_were_kept(storage, monkeypatch):
+    monkeypatch.setattr("utils.ticket_names.RENAMES_PER_WINDOW", 100)  # the window itself is tested in test_ticket_names.py
+    """A ticket opened before this has no status: its name is left alone until
+    someone writes in it, and an old "solved-" name counts as solved."""
+    from utils.forms_service import FormsService
+
+    async def scenario(w, get, post):
+        service = FormsService(w.cog.bot)
+        _, made = await post("forms", user_id=str(ADMIN), action="create", template="blank", title="Old", answered_in="website")
+        action = {"on": "submit", "do": "thread", "channel_id": "12", "roles": [str(STAFF_ROLE.id)], "buttons": ["close"]}
+        await post("forms", user_id=str(ADMIN), action="update", form_id=made["form"]["id"], items=[{"kind": "short", "text": "Q"}], status="open", options={"actions": [action]})
+        form = service.get(GUILD, made["form"]["id"])
+        await service.respond(w.guild, form, ROBIN, "robin", {"q1": "x"})
+        await service.respond(w.guild, form, SAM, "sam", {"q1": "y"})
+        old_solved, old_open = w.channels[12].threads
+        with __import__("utils.db", fromlist=["connect"]).connect(storage) as connection:
+            connection.execute("UPDATE form_responses SET ticket_state = ''")
+        old_solved.name, old_open.name = "solved-ticket-1", "ticket-2"
+        w.cog.bot._ticket_desk = None
+        w.guild.get_channel_or_thread = {old_solved.id: old_solved, old_open.id: old_open}.get
+        assert service.catch_up() == 0                                                                       # nothing known: left alone
+        await service.note_message(NS(guild=w.guild, channel=old_solved, author=w.people[ROBIN]))
+        await service.note_message(NS(guild=w.guild, channel=old_open, author=w.people[STAFF]))
+        await service.desk.renamer.settle()
+        assert old_solved.name == "✅ ticket-1" and old_open.name == "🟡 ticket-2"
+
+    run(storage, scenario)
+
+
+def test_the_ticket_state_column_is_added_to_an_old_table(storage):
+    from utils.db import connect
+
+    with connect(storage) as connection:
+        connection.execute("CREATE TABLE form_responses (id INTEGER PRIMARY KEY, form_id INTEGER, guild_id INTEGER, user_id INTEGER, user_name TEXT DEFAULT '',"
+                           " answers TEXT DEFAULT '[]', status TEXT DEFAULT 'submitted', test INTEGER DEFAULT 0, decided_by INTEGER, decision_note TEXT DEFAULT '',"
+                           " thread_id INTEGER, created_at TEXT, updated_at TEXT, decided_at TEXT, number INTEGER NOT NULL DEFAULT 0)")
+        connection.execute("INSERT INTO form_responses (id, form_id, guild_id, user_id, thread_id) VALUES (1, 1, 77, 5, 444)")
+    assert forms.ticket_in(storage, 444)["ticket_state"] == "" and [r["id"] for r in forms.open_tickets(storage)] == [1]
