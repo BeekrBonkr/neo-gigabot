@@ -197,17 +197,20 @@ def test_settings_refuse_a_channel_that_is_not_in_the_server(storage):
     assert _run(cog, body) == 400
 
 
-@pytest.mark.xfail(strict=True, reason="F-48: stored-data deletes ignore who is acting; the bridge relies on the panel alone")
 def test_data_delete_checks_the_acting_user_when_named(storage):
+    # F-48: the website names who is deleting as actor_id (user_id is a record's key for some kinds).
     cog = _world(storage)
     warning_id = add_warning(storage, GUILD, MEMBER, ADMIN, "spam")
 
     async def body(client):
-        return (await client.post("/v1/data/warnings/delete", headers=AUTH,
-                                  json={"guild_id": str(GUILD), "id": str(warning_id), "user_id": str(MEMBER)})).status
+        async def delete(actor):
+            return (await client.post("/v1/data/warnings/delete", headers=AUTH,
+                                      json={"guild_id": str(GUILD), "id": str(warning_id), "actor_id": str(actor)})).status
+        return await delete(MEMBER), await delete(HELPER), await delete(ADMIN)
 
-    status = _run(cog, body)
-    assert status == 403 and list_warnings(storage, GUILD, MEMBER), status
+    refused_member, refused_helper, allowed = _run(cog, body)
+    assert (refused_member, refused_helper, allowed) == (403, 403, 200)
+    assert not list_warnings(storage, GUILD, MEMBER)
 
 
 @pytest.mark.xfail(strict=True, reason="F-53: the web player shows a voice channel the member cannot see")

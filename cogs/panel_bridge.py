@@ -1520,6 +1520,17 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
                 raise BridgeError(400, f"{name} is required.")
             return int(value)
 
+        if body.get("actor_id") is not None:
+            # The website names who is deleting (the owner panel does not): stored data is for administrators (F-48).
+            guild = self.bot.get_guild(need_int("guild_id"))
+            if guild is None:
+                raise BridgeError(404, "The bot is not in a server with that ID.")
+            standing = self._member_access(guild, self._user_id(request, str(body.get("actor_id", ""))))
+            if not standing["member"]:
+                raise BridgeError(403, "You are not a member of this server.")
+            if not standing["admin"]:
+                raise BridgeError(403, "You need the Administrator permission in this server to delete stored data.")
+
         before: Any
         if kind == "warnings":
             before = warning_store.remove_warning(self.storage, need_int("guild_id"), need_int("id"))
