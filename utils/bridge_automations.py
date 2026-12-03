@@ -117,7 +117,10 @@ class AutomationRoutes:
             before = store.get(self.storage, guild.id, automation_id) if automation_id else None
             try:
                 saved = store.save(self.storage, guild.id, body.get("name"), rule, member.id, automation_id,
-                                   enabled=None if body.get("enabled") is None else bool(body.get("enabled")))
+                                   enabled=None if body.get("enabled") is None else bool(body.get("enabled")),
+                                   expected_updated_at=str(body["updated_at"]) if automation_id and body.get("updated_at") else None)
+            except store.AutomationConflict as exc:  # someone else saved it meanwhile (audit F-109)
+                raise self.Error(409, str(exc)) from None
             except store.AutomationError as exc:
                 raise self.Error(400, str(exc), field="name") from None
             if first and automation_id is None and not get_guild_settings(self.storage, guild.id).get("automations_enabled"):
@@ -150,7 +153,8 @@ class AutomationRoutes:
         if action == "toggle":
             turn_on = bool(body.get("enabled", not entry["active"]))
             if turn_on:
-                problem = access.runtime_problem(self.storage, guild, entry)
+                # whoever switches it on must be able to do its steps themselves too (audit F-85)
+                problem = access.runtime_problem(self.storage, guild, entry) or next(iter(access.editor_problems(guild, member, entry["rule"])), None)
                 if problem:
                     raise self.Error(409, problem)
             store.set_enabled(self.storage, guild.id, automation_id, turn_on)
@@ -166,7 +170,7 @@ class AutomationRoutes:
             from utils.automations.engine import StepError
 
             try:
-                await post_button(entry, guild, channel)
+                await post_button(entry, guild, channel, member)
             except StepError as exc:
                 raise self.Error(409, str(exc)) from None
             return web.json_response({"ok": True, "detail": f"Posted the button for {entry['name']} in #{channel.name}"})

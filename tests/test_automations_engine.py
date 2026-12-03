@@ -180,16 +180,33 @@ def test_cooldowns_bot_actions_and_the_depth_limit(storage):
 
 
 def test_a_runaway_automation_pauses_itself(storage):
+    # Only what the bot caused can look like a loop (owner decision 2026-12-03, audit F-71).
     executor = FakeExecutor()
     engine = make_engine(storage, executor)
-    saved = store.save(storage, 1, "Loop", rule(), 5)
+    saved = store.save(storage, 1, "Loop", rule(bot_actions=True), 5)
     for n in range(model.LIMITS["runs_per_minute"] + 3):
-        asyncio.run(engine.process(event(member_id=n)))
+        asyncio.run(engine.process(event(member_id=n, by_bot=True)))
     assert len(executor.done) == model.LIMITS["runs_per_minute"]
     assert "loop" in executor.pauses[0] and store.listening(storage, 1, "message_sent") == []
     assert store.get(storage, 1, saved["id"])["paused_reason"]
     store.set_enabled(storage, 1, saved["id"], True)  # switching it back on clears the pause
     assert store.listening(storage, 1, "message_sent")[0]["id"] == saved["id"]
+
+
+def test_one_member_is_throttled_quietly_and_never_pauses_it(storage):
+    executor = FakeExecutor()
+    engine = make_engine(storage, executor)
+    saved = store.save(storage, 1, "Reply", rule(conditions=[{"type": "message_text", "options": {"match": "contains", "text": "hi"}}]), 5)
+    for _ in range(20):  # messages that fail the conditions use up nothing
+        asyncio.run(engine.process(event(content="chat", member_id=5)))
+    results = [asyncio.run(engine.process(event(content="hi", member_id=5))) for _ in range(8)]
+    per_member = model.LIMITS["runs_per_member_minute"]
+    assert len(executor.done) == per_member and all(r == [] for r in results[per_member:])
+    assert asyncio.run(engine.process(event(content="hi", member_id=6)))[0]["status"] == "ok"  # someone else still can
+    assert store.get(storage, 1, saved["id"])["paused_reason"] == "" and executor.pauses == []
+    assert len(store.runs(storage, 1, saved["id"], 100)) == 20 + per_member + 1  # the dropped ones aren't logged
+    engine.limits.clock.t += 61
+    assert asyncio.run(engine.process(event(content="hi", member_id=5)))[0]["status"] == "ok"
 
 
 def test_an_editor_who_lost_permissions_pauses_it(storage):

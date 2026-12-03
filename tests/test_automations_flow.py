@@ -188,10 +188,12 @@ def test_only_migrated_join_automations_skip_the_rate_limits(storage):
     for member in range(200):
         asyncio.run(engine.process(event("member_join", member_id=1000 + member)))
     sent = [text for _, text in executor.done]
-    # The migrated one ran for every join and is still on; the hand-built one paused at the per-minute limit.
+    # Joins are member-caused, so the hand-built one never pauses as a loop
+    # (audit F-71): it stops at the server's steps-per-minute limit instead,
+    # which the migrated one skips.
     assert sent.count("migrated") == 200 and store.get(storage, 1, migrated["id"])["active"]
-    assert sent.count("built") == model.LIMITS["runs_per_minute"] and not store.get(storage, 1, built["id"])["active"]
-    assert "loop" in store.get(storage, 1, built["id"])["paused_reason"]
+    assert sent.count("built") == model.LIMITS["steps_per_minute_guild"] and store.get(storage, 1, built["id"])["active"]
+    assert store.get(storage, 1, built["id"])["paused_reason"] == "" and len(engine.limits.guild_runs[1]) == 200
     # Saving it again (as the website or Discord would) keeps the mark.
     resaved = store.save(storage, 1, "Auto roles (from /autorole)", rule("member_join", steps=[send("edited")]), 5, migrated["id"])
     assert resaved["limit_exempt"] is True and store.get(storage, 1, built["id"])["limit_exempt"] is False

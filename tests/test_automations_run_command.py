@@ -244,6 +244,7 @@ def warn_setup(storage, monkeypatch):
         return NS(id=2)
 
     other.send = other_send
+    other.permissions_for = lambda member: discord.Permissions.all()  # the editor can post in the reply channel (audit F-74)
     guild.get_channel = lambda cid: {70: channel, 71: other}.get(cid)
     return bot, guild, channel, other, mod, sam, Automations(bot), dispatched
 

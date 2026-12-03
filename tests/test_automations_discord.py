@@ -22,6 +22,10 @@ class Channel:
         self.sent.append((content, embed, allowed_mentions))
         return NS(id=1)
 
+    def permissions_for(self, member):
+        # what @everyone has in an ordinary channel, plus the member's roles
+        return discord.Permissions(member.guild_permissions.value | discord.Permissions(view_channel=True, send_messages=True, read_message_history=True).value)
+
 
 def setup_server(storage):
     everyone = Role(4242, "@everyone", 0, default=True)

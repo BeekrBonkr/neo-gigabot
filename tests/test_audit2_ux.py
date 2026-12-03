@@ -193,7 +193,6 @@ def test_image_panels_disable_themselves_on_timeout():
 
 # ---------- automations in Discord ----------
 
-@pytest.mark.xfail(strict=True, reason="UXN-3: /automation new says 'is on' while the Automations module is off")
 def test_automation_new_warns_when_the_module_is_off(storage):
     from cogs.automations import Automations
     from test_automations_discord import setup_server

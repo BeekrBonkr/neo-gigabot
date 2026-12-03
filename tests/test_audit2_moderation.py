@@ -299,7 +299,6 @@ def test_verification_role_refuses_a_role_above_the_admin_setting_it(storage):
     assert get_guild_settings(storage, guild.id).get("verify_role_id") != str(HEAD_ADMIN.id)
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-6: join automations may hand out roles with moderation permissions, which /autorole refused")
 def test_a_join_automation_cannot_give_every_newcomer_a_moderation_role(storage):
     from utils.automations.access import editor_problems
 

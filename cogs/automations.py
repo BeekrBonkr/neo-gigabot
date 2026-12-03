@@ -21,7 +21,7 @@ from utils.automations import access, model, store, templates
 from utils.automations import commands as command_catalog
 from utils.automations import hooks
 from utils.automations.engine import Engine, Event, StepError, link_facts
-from utils.automations.variables import ago
+from utils.automations.variables import ago, render
 from utils.modules import module_enabled
 from utils.settings import get_guild_settings, get_logging_channel_id, get_mod_log_channel_id, update_guild_settings
 from utils.website import site_link
@@ -36,6 +36,27 @@ STATUS_ICONS = {"ok": "✅", "failed": "❌", "skipped": "⏭️", "paused": "�
 
 def _plain(name: str) -> str:
     return discord.utils.escape_mentions(discord.utils.escape_markdown(str(name)))
+
+
+# Undoes discord.utils.escape_markdown (and, for names, escape_mentions) on a
+# value: fields that are not messages (a nickname, a thread or channel name, a
+# command's argument) show Markdown as typed, so the backslashes would show.
+_MARKDOWN_ESCAPED = re.compile(r"\\([_\\~|*`>#\-\[\]()])")
+
+
+def _unescape(value: Any, *, mentions: bool) -> str:
+    text = _MARKDOWN_ESCAPED.sub(r"\1", str(value))
+    return text.replace("@\u200b", "@") if mentions else text
+
+
+def unescaped_text(text: Any, *, mentions: bool = True) -> Any:
+    """`text` (engine.Text), filling in values without the Markdown escaping
+    meant for messages (audit UX-49). Only values change, never the template."""
+    values = getattr(text, "values", None)
+    if values is None:
+        return text
+    plain = {key: _unescape(value, mentions=mentions) if isinstance(value, str) else value for key, value in values.items()}
+    return lambda template: render(template or "", plain, rng=text.rng)
 
 
 def member_facts(member: Any, now: datetime) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -99,7 +120,8 @@ def build_event(kind: str, guild: Any, *, member: Any = None, channel: Any = Non
         mid = getattr(message, "id", None) or message_id
         attachments = len(getattr(message, "attachments", []) or [])
         facts.update({"content": text, "message_id": mid, "has_attachment": attachments > 0, **link_facts(text)})
-        values.update({"message.content": text, "message.id": str(mid), "message.attachments": str(attachments),
+        # What members wrote never pings anyone, whatever the step allows (audit F-73).
+        values.update({"message.content": discord.utils.escape_mentions(text), "message.id": str(mid), "message.attachments": str(attachments),
                        "message.link": f"https://discord.com/channels/{guild.id}/{getattr(channel, 'id', 0)}/{mid}"})
         objects["message"] = message
         objects["message_id"] = mid
@@ -183,7 +205,13 @@ def button_message(automation: dict[str, Any], guild: Any) -> tuple[str | None, 
     return text[:2000] or None, view
 
 
-async def post_button(automation: dict[str, Any], guild: Any, channel: Any) -> Any:
+async def post_button(automation: dict[str, Any], guild: Any, channel: Any, editor: Any = None) -> Any:
+    """Post the button in `channel`. `editor` (whoever asked) has to be able
+    to post there themselves (audit F-74)."""
+    if editor is not None and guild.owner_id != editor.id and not editor.guild_permissions.administrator:
+        missing = access.missing_in_channel(channel, editor, ("send_messages",))
+        if missing:
+            raise StepError(f"You need {', '.join(missing)} in #{channel.name} to post the button there.")
     permissions = channel.permissions_for(guild.me) if guild.me else discord.Permissions.none()
     if not (permissions.view_channel and permissions.send_messages):
         raise StepError(f"The bot can't post in #{channel.name}.")
@@ -235,10 +263,17 @@ class DiscordExecutor:
 
     def _mentions(self, step: dict[str, Any], event: Event) -> discord.AllowedMentions:
         """Only the member the automation is about can be pinged, unless the
-        step lets the admin's own @everyone and role mentions through."""
+        step lets the admin's own @everyone and role mentions through: only
+        those written into the step itself, never ones that came in with a
+        value (audit F-73)."""
         member = event.objects.get("member")
-        ping = bool(step["options"].get("ping_roles"))
-        return discord.AllowedMentions(everyone=ping, roles=ping, users=[member] if member is not None else False, replied_user=True)
+        users = [member] if member is not None else False
+        if not step["options"].get("ping_roles"):
+            return discord.AllowedMentions(everyone=False, roles=False, users=users, replied_user=True)
+        written = " ".join(str(step["options"].get(key) or "") for key in ("content", "embed_title", "embed_description"))
+        everyone = "@everyone" in written or "@here" in written
+        roles = [discord.Object(id=int(rid)) for rid in dict.fromkeys(re.findall(r"<@&(\d+)>", written))]
+        return discord.AllowedMentions(everyone=everyone, roles=roles or False, users=users, replied_user=True)
 
     @staticmethod
     def _message_parts(step: dict[str, Any], text: Any) -> dict[str, Any]:
@@ -317,9 +352,9 @@ class DiscordExecutor:
         if kind in ("add_role", "remove_role"):
             return f"Would {'give' if kind == 'add_role' else 'take'} {role_name()} {'to' if kind == 'add_role' else 'from'} {who}"
         if kind == "create_thread":
-            return f"Would start the thread {text(options['name'])[:100]}"
+            return f"Would start the thread {unescaped_text(text)(options['name'])[:100]}"
         if kind == "set_nickname":
-            return f"Would rename {who} to {text(options['nickname'])[:32]}"
+            return f"Would rename {who} to {unescaped_text(text)(options['nickname'])[:32]}"
         if kind == "slowmode":
             return f"Would set slowmode in {channel_name()} to {options['seconds']}s"
         if kind == "purge":
@@ -376,11 +411,12 @@ class DiscordExecutor:
             raise StepError("The person who last saved it is no longer in the server.")
         channel = self._channel({"options": {"channel": options.get("channel")}}, event)
         values = {}
+        args_text = unescaped_text(text, mentions=False)  # a name typed into an argument has to match as written (audit UX-49)
         for option in spec["options"]:
             raw = step.get("args", {}).get(option["name"])
             if raw in (None, ""):
                 continue
-            filled = text(raw) if "{" in raw else raw
+            filled = args_text(raw) if "{" in raw else raw
             if not filled.strip() and not option["required"]:
                 continue
             try:
@@ -430,7 +466,7 @@ class DiscordExecutor:
                 await moderation.escalate_warning(guild, member, total)
             return f"Warned {member.display_name} (warning {total})"
         if kind == "timeout_member":
-            from utils.automations.variables import ago
+            from utils.automations.variables import ago, render
 
             seconds = int(options["seconds"])
             delta = min(timedelta(seconds=seconds), MAX_TIMEOUT)
@@ -443,6 +479,7 @@ class DiscordExecutor:
             return f"Timed out {member.display_name} for {ago(seconds)}"
         if moderation is not None and options.get("notify", True):
             await moderation._try_dm(member, embeds.warning_embed("You Were Kicked", f"You were kicked from **{guild.name}**.\nReason: {reason}"), guild_id=guild.id)
+        self.remember_own(guild.id, member.id, "kicked")  # so "A member leaves" knows the bot did it (audit F-84)
         await member.kick(reason=reason)
         if moderation is not None:
             await moderation._log_mod_action(guild, event="kick", title="👢 Automation Kick", color=embeds.warning_color,
@@ -476,11 +513,12 @@ class DiscordExecutor:
                 return f"Reacted with {options['emoji']}"
             if kind == "delete_message":
                 message = await self._message(event)
+                self.remember_own(guild.id, message.id, "deleted")  # so "A message is deleted" knows the bot did it (audit F-84)
                 await message.delete()
                 return "Deleted the message"
             if kind == "create_thread":
                 message = await self._message(event)
-                name = text(options["name"])[:100] or "Thread"
+                name = unescaped_text(text)(options["name"])[:100] or "Thread"
                 await message.create_thread(name=name, reason=reason)
                 return f"Started the thread {name}"
             if kind == "publish_message":
@@ -511,13 +549,13 @@ class DiscordExecutor:
                     raise StepError("The member is no longer in the server.")
                 if member.id == guild.owner_id or (guild.me is not None and member.top_role >= guild.me.top_role):
                     raise StepError("The bot can't rename someone at or above its highest role, or the server owner.")
-                nick = text(options["nickname"])[:32] or None
+                nick = unescaped_text(text)(options["nickname"])[:32] or None
                 self.remember_own(guild.id, member.id, "nick")
                 await member.edit(nick=nick, reason=reason)
                 return f"Renamed {member.name} to {nick}"
             if kind == "rename_channel":
                 channel = self._channel(step, event)
-                name = text(options["name"]).strip()[:100]
+                name = unescaped_text(text)(options["name"]).strip()[:100]
                 if not name:
                     raise StepError("The new name came out empty.")
                 if name == channel.name:
@@ -630,17 +668,31 @@ class Automations(commands.Cog):
 
     async def resume_due(self, now: datetime | None = None) -> int:
         resumed = 0
-        for pending in store.take_due(self.bot.storage_path, now):
-            guild = self.bot.get_guild(pending["guild_id"])
-            automation = store.get(self.bot.storage_path, pending["guild_id"], pending["automation_id"]) if guild else None
-            if guild is None or automation is None:
-                continue  # the server or the automation is gone
-            event = self.restore_event(guild, pending["event"])
-            if not automation["active"] or not module_enabled(self.bot.storage_path, guild.id, MODULE):
-                store.log_run(self.bot.storage_path, automation, "skipped", event.summary, {"error": "It was switched off while it waited, so the rest didn't run."})
+        for pending in store.due_pending(self.bot.storage_path, now):
+            # Each wait leaves the table only as it is handed on, and one that
+            # fails is logged without holding up the rest (audit F-106).
+            if not store.drop_pending(self.bot.storage_path, pending["id"]):
                 continue
-            await self.engine.resume(automation, event, pending["steps"])
-            resumed += 1
+            automation = None
+            try:
+                guild = self.bot.get_guild(pending["guild_id"])
+                automation = store.get(self.bot.storage_path, pending["guild_id"], pending["automation_id"]) if guild else None
+                if guild is None or automation is None:
+                    continue  # the server or the automation is gone
+                event = self.restore_event(guild, pending["event"])
+                if not automation["active"] or not module_enabled(self.bot.storage_path, guild.id, MODULE):
+                    store.log_run(self.bot.storage_path, automation, "skipped", event.summary, {"error": "It was switched off while it waited, so the rest didn't run."})
+                    continue
+                await self.engine.resume(automation, event, pending["steps"])
+                resumed += 1
+            except Exception:  # noqa: BLE001 - one bad wait must not lose the others
+                LOGGER.exception("Resuming wait %s of automation %s failed", pending["id"], pending["automation_id"])
+                if automation is not None:
+                    try:
+                        store.log_run(self.bot.storage_path, automation, "failed", str(pending["event"].get("summary") or "")[:280] + " (after a wait)",
+                                      {"error": "Something went wrong going on after the wait, so the rest didn't run."})
+                    except Exception:  # noqa: BLE001 - the log is a courtesy
+                        LOGGER.exception("Could not log the failed wait %s", pending["id"])
         return resumed
 
     # ---------- turning Discord events into automation events ----------
@@ -664,14 +716,14 @@ class Automations(commands.Cog):
         if before.content == after.content or not self._listening(after.guild, "message_edited"):
             return
         self.engine.dispatch(build_event("message_edited", after.guild, member=after.author, channel=after.channel, message=after,
-                                         by_bot=self._by_bot(after.author), extra_values={"message.before": before.content}))
+                                         by_bot=self._by_bot(after.author), extra_values={"message.before": discord.utils.escape_mentions(before.content or "")}))
 
     @commands.Cog.listener()
     async def on_message_delete(self, message: discord.Message) -> None:
         if not self._listening(message.guild, "message_deleted"):
             return
         event = build_event("message_deleted", message.guild, member=message.author, channel=message.channel, message=message,
-                            by_bot=self._by_bot(message.author))
+                            by_bot=self._by_bot(message.author) or self.executor.was_own(message.guild.id, message.id, "deleted"))
         event.objects["message"] = None  # gone: nothing can reply to it or react on it
         self.engine.dispatch(event)
 
@@ -705,7 +757,8 @@ class Automations(commands.Cog):
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member) -> None:
         if self._listening(member.guild, "member_leave"):
-            self.engine.dispatch(build_event("member_leave", member.guild, member=member))
+            self.engine.dispatch(build_event("member_leave", member.guild, member=member,
+                                             by_bot=self.executor.was_own(member.guild.id, member.id, "kicked")))
 
     @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
@@ -895,6 +948,8 @@ class Automations(commands.Cog):
             update_guild_settings(self.bot.storage_path, guild.id, {"automations_enabled": True})
         names = {str(c.id): c.name for c in guild.channels} | {str(r.id): r.name for r in guild.roles}
         lines = [f"**{_plain(saved['name'])}** is on.", f"> {model.summary(rule, names)[:300]}"]
+        if not module_enabled(self.bot.storage_path, guild.id, MODULE):  # switched off on the website (audit UX-52)
+            lines[0] += " The Automations module is off in this server, so it won't run until that is on too."
         lines += [f"⚠️ {w}" for w in access.bot_warnings(guild, rule)]
         where = site_link(self.bot, "the website", f"/app/{guild.id}/automations/{saved['id']}")
         lines.append(f"Try it with `/automation test`, change it on {where}." if where else "Try it with `/automation test`.")
@@ -917,7 +972,7 @@ class Automations(commands.Cog):
             await self.bot.embeds.error_interaction(interaction, "Not a Button", "That automation doesn't start with \"Someone presses a button\".", ephemeral=True)
             return
         try:
-            await post_button(entry, interaction.guild, channel)
+            await post_button(entry, interaction.guild, channel, interaction.user)
         except StepError as exc:
             await self.bot.embeds.error_interaction(interaction, "Not Posted", str(exc), ephemeral=True)
             return
@@ -934,7 +989,9 @@ class Automations(commands.Cog):
             return
         turn_on = not entry["active"]
         if turn_on:
-            problem = access.runtime_problem(self.bot.storage_path, interaction.guild, entry)
+            # Whoever switches it on must be able to do its steps themselves too (audit F-85).
+            problem = access.runtime_problem(self.bot.storage_path, interaction.guild, entry) or next(
+                iter(access.editor_problems(interaction.guild, interaction.user, entry["rule"])), None)
             if problem:
                 await self.bot.embeds.error_interaction(interaction, "Can't Switch On", problem, ephemeral=True)
                 return
@@ -980,12 +1037,17 @@ class Automations(commands.Cog):
             return
         event = sample_event(entry, interaction.guild, interaction.user, interaction.channel)
         if for_real:
-            problem = access.runtime_problem(self.bot.storage_path, interaction.guild, entry)
+            # Running it for real needs the invoker's own permissions for its steps too (audit F-85).
+            problem = access.runtime_problem(self.bot.storage_path, interaction.guild, entry) or next(
+                iter(access.editor_problems(interaction.guild, interaction.user, entry["rule"])), None)
             if problem:
                 await self.bot.embeds.error_interaction(interaction, "Can't Run", problem, ephemeral=True)
                 return
             await interaction.response.defer(ephemeral=True, thinking=True)
         result = await self.engine.run(entry, event, dry=not for_real)
+        if result is None:
+            await self.bot.embeds.error_interaction(interaction, "Try Again Soon", "You set this automation off often in the last minute. Try again in a minute.", ephemeral=True)
+            return
         lines = [f"{'✅' if c['passed'] else '❌'} {c['label']}: {c['why']}" for c in result["detail"].get("conditions", [])]
         lines += [f"{'▶️' if s.get('ok') else '⚠️'} {_plain(s['result'])[:200]}" for s in result["detail"].get("steps", [])]
         if result["detail"].get("error"):

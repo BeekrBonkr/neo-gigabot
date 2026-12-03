@@ -34,7 +34,8 @@ LIMITS: dict[str, int] = {
     "steps_per_automation": 25,
     "conditions_per_automation": 10,
     "chain_depth": 5,
-    "runs_per_minute": 30,          # per automation; going over pauses it
+    "runs_per_minute": 30,          # per automation, for runs the bot caused; going over pauses it (a loop)
+    "runs_per_member_minute": 5,    # per automation and member, for runs a member caused; more are dropped quietly
     "steps_per_minute_guild": 120,  # all automations of one server together
     "runs_per_hour_guild": 500,
     "log_per_automation": 100,
@@ -634,7 +635,7 @@ def validate_rule(rule: Any) -> dict[str, Any]:
         "trigger": {"type": trigger_type, "options": trigger_options},
         "match": match, "conditions": conditions, "steps": steps,
         "cooldown": {"scope": scope if seconds else "none", "seconds": seconds},
-        "bot_actions": bool(rule.get("bot_actions", False)),
+        "bot_actions": rule.get("bot_actions") is True,  # only a real true: the text "false" stays off (audit F-108)
     }
     ids = _unique_ids(cleaned)
     layout = _layout(rule.get("layout"), ids)

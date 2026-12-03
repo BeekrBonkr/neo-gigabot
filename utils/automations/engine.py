@@ -29,6 +29,8 @@ _LINK = re.compile(r"https?://\S+", re.IGNORECASE)
 # How long "A command is about to run" automations get to decide. Discord
 # gives a command 3 seconds to answer, and the command needs the rest.
 BEFORE_DEADLINE = 1.5
+# Mentions in a signal's value don't ping (like discord.utils.escape_mentions; audit F-73).
+_MENTION = re.compile(r"@(everyone|here|[!&]?[0-9]{17,20})")
 _INVITE = re.compile(r"(?:discord(?:app)?\.com/invite|discord\.gg|dsc\.gg)/[A-Za-z0-9-]+", re.IGNORECASE)
 
 
@@ -271,6 +273,7 @@ class Limits:
         self.runs: dict[int, deque] = {}
         self.guild_steps: dict[int, deque] = {}
         self.guild_runs: dict[int, deque] = {}
+        self.member_runs: dict[tuple, deque] = {}
 
     @staticmethod
     def cooldown_key(automation: dict[str, Any], facts: dict[str, Any]) -> tuple | None:
@@ -293,23 +296,35 @@ class Limits:
                 now = self.clock()
                 self.cooldowns = {k: v for k, v in self.cooldowns.items() if v > now}
 
-    def _count(self, table: dict[int, deque], key: int, window: float) -> deque:
+    def _count(self, table: dict, key: Any, window: float) -> deque:
         bucket = table.setdefault(key, deque())
         edge = self.clock() - window
         while bucket and bucket[0] <= edge:
             bucket.popleft()
         return bucket
 
-    def run_allowed(self, automation: dict[str, Any]) -> str | None:
-        """None, or why this run is refused. Too many runs of one automation pauses it."""
-        runs = self._count(self.runs, automation["id"], 60)
-        if len(runs) >= model.LIMITS["runs_per_minute"]:
+    def member_throttled(self, automation: dict[str, Any], member_id: Any) -> bool:
+        """A member already set this automation off as often as one minute allows."""
+        bucket = self._count(self.member_runs, (automation["id"], member_id), 60)
+        return len(bucket) >= model.LIMITS["runs_per_member_minute"]
+
+    def run_allowed(self, automation: dict[str, Any], member_id: Any = None, *, loop_check: bool = False) -> str | None:
+        """None, or why this run is refused. Only called for runs whose
+        conditions passed, so it is those that count. With `loop_check` (the
+        bot caused it), too many runs of one automation pauses it."""
+        runs = self._count(self.runs, automation["id"], 60) if loop_check else None
+        if runs is not None and len(runs) >= model.LIMITS["runs_per_minute"]:
             return "pause"
         hourly = self._count(self.guild_runs, automation["guild_id"], 3600)
         if len(hourly) >= model.LIMITS["runs_per_hour_guild"]:
             return "This server has reached its automation runs for this hour."
-        runs.append(self.clock())
+        if runs is not None:
+            runs.append(self.clock())
         hourly.append(self.clock())
+        if member_id is not None:
+            self._count(self.member_runs, (automation["id"], member_id), 60).append(self.clock())
+            if len(self.member_runs) > 50000:
+                self.member_runs = {k: v for k, v in self.member_runs.items() if v and v[-1] > self.clock() - 60}
         return None
 
     def step_allowed(self, guild_id: int) -> bool:
@@ -407,7 +422,11 @@ class Engine:
         """Run every automation of the event's server that listens for it."""
         results = []
         for automation in list(store.listening(self.storage_path, event.guild_id, event.type)):
-            result = await self.consider(automation, event)
+            try:
+                result = await self.consider(automation, event)
+            except Exception:  # noqa: BLE001 - one bad automation must not stop the others for this event (audit F-83)
+                LOGGER.exception("Automation %s failed on a %s event in guild %s", automation.get("id"), event.type, event.guild_id)
+                continue
             if result is not None:
                 results.append(result)
         return results
@@ -426,25 +445,37 @@ class Engine:
             return None
         return await self.run(automation, event)
 
-    async def run(self, automation: dict[str, Any], event: Event, *, dry: bool = False, skip_conditions: bool = False) -> dict[str, Any]:
-        """Check conditions and run the steps. With `dry`, steps are only described."""
+    async def run(self, automation: dict[str, Any], event: Event, *, dry: bool = False, skip_conditions: bool = False) -> dict[str, Any] | None:
+        """Check conditions and run the steps. With `dry`, steps are only
+        described. None when a member's throttle dropped the event."""
         rule = automation["rule"]
+        limited = not dry and not unlimited(automation, event)
+        # Who caused it decides how it is limited: a member gets a throttle of
+        # their own (extra events are dropped quietly), and only what the bot
+        # caused can look like a loop and pause the automation. A command
+        # block is never throttled away: a blocked command stays blocked.
+        deciding = event.type == "command_before"
+        loop_check = event.by_bot or event.depth > 0
+        member_id = None if loop_check or deciding else event.facts.get("member_id")
         if not dry:
             problem = self.executor.editor_problem(automation, event)
             if problem:
                 await self._pause(automation, problem)
                 return self._log(automation, event, "paused", {"error": problem})
-            refusal = None if unlimited(automation, event) else self.limits.run_allowed(automation)
-            if refusal == "pause":
-                reason = f"It ran more than {model.LIMITS['runs_per_minute']} times in a minute, which looks like a loop."
-                await self._pause(automation, reason)
-                return self._log(automation, event, "paused", {"error": reason})
-            if refusal:
-                return self._log(automation, event, "skipped", {"error": refusal})
+        if limited and member_id is not None and self.limits.member_throttled(automation, member_id):
+            return None
         self.load_values(automation, event)
         passed, checks = (True, []) if skip_conditions else conditions_pass(rule, event.facts, self.now(), self.rng)
         if not passed:
             return self._log(automation, event, "skipped", {"conditions": checks}, dry=dry)
+        if limited:
+            refusal = self.limits.run_allowed(automation, member_id, loop_check=loop_check)
+            if refusal == "pause":
+                reason = f"It ran more than {model.LIMITS['runs_per_minute']} times in a minute, which looks like a loop."
+                await self._pause(automation, reason)
+                return self._log(automation, event, "paused", {"error": reason})
+            if refusal and not deciding:
+                return self._log(automation, event, "skipped", {"error": refusal})
         if not dry:
             self.limits.arm(automation, event.facts)
         return await self._steps(automation, event, rule["steps"], {"conditions": checks}, dry=dry)
@@ -468,6 +499,10 @@ class Engine:
         if problem:
             await self._pause(automation, problem)
             return self._log(automation, event, "paused", {"error": problem})
+        # The steps that waited are checked too: they may not be in the rule any more (audit F-82).
+        problem = self.executor.editor_problem({**automation, "rule": {**automation["rule"], "steps": steps}}, event)
+        if problem:
+            return self._log(automation, event, "skipped", {"error": f"The steps after the wait weren't run: {problem}"})
         self.load_values(automation, event)
         return await self._steps(automation, event, steps, {"resumed": True}, dry=False)
 
@@ -607,7 +642,7 @@ async def _flow_run(engine: Engine, step, automation, event, results, dry, rest,
 
 
 async def _flow_signal(engine: Engine, step, automation, event, results, dry, rest, text) -> None:
-    name, value = step["options"]["signal"], text(step["options"].get("value") or "")
+    name, value = step["options"]["signal"], _MENTION.sub("@\u200b\\1", text(step["options"].get("value") or ""))
     label = "Fire a signal"
     listeners = [a for a in store.listening(engine.storage_path, event.guild_id, "signal_received") if a["rule"]["trigger"]["options"].get("signal") == name]
     if dry:

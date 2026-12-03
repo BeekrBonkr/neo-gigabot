@@ -15,7 +15,7 @@ import pytest
 from cogs.automations import Automations, build_event
 from modfakes import Member, Role
 from test_automations_discord import setup_server
-from test_automations_engine import Clock, FakeExecutor, event, make_engine, rule
+from test_automations_engine import NOW, Clock, FakeExecutor, event, make_engine, rule
 from utils.automations import access, hooks, model, store
 from utils.automations.engine import Event, Text
 
@@ -30,7 +30,6 @@ def fails_condition_rule():
 
 # ---------- rate limits: counted before conditions ----------
 
-@pytest.mark.xfail(strict=True, reason="AUT-1: runs that fail their conditions count towards runs_per_minute and pause the automation")
 def test_members_can_pause_an_automation_with_messages_that_fail_its_conditions(storage):
     executor = FakeExecutor()
     engine = make_engine(storage, executor)
@@ -41,7 +40,6 @@ def test_members_can_pause_an_automation_with_messages_that_fail_its_conditions(
     assert store.get(storage, 1, saved["id"])["paused_reason"] == ""
 
 
-@pytest.mark.xfail(strict=True, reason="AUT-1: spamming a blocked command pauses the Block automation, then the command runs")
 def test_spamming_a_blocked_command_switches_the_block_off(storage):
     engine = make_engine(storage, FakeExecutor())
     store.save(storage, 1, "No memes", {"trigger": {"type": "command_before", "options": {}},
@@ -56,7 +54,6 @@ def test_spamming_a_blocked_command_switches_the_block_off(storage):
     assert all(r is not None for r in results), f"unblocked after {next(i for i, r in enumerate(results) if r is None)} uses"
 
 
-@pytest.mark.xfail(strict=True, reason="AUT-2: non-matching runs use up the server's hourly budget, so other automations stop")
 def test_non_matching_messages_use_up_the_servers_hourly_runs(storage):
     clock = Clock()
     executor = FakeExecutor()
@@ -72,7 +69,6 @@ def test_non_matching_messages_use_up_the_servers_hourly_runs(storage):
 
 # ---------- mentions and text ----------
 
-@pytest.mark.xfail(strict=True, reason="AUT-3: with ping_roles on, {message.content} lets any member ping @everyone and roles")
 def test_ping_roles_lets_message_content_ping_everyone(storage):
     bot, guild, channel, mod, sam, low, high = setup_server(storage)
     cog = Automations(bot)
@@ -84,7 +80,6 @@ def test_ping_roles_lets_message_content_ping_everyone(storage):
     assert not (mentions.everyone and "@everyone" in content), content
 
 
-@pytest.mark.xfail(strict=True, reason="AUT-7: names put into nicknames/thread/channel names keep Markdown backslashes")
 def test_a_nickname_from_member_name_gets_markdown_backslashes(storage):
     bot, guild, channel, mod, sam, low, high = setup_server(storage)
     cog = Automations(bot)
@@ -93,6 +88,49 @@ def test_a_nickname_from_member_name_gets_markdown_backslashes(storage):
     step = {"type": "set_nickname", "options": {"nickname": "{member.name}"}}
     asyncio.run(cog.executor.perform(step, e, {"id": 1, "name": "Nick"}, Text(e, random.Random())))
     assert sam.nick == "cool_guy", sam.nick
+
+
+def test_ping_roles_allows_only_what_the_step_itself_names(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    cog = Automations(bot)
+    message = NS(id=555, content="@here <@&2> <@123456789012345678>", attachments=[])
+    e = build_event("message_sent", guild, member=sam, channel=channel, message=message)
+    assert "@\u200bhere" in e.values["message.content"] and "<@\u200b123456789012345678>" in e.values["message.content"]
+    assert e.facts["content"] == message.content  # matching still sees what was written
+    step = send("@everyone <@&1> news: {message.content}", channel="70", ping_roles=True)
+    asyncio.run(cog.executor.perform(step, e, {"id": 1, "name": "News"}, Text(e, random.Random())))
+    _, _, mentions = channel.sent[0]
+    assert mentions.everyone is True and [r.id for r in mentions.roles] == [1] and mentions.users == [sam]
+    plain = send("news: {message.content}", channel="70", ping_roles=True)
+    asyncio.run(cog.executor.perform(plain, e, {"id": 1, "name": "News"}, Text(e, random.Random())))
+    _, _, mentions = channel.sent[1]
+    assert mentions.everyone is False and mentions.roles is False
+
+
+def test_a_signal_value_carries_no_mentions(storage):
+    executor = FakeExecutor()
+    engine = make_engine(storage, executor)
+    store.save(storage, 1, "Sender", rule(steps=[{"type": "fire_signal", "options": {"signal": "relay", "value": "{message.content}"}}]), 5)
+    store.save(storage, 1, "Receiver", rule("signal_received", options={"signal": "relay"}, steps=[send("got {signal.value}")]), 5)
+    asyncio.run(engine.process(event(content="@everyone hi")))
+    assert executor.done == [("send_message", "got @\u200beveryone hi")]
+
+
+def test_thread_and_channel_names_show_names_as_written_but_messages_stay_escaped(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    cog = Automations(bot)
+    sam.display_name = sam.name = "*star*_guy"
+    made = []
+
+    async def create_thread(name, reason=None):
+        made.append(name)
+
+    message = NS(id=555, content="hi", attachments=[], create_thread=create_thread)
+    e = build_event("message_sent", guild, member=sam, channel=channel, message=message)
+    asyncio.run(cog.executor.perform({"type": "create_thread", "options": {"name": "{member.name}'s thread"}}, e, {"id": 1, "name": "T"}, Text(e, random.Random())))
+    assert made == ["*star*_guy's thread"]
+    asyncio.run(cog.executor.perform(send("{member.name} said hi", channel="70"), e, {"id": 1, "name": "T"}, Text(e, random.Random())))
+    assert channel.sent[0][0] == "\\*star\\*\\_guy said hi"  # in a message, Markdown in a name is still shown as typed by escaping it
 
 
 def test_dm_and_ping_roles_off_never_let_member_text_ping(storage):
@@ -107,12 +145,41 @@ def test_dm_and_ping_roles_off_never_let_member_text_ping(storage):
 
 # ---------- who may have the bot do what ----------
 
-@pytest.mark.xfail(strict=True, reason="AUT-4: steps aimed at a channel never check the editor can see or act in it")
 def test_editor_problems_ignore_channels_the_editor_cannot_see(storage):
     bot, guild, channel, mod, sam, low, high = setup_server(storage)
     channel.permissions_for = lambda who: discord.Permissions.none() if who is mod else discord.Permissions.all()
     hidden = model.validate_rule({"trigger": {"type": "member_join"}, "steps": [send("posted by the bot", channel="70")]})
     assert access.editor_problems(guild, mod, hidden) != []
+
+
+def test_channel_steps_need_the_editors_own_permissions_in_that_channel(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    seen = discord.Permissions(view_channel=True, send_messages=True)
+    channel.permissions_for = lambda who: seen if who is mod else discord.Permissions.all()
+    post = model.validate_rule({"trigger": {"type": "member_join"}, "steps": [send("hi", channel="70")]})
+    assert access.editor_problems(guild, mod, post) == []
+    for step in ({"type": "lock", "options": {"channel": "70"}}, {"type": "purge", "options": {"channel": "70", "count": 5}},
+                 {"type": "rename_channel", "options": {"channel": "70", "name": "x"}}):
+        cleaned = model.validate_rule({"trigger": {"type": "member_join"}, "steps": [{"type": "if", "options": {}, "conditions": [
+            {"type": "chance", "options": {"percent": 50}}], "then": [step]}]})
+        problems = access.editor_problems(guild, mod, cleaned)
+        assert any("in #general" in p for p in problems), (step, problems)
+    # The server owner and administrators aren't held back by channel overrides.
+    guild.owner_id = mod.id
+    assert access.editor_problems(guild, mod, model.validate_rule({"trigger": {"type": "member_join"}, "steps": [
+        {"type": "lock", "options": {"channel": "70"}}]})) == []
+
+
+def test_posting_a_button_needs_the_editor_to_post_there(storage):
+    from cogs.automations import post_button
+    from utils.automations.engine import StepError
+
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    channel.permissions_for = lambda who: discord.Permissions.none() if who is mod else discord.Permissions.all()
+    saved = store.save(storage, guild.id, "Press", {"trigger": {"type": "button_pressed", "options": {"label": "Go"}}, "steps": [send("hi")]}, mod.id)
+    with pytest.raises(StepError, match="View Channel, Send Messages in #general"):
+        asyncio.run(post_button(saved, guild, channel, mod))
+    assert channel.sent == []
 
 
 def test_managed_and_default_roles_are_refused_on_save_and_at_run_time(storage):
@@ -128,6 +195,40 @@ def test_managed_and_default_roles_are_refused_on_save_and_at_run_time(storage):
             asyncio.run(cog.executor.perform(cleaned["steps"][0], e, {"id": 1, "name": "x"}, Text(e, random.Random())))
 
 
+def test_running_or_switching_on_needs_the_invokers_own_permissions(storage):
+    from modfakes import make_interaction, said
+    from test_automations_discord import welcome_rule
+
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    sam.roles.append(Role(5, "Helpers", 2, discord.Permissions(manage_guild=True)))  # may build, but can't give roles
+    cog = Automations(bot)
+    saved = store.save(storage, guild.id, "Welcome", welcome_rule(), mod.id)
+    interaction = make_interaction(guild, sam, channel)
+    asyncio.run(cog.test.callback(cog, interaction, "Welcome", True))
+    assert "Manage Roles" in said(interaction) and low not in sam.roles and channel.sent == []
+    store.set_enabled(storage, guild.id, saved["id"], False)
+    interaction = make_interaction(guild, sam, channel)
+    asyncio.run(cog.toggle.callback(cog, interaction, "Welcome"))
+    assert "Manage Roles" in said(interaction) and not store.get(storage, guild.id, saved["id"])["active"]
+    interaction = make_interaction(guild, mod, channel)  # the one who can still switches it on
+    asyncio.run(cog.toggle.callback(cog, interaction, "Welcome"))
+    assert store.get(storage, guild.id, saved["id"])["active"]
+
+
+def test_moderation_roles_only_go_out_from_triggers_only_staff_set_off(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    guild.owner_id = mod.id  # rank is not the question here
+    give_mods = {"type": "add_role", "options": {"role": "2"}}  # Mods: Manage Server and Manage Roles
+    for trigger in ("member_join", "message_sent", "button_pressed", "signal_received"):
+        options = {"signal_received": {"signal": "go"}, "button_pressed": {"label": "Go"}}.get(trigger, {})
+        cleaned = model.validate_rule({"trigger": {"type": trigger, "options": options}, "steps": [give_mods]})
+        assert access.editor_problems(guild, mod, cleaned) == ["Mods carries moderation permissions, so it can't be given out automatically."], trigger
+    staff = model.validate_rule({"trigger": {"type": "role_added", "options": {}}, "steps": [give_mods]})
+    assert access.editor_problems(guild, mod, staff) == []
+    take = model.validate_rule({"trigger": {"type": "member_join"}, "steps": [{"type": "remove_role", "options": {"role": "2"}}]})
+    assert access.editor_problems(guild, mod, take) == []
+
+
 def test_run_automation_cannot_reach_another_servers_automation(storage):
     executor = FakeExecutor()
     engine = make_engine(storage, executor)
@@ -140,7 +241,6 @@ def test_run_automation_cannot_reach_another_servers_automation(storage):
 
 # ---------- waits, loops and isolation ----------
 
-@pytest.mark.xfail(strict=True, reason="AUT-5: waits queued before an edit still run the old steps afterwards")
 def test_a_wait_runs_the_old_steps_after_the_automation_is_edited(storage):
     bot, guild, channel, mod, sam, low, high = setup_server(storage)
     cog = Automations(bot)
@@ -152,7 +252,26 @@ def test_a_wait_runs_the_old_steps_after_the_automation_is_edited(storage):
     assert all(content != "old step" for content, _, _ in channel.sent), channel.sent
 
 
-@pytest.mark.xfail(strict=True, reason="AUT-6: an exception in one automation (here a locked database) skips the others for that event")
+def test_renaming_keeps_waits_and_waiting_steps_are_checked_again(storage):
+    class Picky(FakeExecutor):
+        def editor_problem(self, automation, event):
+            kinds = {step["type"] for step in model.walk_steps(automation["rule"]["steps"])}
+            return "You need Kick Members for the steps of this automation." if "kick_member" in kinds else None
+
+    executor = Picky()
+    engine = make_engine(storage, executor)
+    later = {"trigger": {"type": "message_sent"}, "steps": [{"type": "wait", "options": {"seconds": 60}}, send("later")]}
+    saved = store.save(storage, 1, "Later", later, 5)
+    assert asyncio.run(engine.process(event()))[0]["status"] == "waiting"
+    store.save(storage, 1, "Later, renamed", later, 5, saved["id"])  # same steps: the wait stays
+    assert store.pending_count(storage, 1) == {saved["id"]: 1}
+    # A wait whose steps the rule no longer has (queued before this fix) is checked on its own.
+    due = store.take_due(storage, NOW + timedelta(days=1))[0]
+    result = asyncio.run(engine.resume(store.get(storage, 1, saved["id"]), event(), [{"type": "kick_member", "options": {}}]))
+    assert result["status"] == "skipped" and "Kick Members" in result["detail"]["error"] and executor.done == []
+    assert [step["options"]["content"] for step in due["steps"]] == ["later"]
+
+
 def test_one_automation_raising_stops_the_others_for_that_event(storage, monkeypatch):
     executor = FakeExecutor()
     engine = make_engine(storage, executor)
@@ -175,7 +294,6 @@ def test_one_automation_raising_stops_the_others_for_that_event(storage, monkeyp
     assert "Second" in calls
 
 
-@pytest.mark.xfail(strict=True, reason="AUT-9: a message the automation deleted reports as someone else's deletion")
 def test_a_message_the_bot_deleted_is_not_marked_as_its_own(storage):
     bot, guild, channel, mod, sam, low, high = setup_server(storage)
     cog = Automations(bot)
@@ -191,6 +309,44 @@ def test_a_message_the_bot_deleted_is_not_marked_as_its_own(storage):
     cog.engine.dispatch = seen.append
     asyncio.run(cog.on_message_delete(message))
     assert seen and seen[0].by_bot is True
+
+
+def test_a_member_the_automation_kicked_leaves_as_the_bots_own_doing(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    mod.roles.append(Role(7, "Kickers", 4, discord.Permissions(kick_members=True)))
+    cog = Automations(bot)
+    store.save(storage, guild.id, "Leave log", {"trigger": {"type": "member_leave"}, "steps": [send("left: {member.name}", channel="70")]}, mod.id)
+    e = build_event("member_join", guild, member=sam)
+    asyncio.run(cog.executor.perform({"type": "kick_member", "options": {"notify": False}}, e, {"id": 1, "name": "Kick", "updated_by": mod.id}, Text(e, random.Random())))
+    assert sam.kicked
+    seen = []
+    cog.engine.dispatch = seen.append
+    asyncio.run(cog.on_member_remove(sam))
+    asyncio.run(cog.on_member_remove(mod))  # someone else leaving is theirs
+    assert [e.by_bot for e in seen] == [True, False]
+
+
+def test_a_wait_that_fails_on_resume_is_logged_and_the_rest_still_run(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    cog = Automations(bot)
+    for name in ("First", "Second"):
+        store.save(storage, guild.id, name, {"trigger": {"type": "member_join"}, "steps": [
+            {"type": "wait", "options": {"seconds": 60}}, send(name, channel="70")]}, mod.id)
+    asyncio.run(cog.engine.process(build_event("member_join", guild, member=sam)))
+    real_restore = cog.restore_event
+
+    def restore(guild, saved):
+        if not getattr(restore, "failed", False):
+            restore.failed = True
+            raise KeyError("a saved event from an older version")
+        return real_restore(guild, saved)
+
+    cog.restore_event = restore
+    later = datetime.now(timezone.utc) + timedelta(minutes=5)
+    assert asyncio.run(cog.resume_due(later)) == 1
+    assert [content for content, _, _ in channel.sent] == ["Second"] and store.take_due(storage, later) == []
+    first = store.find(storage, guild.id, "First")
+    assert store.runs(storage, guild.id, first["id"], 1)[0]["status"] == "failed"
 
 
 def test_a_bot_actions_echo_loop_pauses_itself(storage):
@@ -237,6 +393,28 @@ def test_limits_hold_for_hand_written_json_the_editor_never_sends():
     assert "ban_member" not in model.STEPS and not any("ban" in key for key in model.STEPS)
 
 
-@pytest.mark.xfail(strict=True, reason="AUT-8: bot_actions is bool() of whatever arrives, so the string 'false' switches it on")
+def test_a_save_over_someone_elses_newer_save_is_refused(storage):
+    saved = store.save(storage, 1, "Shared", rule(steps=[send("first")]), 5)
+    opened = saved["updated_at"]
+    store.save(storage, 1, "Shared", rule(steps=[send("theirs")]), 6, saved["id"], expected_updated_at=opened)
+    with store.connect(storage) as connection:  # their save landed in a later second
+        connection.execute("UPDATE automations SET updated_at = '2099-01-01 00:00:00' WHERE id = ?", (saved["id"],))
+    with pytest.raises(store.AutomationConflict, match="Someone else changed this automation"):
+        store.save(storage, 1, "Shared", rule(steps=[send("mine")]), 5, saved["id"], expected_updated_at=opened)
+    assert store.get(storage, 1, saved["id"])["rule"]["steps"][0]["options"]["content"] == "theirs"
+    store.save(storage, 1, "Shared", rule(steps=[send("mine")]), 5, saved["id"])  # Discord saves without a version still work
+
+
+def test_one_name_per_server_even_past_the_check(storage):
+    store.save(storage, 1, "Welcome", rule(), 5)
+    with pytest.raises(store.AutomationError, match="already an automation called"):
+        store.save(storage, 1, "welcome", rule(), 5)
+    with store.connect(storage) as connection, pytest.raises(sqlite3.IntegrityError):
+        connection.execute("INSERT INTO automations (guild_id, name, rule, created_by, updated_by) VALUES (1, 'WELCOME', '{}', 5, 5)")
+    assert store.save(storage, 2, "Welcome", rule(), 5)["name"] == "Welcome"  # another server may use it
+
+
 def test_bot_actions_false_as_text_stays_off():
     assert model.validate_rule({**rule(), "bot_actions": "false"})["bot_actions"] is False
+    for raw, expected in (("true", False), (1, False), (True, True), (None, False)):
+        assert model.validate_rule({**rule(), "bot_actions": raw})["bot_actions"] is expected, raw
