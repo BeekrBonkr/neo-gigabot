@@ -92,6 +92,21 @@ def test_a_private_reply_can_never_go_to_the_channel_it_happened_in():
     assert "never goes to the channel it happened in" in reply_field["help"]
 
 
+def test_moderation_results_made_private_are_explained_not_refused():
+    """Audit follow-up to UX-21: warn, mute, unmute and kick answer privately
+    now. The builder explains it, and saving says so, but a rule that replies
+    "here" (as rules saved before did) still saves and runs."""
+    args = {"warn": {"user": "{member}", "reason": "x"}, "mute": {"user": "{member}", "duration": "10m"},
+            "unmute": {"user": "{member}"}, "kick": {"user": "{member}"}}
+    for name, given in args.items():
+        assert catalog.get(name)["private_reply"], name
+        cleaned = model.validate_rule(rule(step(name, given)))
+        assert cleaned["steps"][0]["options"]["reply"] == "here"
+        assert model.private_reply_notes(cleaned) == [f"/{name}: {catalog.PRIVATE_RESULT_NOTE}"]
+        assert model.private_reply_notes(model.validate_rule(rule(step(name, given, reply="dm")))) == []
+    assert model.private_reply_notes(model.validate_rule(rule(step("say", {"message": "hi"})))) == []
+
+
 # ---------- running: the stand-in interaction ----------
 
 class Probe(commands.Cog):

@@ -587,7 +587,7 @@ def _run_command_extras(step: dict[str, Any], trigger_type: str, where: str, cou
                 raise RuleError(str(exc), where=here) from None
         args[name] = text
     have = provides(trigger_type)
-    if spec.get("private_reply") and options.get("reply", "here") == "here":
+    if spec["name"] in commands.PRIVATE_REPLIES and options.get("reply", "here") == "here":
         raise RuleError(f"/{spec['name']}: {commands.PRIVATE_REPLY_NOTE}", where=f"{where}.reply")
     if options.get("reply") == "channel" and not options.get("reply_channel"):
         raise RuleError("Choose the channel for its reply.", where=f"{where}.reply_channel")
@@ -712,6 +712,21 @@ def dangers(rule: dict[str, Any]) -> list[str]:
         if warning and warning not in seen:
             seen.append(warning)
     return seen
+
+
+def private_reply_notes(rule: dict[str, Any]) -> list[str]:
+    """Shown on saving: commands whose private answer won't go "here" (see
+    commands.PRIVATE_RESULTS). Explained, not refused."""
+    from utils.automations import commands
+
+    notes = []
+    for step in walk_steps(rule.get("steps", [])):
+        name = (_command(step) or {}).get("name")
+        if name in commands.PRIVATE_RESULTS and step.get("options", {}).get("reply", "here") == "here":
+            note = f"/{name}: {commands.PRIVATE_RESULT_NOTE}"
+            if note not in notes:
+                notes.append(note)
+    return notes
 
 
 def permissions_needed(rule: dict[str, Any]) -> tuple[set[str], set[str]]:
