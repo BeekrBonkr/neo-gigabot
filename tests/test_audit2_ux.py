@@ -154,13 +154,21 @@ def test_poll_says_when_it_closes(server):
     assert "Invalid Duration" in said(interaction)
 
 
-@pytest.mark.xfail(strict=True, reason="UX-21: moderation replies such as 'Not Muted' are posted publicly in the channel")
 def test_moderation_status_replies_are_private(server):
     server.plain.is_timed_out = lambda: False
     interaction = make_interaction(server.guild, server.admin)
     asyncio.run(server.cog.unmute.callback(server.cog, interaction, server.plain))
     assert "Not Muted" in said(interaction)
     assert interaction.response.sent[0][1].get("ephemeral") is True
+
+    async def timeout(delta, reason=None):
+        pass
+
+    server.plain.timeout = timeout
+    for command, args in (("warn", ("spam",)), ("mute", ("10m",)), ("kick", ())):
+        interaction = make_interaction(server.guild, server.admin)
+        asyncio.run(getattr(server.cog, command).callback(server.cog, interaction, server.plain, *args))
+        assert interaction.response.sent[0][1].get("ephemeral") is True, command
 
 
 def test_tag_delete_asks_first(storage, server):

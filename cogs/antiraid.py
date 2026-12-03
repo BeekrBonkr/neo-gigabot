@@ -165,7 +165,7 @@ class AntiRaid(commands.Cog):
     @app_commands.checks.bot_has_permissions(kick_members=True)
     async def lockdown_on(self, interaction: discord.Interaction, minutes: app_commands.Range[int, 1, 1440] = 10) -> None:
         self.tracker.lock(interaction.guild.id, minutes)
-        await self.bot.embeds.success_interaction(interaction, "Lockdown Started", f"New members will be kicked for the next **{minutes} minute(s)**. End it with `/lockdown off`.")
+        await self.bot.embeds.success_interaction(interaction, "Lockdown Started", f"New members will be kicked for the next **{minutes} minute(s)**. End it with `/lockdown off`.", ephemeral=True)
         await self._alert(interaction.guild, "🛡️ Lockdown Started", f"Started by {interaction.user.mention} for {minutes} minute(s).")
 
     @lockdown.command(name="off", description="End the lockdown now.")
@@ -174,7 +174,7 @@ class AntiRaid(commands.Cog):
         if not self.tracker.unlock(interaction.guild.id):
             await self.bot.embeds.info_interaction(interaction, "No Lockdown", "The server isn't locked down.", ephemeral=True)
             return
-        await self.bot.embeds.success_interaction(interaction, "Lockdown Ended", "New members can join again.")
+        await self.bot.embeds.success_interaction(interaction, "Lockdown Ended", "New members can join again.", ephemeral=True)
         await self._alert(interaction.guild, "🛡️ Lockdown Ended", f"Ended by {interaction.user.mention}.")
 
     @lockdown.command(name="status", description="Show whether the server is locked down.")

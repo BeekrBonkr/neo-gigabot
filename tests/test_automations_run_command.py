@@ -283,8 +283,10 @@ def test_the_reply_goes_where_the_author_chose(storage, monkeypatch, reply):
     posted = {"here": [e for _, e, _ in channel.sent if e is not None and e.title == "Member Warned"],
               "channel": [p["embed"] for p in other.sent if p.get("embed") is not None and p["embed"].title == "Member Warned"],
               "dm": told}
+    # /warn's confirmation is private since UX-21 (the public record is the mod log),
+    # so a reply bound for the channel it happened in is held back
     for place, found in posted.items():
-        assert bool(found) == (place == reply), (place, found)
+        assert bool(found) == (place == reply != "here"), (place, found)
     assert result["detail"]["steps"][0]["result"].startswith("Ran /warn")
 
 

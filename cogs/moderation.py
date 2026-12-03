@@ -341,7 +341,7 @@ class Moderation(commands.Cog):
 
     async def _maybe_escalate_warning(self, interaction: discord.Interaction, user: discord.Member, warning_count: int) -> None:
         async def announce(title: str, description: str) -> None:
-            await self.bot.embeds.info_interaction(interaction, title, description)
+            await self.bot.embeds.info_interaction(interaction, title, description, ephemeral=True)
 
         await self.escalate_warning(interaction.guild, user, warning_count, announce)
 
@@ -473,7 +473,7 @@ class Moderation(commands.Cog):
             await self.bot.embeds.error_interaction(interaction, "Kick Failed", text, ephemeral=True)
             return
 
-        await self.bot.embeds.success_interaction(interaction, "Member Kicked", f"{user.mention} has been kicked.\nReason: {reason or 'No reason provided.'}")
+        await self.bot.embeds.success_interaction(interaction, "Member Kicked", f"{user.mention} has been kicked.\nReason: {reason or 'No reason provided.'}", ephemeral=True)
         await self._log_mod_action(
             interaction.guild, event="kick", title="👢 Member Kicked", color=self.bot.embeds.warning_color,
             target=user, moderator=interaction.user, reason=reason,
@@ -524,7 +524,7 @@ class Moderation(commands.Cog):
             await self.bot.embeds.error_interaction(interaction, "Ban Failed", text, ephemeral=True)
             return
 
-        await self.bot.embeds.success_interaction(interaction, "Member Banned", f"{user.mention} has been banned.\nReason: {reason or 'No reason provided.'}")
+        await self.bot.embeds.success_interaction(interaction, "Member Banned", f"{user.mention} has been banned.\nReason: {reason or 'No reason provided.'}", ephemeral=True)
         await self._log_mod_action(
             interaction.guild, event="ban", title="🔨 Member Banned", color=self.bot.embeds.error_color,
             target=user, moderator=interaction.user, reason=reason,
@@ -592,6 +592,7 @@ class Moderation(commands.Cog):
             "Member Temp-Banned",
             f"{user.mention} has been banned until {discord.utils.format_dt(unban_at, 'F')} "
             f"({discord.utils.format_dt(unban_at, 'R')}).\nReason: {reason or 'No reason provided.'}",
+            ephemeral=True,
         )
         await self._log_mod_action(
             interaction.guild, event="ban", title="🔨 Member Temp-Banned", color=self.bot.embeds.error_color,
@@ -627,7 +628,7 @@ class Moderation(commands.Cog):
         # Cancel any pending automatic unban so the loop doesn't try again later.
         remove_tempban(self.bot.storage_path, interaction.guild.id, user.id)
 
-        await self.bot.embeds.success_interaction(interaction, "Member Unbanned", f"{user} has been unbanned.")
+        await self.bot.embeds.success_interaction(interaction, "Member Unbanned", f"{user} has been unbanned.", ephemeral=True)
         await self._log_mod_action(
             interaction.guild, event="ban", title="🔓 Member Unbanned", color=self.bot.embeds.success_color,
             target=user, moderator=interaction.user, reason=reason,
@@ -686,13 +687,15 @@ class Moderation(commands.Cog):
         except discord.HTTPException:
             # The ban landed but lifting it didn't: say so, or the member stays banned without anyone knowing.
             await self.bot.embeds.warning_interaction(
-                interaction, "Softban Incomplete", f"{user.mention} was banned, but I couldn't lift the ban. Use `/unban {user.id}` to finish."
+                interaction, "Softban Incomplete", f"{user.mention} was banned, but I couldn't lift the ban. Use `/unban {user.id}` to finish.",
+                ephemeral=True,
             )
             return
 
         await self.bot.embeds.success_interaction(
             interaction, "Member Softbanned",
             f"{user.mention} was removed and {delete_message_days} day(s) of their messages deleted. They can rejoin.\nReason: {reason or 'No reason provided.'}",
+            ephemeral=True,
         )
         await self._log_mod_action(
             interaction.guild, event="kick", title="🧹 Member Softbanned", color=self.bot.embeds.warning_color,
@@ -772,7 +775,7 @@ class Moderation(commands.Cog):
             ),
             guild_id=interaction.guild.id,
         )
-        await self.bot.embeds.success_interaction(interaction, "Member Muted", f"{user.mention} has been muted for {duration}.")
+        await self.bot.embeds.success_interaction(interaction, "Member Muted", f"{user.mention} has been muted for {duration}.", ephemeral=True)
         await self._log_mod_action(
             interaction.guild, event="mute", title="🔇 Member Muted", color=self.bot.embeds.warning_color,
             target=user, moderator=interaction.user, reason=reason, duration=duration,
@@ -786,7 +789,7 @@ class Moderation(commands.Cog):
     @app_commands.guild_only()
     async def unmute(self, interaction: discord.Interaction, user: discord.Member, reason: app_commands.Range[str, 1, MAX_REASON_LENGTH] | None = None) -> None:
         if not user.is_timed_out():
-            await self.bot.embeds.info_interaction(interaction, "Not Muted", f"{user.mention} isn't currently muted.")
+            await self.bot.embeds.info_interaction(interaction, "Not Muted", f"{user.mention} isn't currently muted.", ephemeral=True)
             return
         if user.id != interaction.user.id and not self._invoker_outranks(interaction, user):
             await self.bot.embeds.error_interaction(interaction, "Not Allowed", "You can't unmute someone at or above your highest role.", ephemeral=True)
@@ -798,7 +801,7 @@ class Moderation(commands.Cog):
             await self.bot.embeds.error_interaction(interaction, "Unmute Failed", "I don't have permission to do that.", ephemeral=True)
             return
 
-        await self.bot.embeds.success_interaction(interaction, "Member Unmuted", f"{user.mention} has been unmuted.")
+        await self.bot.embeds.success_interaction(interaction, "Member Unmuted", f"{user.mention} has been unmuted.", ephemeral=True)
         await self._log_mod_action(
             interaction.guild, event="mute", title="🔊 Member Unmuted", color=self.bot.embeds.success_color,
             target=user, moderator=interaction.user, reason=reason,
@@ -833,7 +836,8 @@ class Moderation(commands.Cog):
             guild_id=interaction.guild.id,
         )
         await self.bot.embeds.success_interaction(
-            interaction, "Member Warned", f"{user.mention} has been warned.\nReason: {reason}\n\n({warning_count} total warning(s))"
+            interaction, "Member Warned", f"{user.mention} has been warned.\nReason: {reason}\n\n({warning_count} total warning(s))",
+            ephemeral=True,
         )
         await self._log_mod_action(
             interaction.guild, event="warn", title="⚠️ Member Warned", color=self.bot.embeds.warning_color,
@@ -1280,6 +1284,7 @@ class Moderation(commands.Cog):
                 + "\n\nThis cannot be undone.",
             ),
             view=view,
+            ephemeral=True,
         )
         view.message = await interaction.original_response()
         await view.wait()
