@@ -7,6 +7,7 @@ of a form are the same either way (utils/forms_service.py).
 from __future__ import annotations
 
 import logging
+import math
 import re
 import time
 from typing import Any
@@ -27,6 +28,7 @@ LOGGER = logging.getLogger(__name__)
 FORM_COLOR = discord.Color.blurple()
 BUTTON_ID = re.compile(r"gform:open:(?P<form_id>\d+)")
 PROGRESS_SECONDS = 30 * 60  # how long half-answered pages are kept between pop-ups
+BUTTON_COOLDOWN = 10.0  # seconds between one person's presses of an "Open form" button
 
 
 def label(text: str, limit: int) -> str:
@@ -49,8 +51,13 @@ class OpenFormButton(discord.ui.DynamicItem[discord.ui.Button], template=BUTTON_
 
     async def callback(self, interaction: discord.Interaction) -> None:
         cog = interaction.client.get_cog("Forms")
-        if cog is not None:
-            await cog.open(interaction, self.form_id)
+        if cog is None:
+            return
+        wait = cog.button_wait(interaction.user.id)
+        if wait > 0:
+            await cog.bot.embeds.error_interaction(interaction, "Slow Down", f"Wait {math.ceil(wait)} seconds before pressing this again.", ephemeral=True)
+            return
+        await cog.open(interaction, self.form_id)
 
 
 def form_message(bot: Any, form: dict[str, Any], message: dict[str, Any] | None = None) -> tuple[str | None, discord.Embed | None, discord.ui.View]:
@@ -288,6 +295,7 @@ class Forms(commands.Cog):
         self.bot = bot
         self.service = FormsService(bot)
         self._progress: dict[tuple[int, int], dict[str, Any]] = {}  # (user, form) -> pages answered so far
+        self._pressed: dict[int, float] = {}  # user -> when they last pressed an "Open form" button
 
     async def cog_load(self) -> None:
         self.bot.add_dynamic_items(OpenFormButton, CloseTicketButton, SolvedTicketButton, ReasonCloseButton)
@@ -334,6 +342,17 @@ class Forms(commands.Cog):
             return False
         settings = get_guild_settings(self.bot.storage_path, guild.id)
         return site_access.access_for(permissions, settings, is_owner=user.id == guild.owner_id)["forms"]["view"]
+
+    def button_wait(self, user_id: int) -> float:
+        """Seconds this person has to wait before an "Open form" button
+        answers them again (0 if it does now, and the press is counted)."""
+        now = time.monotonic()
+        for key in [key for key, at in self._pressed.items() if now - at >= BUTTON_COOLDOWN]:
+            del self._pressed[key]
+        if user_id in self._pressed:
+            return BUTTON_COOLDOWN - (now - self._pressed[user_id])
+        self._pressed[user_id] = now
+        return 0.0
 
     def saved(self, form_id: int, user_id: int) -> dict[str, Any]:
         now = time.monotonic()

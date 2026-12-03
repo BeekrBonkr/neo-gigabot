@@ -31,6 +31,7 @@ MAX_ANSWER, MAX_SHORT_ANSWER = 2000, 200
 MAX_OPTIONS, MAX_OPTION_TEXT = 25, 100
 MAX_ACTIONS, MAX_ACTION_TEXT = 10, 1000
 MAX_CHANNEL_ROLES = 5
+MAX_OPEN_TICKETS = 10  # the most open tickets a form can let one person have
 MAX_NOTE = 500
 
 SECTION = "section"
@@ -70,6 +71,7 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     "when_full": "close",  # or "rotate": the oldest response makes room
     "keep_days": 0,  # 0: until deleted
     "answered_in": WEBSITE,  # or DISCORD: answered in pop-ups in the Discord app, a page of up to five at a time
+    "ticket_limit": 1,  # how many open tickets (a channel or thread with buttons) one person can have from this form
     "ticket": False,  # a Discord form set up to open a private channel for each response (made with the Ticket type)
     "button_message": {},  # what was last posted above the form's button, offered again next time
     "actions": [],
@@ -260,6 +262,7 @@ def clean_options(value: Any, current: dict[str, Any] | None = None) -> dict[str
         "max_responses": _whole(merged["max_responses"], 0, MAX_RESPONSES_PER_FORM),
         "when_full": merged["when_full"] if merged["when_full"] in ("close", "rotate") else "close",
         "keep_days": _whole(merged["keep_days"], 0, 3650),
+        "ticket_limit": _whole(merged["ticket_limit"], 1, MAX_OPEN_TICKETS, 1),
     }
     for flag in ("multiple", "editable", "anonymous", "review", "notify_outcome"):
         options[flag] = merged[flag] is True or str(merged[flag]).lower() in ("1", "true", "on", "yes")
@@ -781,6 +784,15 @@ def ticket_in(storage_path: Path, channel_id: int) -> dict[str, Any] | None:
         row = connection.execute("SELECT * FROM form_responses WHERE thread_id = ? AND ticket_state != ? ORDER BY id DESC LIMIT 1",
                                  (int(channel_id), CLOSED)).fetchone()
     return _response(row) if row else None
+
+
+def open_tickets_of(storage_path: Path, form_id: int, user_id: int) -> list[dict[str, Any]]:
+    """This person's responses to a form whose thread or channel has not been closed."""
+    ensure_tables(storage_path)
+    with connect(storage_path) as connection:
+        rows = connection.execute("SELECT * FROM form_responses WHERE form_id = ? AND user_id = ? AND test = 0 AND thread_id IS NOT NULL AND ticket_state != ?",
+                                  (int(form_id), int(user_id), CLOSED)).fetchall()
+    return [_response(row) for row in rows]
 
 
 def open_tickets(storage_path: Path) -> list[dict[str, Any]]:

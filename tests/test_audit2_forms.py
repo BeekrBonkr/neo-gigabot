@@ -216,18 +216,71 @@ def test_withdraw_and_resubmit_does_not_replay_actions(storage):
     run(storage, scenario)
 
 
-@pytest.mark.xfail(strict=True, reason="FRM-3: no limit on open tickets per member; one member can open channels until the category/guild cap")
 def test_one_member_cannot_open_unlimited_ticket_channels(storage):
+    """FRM-3: one open ticket per member per form by default."""
     async def scenario(w, get, post):
         made = ticket_world(w)
         form_id = await make_ticket_form(w, post)
         service = service_for(w)
+        refusals = []
         for n in range(10):
             try:
                 await service.respond(w.guild, service.get(GUILD, form_id), ROBIN, "robin", {"q1": "A question", "q2": f"spam {n}"}, via="discord")
-            except forms.FormError:
-                pass
-        assert len(made) < 10, f"{len(made)} private channels opened by one member"
+            except forms.FormError as exc:
+                refusals.append(str(exc))
+        assert len(made) == 1, f"{len(made)} private channels opened by one member"
+        assert len(refusals) == 9 and "already have an open ticket" in refusals[0]
+        assert "already have an open ticket" in (await service.standing(w.guild, service.get(GUILD, form_id), ROBIN))["reason"]   # told before the pop-up
+        await service.respond(w.guild, service.get(GUILD, form_id), SAM, "sam", {"q1": "A question", "q2": "me too"}, via="discord")
+        assert len(made) == 2                                                                  # someone else still can
+
+    run(storage, scenario)
+
+
+def test_the_open_ticket_limit_is_a_form_setting_and_closed_or_deleted_tickets_free_it(storage):
+    async def scenario(w, get, post):
+        made = ticket_world(w)
+        form_id = await make_ticket_form(w, post)
+        service = service_for(w)
+        assert service.get(GUILD, form_id)["options"]["ticket_limit"] == 1
+        assert forms.clean_options({"ticket_limit": "99"})["ticket_limit"] == 10 and forms.clean_options({"ticket_limit": "0"})["ticket_limit"] == 1
+        status, _ = await post("forms", user_id=str(ADMIN), action="update", form_id=form_id, options={"ticket_limit": "2"})
+        assert status == 200 and service.get(GUILD, form_id)["options"]["ticket_limit"] == 2
+
+        async def answer(n):
+            await service.respond(w.guild, service.get(GUILD, form_id), ROBIN, "robin", {"q1": "A question", "q2": f"help {n}"}, via="discord")
+
+        await answer(1)
+        await answer(2)
+        with pytest.raises(forms.FormError, match="2 open tickets"):
+            await answer(3)
+        first = forms.responses_of(storage, form_id, ROBIN)[-1]
+        await service.close_ticket(w.guild, made[0], service.get(GUILD, form_id), first, w.people[STAFF])
+        await answer(3)                                                                        # a closed one no longer counts
+        del w.channels[made[1].id]                                                             # deleted by hand
+
+        async def fetch_channel(channel_id):
+            raise discord.NotFound(NS(status=404, reason="x"), "Unknown Channel")
+
+        w.guild.fetch_channel = fetch_channel
+        await answer(4)                                                                        # nor does one that is gone
+        assert len(made) == 4
+
+    run(storage, scenario)
+
+
+def test_the_open_form_button_has_a_cooldown_per_person(storage, monkeypatch):
+    from cogs import forms as forms_cog
+
+    clock = {"now": 100.0}
+    monkeypatch.setattr(forms_cog.time, "monotonic", lambda: clock["now"])
+
+    async def scenario(w, get, post):
+        cog = cog_for(w)
+        assert cog.button_wait(ROBIN) == 0
+        assert cog.button_wait(ROBIN) == pytest.approx(10.0) and cog.button_wait(SAM) == 0
+        clock["now"] += 10
+        assert cog.button_wait(ROBIN) == 0
 
     run(storage, scenario)
 

@@ -200,6 +200,9 @@ class FormsService:
         mine = forms.responses_of(self.storage, form["id"], user_id)
         if allowed:
             allowed, why = forms.can_respond(form, mine, forms.count_responses(self.storage, form["id"]))
+        if allowed:
+            why = await self.too_many_tickets(guild, form, user_id)
+            allowed = not why
         return {"available": True, "can_respond": allowed, "reason": why, "mine": mine}
 
     # ---------- answering ----------
@@ -236,6 +239,9 @@ class FormsService:
             allowed, why = forms.can_respond(form, forms.responses_of(self.storage, form["id"], user_id), forms.count_responses(self.storage, form["id"]))
             if not allowed:
                 raise FormError(why)
+            too_many = await self.too_many_tickets(guild, form, user_id)
+            if too_many:
+                raise FormError(too_many)
         new_id = forms.submit(self.storage, form, user_id, user_name, cleaned, test=test)
         response = forms.get_response(self.storage, guild.id, new_id)
         notified = await self.announce(guild, form, response)
@@ -284,6 +290,39 @@ class FormsService:
             await self.close_ticket(guild, channel, form, response, closer, "They withdrew their response.")
         except discord.HTTPException as exc:
             raise FormError("Discord refused to close your ticket, so your response was not withdrawn. Try again, or ask the staff.") from exc
+
+    async def too_many_tickets(self, guild: discord.Guild, form: dict[str, Any], user_id: int) -> str:
+        """Why this person can't open another ticket from this form ("" when
+        they can): they already have as many open as the form allows. A ticket
+        whose channel or thread was deleted by hand no longer counts."""
+        if self.ticket_action(form) is None:
+            return ""
+        limit = form["options"].get("ticket_limit") or 1
+        still_open = 0
+        for response in forms.open_tickets_of(self.storage, form["id"], user_id):
+            if await self._ticket_exists(guild, response):
+                still_open += 1
+        if still_open < limit:
+            return ""
+        if limit == 1:
+            return "You already have an open ticket from this form. Close it before opening another."
+        return f"You already have {still_open} open tickets from this form, the most it allows. Close one before opening another."
+
+    async def _ticket_exists(self, guild: discord.Guild, response: dict[str, Any]) -> bool:
+        """Whether the thread or channel of an open ticket is still there. One that is gone is marked closed."""
+        channel_id = int(response["thread_id"])
+        find = getattr(guild, "get_channel_or_thread", guild.get_channel)
+        if find(channel_id) is not None:
+            return True
+        try:
+            await guild.fetch_channel(channel_id)  # an archived thread is not in the cache
+            return True
+        except discord.NotFound:
+            forms.set_ticket_state(self.storage, response["id"], forms.CLOSED)
+            self.desk.channels.discard(channel_id)
+            return False
+        except discord.HTTPException:
+            return True  # can't tell right now: it still counts
 
     def who(self, form: dict[str, Any], response: dict[str, Any], *, mention: bool = True) -> str:
         if form["options"]["anonymous"]:
