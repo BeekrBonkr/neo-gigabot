@@ -15,7 +15,7 @@ import pytest
 from cogs.automations import Automations, build_event
 from modfakes import Member, Role
 from test_automations_discord import setup_server
-from test_automations_engine import Clock, FakeExecutor, event, make_engine, rule
+from test_automations_engine import NOW, Clock, FakeExecutor, event, make_engine, rule
 from utils.automations import access, hooks, model, store
 from utils.automations.engine import Event, Text
 
@@ -191,7 +191,6 @@ def test_run_automation_cannot_reach_another_servers_automation(storage):
 
 # ---------- waits, loops and isolation ----------
 
-@pytest.mark.xfail(strict=True, reason="AUT-5: waits queued before an edit still run the old steps afterwards")
 def test_a_wait_runs_the_old_steps_after_the_automation_is_edited(storage):
     bot, guild, channel, mod, sam, low, high = setup_server(storage)
     cog = Automations(bot)
@@ -201,6 +200,26 @@ def test_a_wait_runs_the_old_steps_after_the_automation_is_edited(storage):
     store.save(storage, guild.id, "Later", {"trigger": {"type": "member_join"}, "steps": [send("new step", channel="70")]}, mod.id, saved["id"])
     asyncio.run(cog.resume_due(datetime.now(timezone.utc) + timedelta(minutes=5)))
     assert all(content != "old step" for content, _, _ in channel.sent), channel.sent
+
+
+def test_renaming_keeps_waits_and_waiting_steps_are_checked_again(storage):
+    class Picky(FakeExecutor):
+        def editor_problem(self, automation, event):
+            kinds = {step["type"] for step in model.walk_steps(automation["rule"]["steps"])}
+            return "You need Kick Members for the steps of this automation." if "kick_member" in kinds else None
+
+    executor = Picky()
+    engine = make_engine(storage, executor)
+    later = {"trigger": {"type": "message_sent"}, "steps": [{"type": "wait", "options": {"seconds": 60}}, send("later")]}
+    saved = store.save(storage, 1, "Later", later, 5)
+    assert asyncio.run(engine.process(event()))[0]["status"] == "waiting"
+    store.save(storage, 1, "Later, renamed", later, 5, saved["id"])  # same steps: the wait stays
+    assert store.pending_count(storage, 1) == {saved["id"]: 1}
+    # A wait whose steps the rule no longer has (queued before this fix) is checked on its own.
+    due = store.take_due(storage, NOW + timedelta(days=1))[0]
+    result = asyncio.run(engine.resume(store.get(storage, 1, saved["id"]), event(), [{"type": "kick_member", "options": {}}]))
+    assert result["status"] == "skipped" and "Kick Members" in result["detail"]["error"] and executor.done == []
+    assert [step["options"]["content"] for step in due["steps"]] == ["later"]
 
 
 @pytest.mark.xfail(strict=True, reason="AUT-6: an exception in one automation (here a locked database) skips the others for that event")

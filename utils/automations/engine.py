@@ -495,6 +495,10 @@ class Engine:
         if problem:
             await self._pause(automation, problem)
             return self._log(automation, event, "paused", {"error": problem})
+        # The steps that waited are checked too: they may not be in the rule any more (audit F-82).
+        problem = self.executor.editor_problem({**automation, "rule": {**automation["rule"], "steps": steps}}, event)
+        if problem:
+            return self._log(automation, event, "skipped", {"error": f"The steps after the wait weren't run: {problem}"})
         self.load_values(automation, event)
         return await self._steps(automation, event, steps, {"resumed": True}, dry=False)
 

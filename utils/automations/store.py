@@ -207,9 +207,12 @@ def save(storage_path: Path, guild_id: int, name: Any, rule: Any, user_id: int, 
             )
             automation_id = int(cursor.lastrowid)
         else:
-            row = connection.execute("SELECT id FROM automations WHERE id = ? AND guild_id = ?", (int(automation_id), int(guild_id))).fetchone()
+            row = connection.execute("SELECT id, rule FROM automations WHERE id = ? AND guild_id = ?", (int(automation_id), int(guild_id))).fetchone()
             if row is None:
                 raise AutomationError("That automation no longer exists.")
+            if row["rule"] != json.dumps(cleaned):
+                # Runs waiting on the old steps don't go on with them (audit F-82).
+                connection.execute("DELETE FROM automation_pending WHERE automation_id = ?", (int(automation_id),))
             # Saving again is how a paused automation is fixed, so it clears the pause.
             connection.execute(
                 "UPDATE automations SET name = ?, rule = ?, schema_version = ?, updated_by = ?, updated_at = ?, paused_reason = ''"
