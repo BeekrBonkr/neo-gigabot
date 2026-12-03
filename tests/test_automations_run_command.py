@@ -107,6 +107,45 @@ def test_moderation_results_made_private_are_explained_not_refused():
     assert model.private_reply_notes(model.validate_rule(rule(step("say", {"message": "hi"})))) == []
 
 
+def test_saved_automations_follow_renamed_commands(storage):
+    """Audit follow-up: steps and command triggers saved with an old command
+    name are rewritten once at startup; the rules then still save."""
+    import json
+
+    from utils.automations import migrate_renames
+    from utils.db import write_transaction
+
+    store.ensure_tables(storage)
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    old = rule(step("lock", {"channel": "{channel}"}),
+               {"type": "if", "conditions": [{"type": "is_bot", "options": {"value": False}}],
+                "then": [step("unlock", {})], "otherwise": []},
+               trigger_options={"command": "music playlist", "result": "worked"})
+    sticky = rule(step("say", {"message": "hi"}), trigger="command_before", trigger_options={"command": "stickembed"})
+    with write_transaction(storage) as connection:
+        for name, candidate in (("Old lock", old), ("Old sticky", sticky)):
+            connection.execute(
+                "INSERT INTO automations (guild_id, name, enabled, rule, schema_version, created_by, updated_by, created_at, updated_at) "
+                "VALUES (?, ?, 1, ?, 1, ?, ?, '2026-11-01T00:00:00', '2026-11-01T00:00:00')",
+                (guild.id, name, json.dumps(candidate), mod.id, mod.id),
+            )
+    renamed = migrate_renames.migrate(storage)
+    assert len(renamed) == 2 and migrate_renames.migrate(storage) == []
+    saved = {a["name"]: a for a in store.list_for_guild(storage, guild.id)}
+    lock_rule = saved["Old lock"]["rule"]
+    assert lock_rule["steps"][0]["options"]["command"] == "lockchannel"
+    assert lock_rule["steps"][1]["then"][0]["options"]["command"] == "unlockchannel"
+    assert lock_rule["trigger"]["options"]["command"] == "playlist"
+    assert saved["Old sticky"]["rule"]["trigger"]["options"]["command"] == "sticky add"
+    assert saved["Old lock"]["updated_at"] == "2026-11-01T00:00:00"
+    assert model.validate_rule(lock_rule)
+
+    step_rule = rule(step("stickembed", {"message": "Read the rules"}))
+    assert migrate_renames.rename_in_rule(step_rule)
+    assert step_rule["steps"][0] == {"type": "run_command", "options": {"command": "sticky add"}, "args": {"message": "Read the rules", "embed": "true"}}
+    assert not migrate_renames.rename_in_rule(rule(step("music clear")))
+
+
 # ---------- running: the stand-in interaction ----------
 
 class Probe(commands.Cog):

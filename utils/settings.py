@@ -575,8 +575,38 @@ def sync_all_guild_settings(storage_path: Path) -> int:
 RENAMED_COMMANDS: dict[str, list[str]] = {
     "stick": ["sticky add"], "stickembed": ["sticky add"], "stickslow": ["sticky add"], "stickstop": ["sticky pause"],
     "stickstart": ["sticky resume"], "stickremove": ["sticky remove"], "getstickies": ["sticky list"],
-    "lock": ["lockchannel"], "unlock": ["unlockchannel"],
+    "lock": ["lockchannel"], "unlock": ["unlockchannel"], "resetq": ["music clear"],
 }
+# Renamed commands and groups by qualified name: an entry that is the old name,
+# or starts with it, takes the new one ("music playlist add" -> "playlist add").
+RENAMED_PREFIXES: dict[str, str] = {
+    **{old: new[0] for old, new in RENAMED_COMMANDS.items()},
+    "music playlist": "playlist", "music resetq": "music clear",
+}
+# Commands that were removed with no replacement (their settings moved to /settings).
+REMOVED_COMMANDS = frozenset({
+    "music musicdj", "music musicdjrole", "music musicdefaultvolume", "music autoplay",
+    "musicdj", "musicdjrole", "musicdefaultvolume", "autoplay",
+})
+
+
+def current_command_name(name: str) -> str | None:
+    """A stored command name as it is called now: renamed if it was renamed,
+    None if the command was removed, otherwise unchanged (lowercased)."""
+    name = " ".join(str(name).lower().split())
+    if name in REMOVED_COMMANDS:
+        return None
+    for old, new in RENAMED_PREFIXES.items():
+        if name == old or name.startswith(old + " "):
+            return new + name[len(old):]
+    return name
+
+
+CREATE_SETTINGS_MIGRATIONS_SQL = "CREATE TABLE IF NOT EXISTS settings_migrations (key TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+# /music used to hold the playlist commands, so a server that disabled all of
+# /music had disabled playlists too. Applied once (it can't tell apart a
+# server that later re-enabled /playlist on purpose).
+MUSIC_COVERS_PLAYLIST_KEY = "blocked-music-covers-playlist"
 
 
 def migrate_blocked_command_names(storage_path: Path, leaf_to_qualified: dict[str, list[str]]) -> int:
@@ -587,12 +617,18 @@ def migrate_blocked_command_names(storage_path: Path, leaf_to_qualified: dict[st
     which preserves the old matching behavior exactly (leaf-name matching
     blocked all of them); admins can then unblock the unintended ones
     individually from the dashboard. Entries containing a space are already
-    qualified and pass through; renamed commands (RENAMED_COMMANDS) get their
-    new names; unknown names are kept as-is. Returns the number of guild rows
-    rewritten."""
+    qualified and pass through; renamed commands (RENAMED_COMMANDS,
+    RENAMED_PREFIXES) get their new names, removed ones (REMOVED_COMMANDS)
+    are dropped; unknown names are kept as-is. Once, a list holding "music"
+    also gets "playlist" (MUSIC_COVERS_PLAYLIST_KEY). Returns the number of
+    guild rows rewritten."""
     ensure_settings_database(storage_path)
     with _connect(storage_path) as connection:
         rows = connection.execute("SELECT guild_id, data FROM guild_settings").fetchall()
+        connection.execute(CREATE_SETTINGS_MIGRATIONS_SQL)
+        music_covers_playlist = connection.execute(
+            "SELECT 1 FROM settings_migrations WHERE key = ?", (MUSIC_COVERS_PLAYLIST_KEY,)
+        ).fetchone() is None
 
     migrated = 0
     for row in rows:
@@ -606,10 +642,14 @@ def migrate_blocked_command_names(storage_path: Path, leaf_to_qualified: dict[st
         expanded: list[str] = []
         for name in blocked:
             name = str(name).lower()
-            if " " in name:
-                expanded.append(name)
-            else:
-                expanded.extend(leaf_to_qualified.get(name) or RENAMED_COMMANDS.get(name, [name]))
+            if " " not in name and name in leaf_to_qualified:
+                expanded.extend(leaf_to_qualified[name])
+                continue
+            current = current_command_name(name)
+            if current is not None:
+                expanded.append(current)
+        if music_covers_playlist and "music" in expanded:
+            expanded.append("playlist")
 
         new_blocked = sorted(set(expanded))
         if new_blocked != blocked:
@@ -617,6 +657,9 @@ def migrate_blocked_command_names(storage_path: Path, leaf_to_qualified: dict[st
             _upsert_guild_settings(storage_path, int(row["guild_id"]), data)
             migrated += 1
 
+    if music_covers_playlist:
+        with _connect(storage_path) as connection:
+            connection.execute("INSERT OR IGNORE INTO settings_migrations (key) VALUES (?)", (MUSIC_COVERS_PLAYLIST_KEY,))
     return migrated
 
 

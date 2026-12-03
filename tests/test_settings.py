@@ -202,6 +202,28 @@ def test_migrate_blocked_commands_expands_leaf_names(storage: Path) -> None:
     assert migrate_blocked_command_names(storage, mapping) == 0
 
 
+def test_migrate_blocked_commands_follows_renames_and_drops_removed_commands(storage: Path) -> None:
+    """Audit follow-up: /lock, the old sticky commands, /music playlist and
+    /music resetq take their new names; removed music commands are dropped;
+    a list holding all of /music also gets /playlist, once."""
+    update_guild_settings(storage, GUILD_ID, {"blocked_commands": [
+        "lock", "stickembed", "getstickies", "music playlist add", "music playlist", "music resetq",
+        "music musicdj", "musicdjrole", "music autoplay", "music", "ghost",
+    ]})
+    update_guild_settings(storage, GUILD_ID + 1, {"blocked_commands": ["resetq", "music savenow"]})
+    assert migrate_blocked_command_names(storage, {}) == 2
+    assert get_guild_settings(storage, GUILD_ID)["blocked_commands"] == [
+        "ghost", "lockchannel", "music", "music clear", "playlist", "playlist add", "sticky add", "sticky list",
+    ]
+    assert get_guild_settings(storage, GUILD_ID + 1)["blocked_commands"] == ["music clear", "music savenow"]
+    assert migrate_blocked_command_names(storage, {}) == 0
+
+    # Later, an admin turns /playlist back on but keeps /music off: the next start must not undo it.
+    update_guild_settings(storage, GUILD_ID, {"blocked_commands": ["music"]})
+    assert migrate_blocked_command_names(storage, {}) == 0
+    assert get_guild_settings(storage, GUILD_ID)["blocked_commands"] == ["music"]
+
+
 def test_is_bot_channel_defaults_to_true(storage: Path) -> None:
     assert is_bot_channel(storage, GUILD_ID, 42)
     update_guild_settings(storage, GUILD_ID, {"bot_channels": [42]})

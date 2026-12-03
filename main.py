@@ -151,6 +151,10 @@ class GigaBot(commands.Bot):
         migrated = migrate_blocked_command_names(self.storage_path, leaf_to_qualified)
         if migrated:
             self.logger.info("Migrated blocked-command lists to qualified names for %s guild(s)", migrated)
+        # Saved automations that run or watch a command by its old name (logs what it changed).
+        from utils.automations.migrate_renames import migrate as migrate_automation_command_names
+
+        migrate_automation_command_names(self.storage_path)
 
         await self.sync_commands_if_changed()
 
