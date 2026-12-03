@@ -948,6 +948,8 @@ class Automations(commands.Cog):
             update_guild_settings(self.bot.storage_path, guild.id, {"automations_enabled": True})
         names = {str(c.id): c.name for c in guild.channels} | {str(r.id): r.name for r in guild.roles}
         lines = [f"**{_plain(saved['name'])}** is on.", f"> {model.summary(rule, names)[:300]}"]
+        if not module_enabled(self.bot.storage_path, guild.id, MODULE):  # switched off on the website (audit UX-52)
+            lines[0] += " The Automations module is off in this server, so it won't run until that is on too."
         lines += [f"⚠️ {w}" for w in access.bot_warnings(guild, rule)]
         where = site_link(self.bot, "the website", f"/app/{guild.id}/automations/{saved['id']}")
         lines.append(f"Try it with `/automation test`, change it on {where}." if where else "Try it with `/automation test`.")
