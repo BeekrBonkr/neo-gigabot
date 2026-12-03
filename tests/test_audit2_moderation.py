@@ -170,6 +170,18 @@ def test_a_failed_removal_is_taken_back_by_dm(server, command):
     assert len(server.junior.dms) == 2 and "not" in server.junior.dms[1].description
 
 
+def test_a_mute_says_how_long_in_words_and_until_when(server):
+    """UX-42: the raw duration text is no longer echoed back."""
+    async def timeout(delta, reason=None):
+        pass
+
+    server.junior.timeout = timeout
+    interaction = make_interaction(server.guild, server.senior)
+    asyncio.run(Moderation.mute.callback(server.cog, interaction, server.junior, "1d12h"))
+    assert "1 day 12 hours" in said(interaction) and "<t:" in said(interaction)
+    assert "1 day 12 hours" in server.junior.dms[0].description
+
+
 def test_the_softban_notice_is_not_titled_kicked(server):
     async def ban(**kwargs):
         pass

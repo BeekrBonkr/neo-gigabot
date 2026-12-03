@@ -93,7 +93,7 @@ class Stickies(commands.Cog):
         except store.StickyError as exc:
             await self.bot.embeds.error_interaction(interaction, "Not Stuck", str(exc), ephemeral=True)
             return
-        await interaction.response.send_message("✅ Stuck. Use `/sticky pause` to pause it or `/sticky remove` to delete it.", ephemeral=True)
+        await self.bot.embeds.success_interaction(interaction, "Sticky Added", "Use `/sticky pause` to pause it or `/sticky remove` to delete it.", ephemeral=True)
         await self.post(interaction.channel, sticky)
 
     @sticky.command(name="edit", description="Change this channel's sticky: its text, or how it is posted.")
@@ -123,9 +123,9 @@ class Stickies(commands.Cog):
             return
         if not current["active"]:
             store.set_active(self.bot.storage_path, interaction.channel.id, False)  # an edit doesn't resume a paused sticky
-            await interaction.response.send_message("✅ Changed. It stays paused until `/sticky resume`.", ephemeral=True)
+            await self.bot.embeds.success_interaction(interaction, "Sticky Changed", "It stays paused until `/sticky resume`.", ephemeral=True)
             return
-        await interaction.response.send_message("✅ Changed.", ephemeral=True)
+        await self.bot.embeds.success_interaction(interaction, "Sticky Changed", "The new version is at the bottom of the channel.", ephemeral=True)
         await self.post(interaction.channel, sticky)
 
     @sticky.command(name="pause", description="Pause the sticky in this channel. /sticky resume brings it back.")
@@ -135,7 +135,7 @@ class Stickies(commands.Cog):
         if sticky is None:
             await self.bot.embeds.error_interaction(interaction, "No Sticky", "There is no sticky in this channel.", ephemeral=True)
             return
-        await interaction.response.send_message("✅ Paused. The message is kept; `/sticky resume` restarts it.", ephemeral=True)
+        await self.bot.embeds.success_interaction(interaction, "Sticky Paused", "The message is kept; `/sticky resume` restarts it.", ephemeral=True)
 
     @sticky.command(name="resume", description="Restart this channel's paused sticky with its previous message.")
     @app_commands.checks.has_permissions(manage_messages=True)
@@ -144,7 +144,7 @@ class Stickies(commands.Cog):
         if sticky is None:
             await self.bot.embeds.error_interaction(interaction, "No Sticky", "There is no sticky in this channel. Create one with `/sticky add`.", ephemeral=True)
             return
-        await interaction.response.send_message("✅ Resumed.", ephemeral=True)
+        await self.bot.embeds.success_interaction(interaction, "Sticky Resumed", "It is back at the bottom of the channel.", ephemeral=True)
         await self.post(interaction.channel, sticky)
 
     @sticky.command(name="remove", description="Stop and delete the sticky in this channel.")
@@ -160,7 +160,7 @@ class Stickies(commands.Cog):
                 await interaction.channel.get_partial_message(sticky["last_message_id"]).delete()
             except discord.HTTPException:
                 pass
-        await interaction.response.send_message("✅ Removed.", ephemeral=True)
+        await self.bot.embeds.success_interaction(interaction, "Sticky Removed", "The sticky in this channel is gone.", ephemeral=True)
 
     @sticky.command(name="list", description="List the stickies in this server.")
     @app_commands.checks.has_permissions(manage_messages=True)

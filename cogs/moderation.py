@@ -13,7 +13,7 @@ from utils.checks import may_manage_channel, server_permissions
 from utils.automations import hooks
 from utils.cases import add_case, count_cases
 from utils.website import site_link
-from utils.durations import parse_duration
+from utils.durations import format_duration, parse_duration
 from utils.tempbans import add_tempban, due_tempbans, remove_tempban
 from utils.settings import (
     dm_on_mod_action_enabled,
@@ -576,7 +576,7 @@ class Moderation(commands.Cog):
         try:
             await self._ban(
                 interaction, user, member,
-                reason=f"Tempban ({duration}) by {interaction.user} ({interaction.user.id}): {reason or 'No reason provided.'}",
+                reason=f"Tempban ({format_duration(delta)}) by {interaction.user} ({interaction.user.id}): {reason or 'No reason provided.'}",
                 delete_message_seconds=delete_message_days * 86400,
             )
         except discord.HTTPException as error:
@@ -596,7 +596,7 @@ class Moderation(commands.Cog):
         )
         await self._log_mod_action(
             interaction.guild, event="ban", title="🔨 Member Temp-Banned", color=self.bot.embeds.error_color,
-            target=user, moderator=interaction.user, reason=reason, duration=duration,
+            target=user, moderator=interaction.user, reason=reason, duration=format_duration(delta),
         )
 
     @app_commands.command(name="unban", description="Unban a user by their ID.")
@@ -762,6 +762,7 @@ class Moderation(commands.Cog):
             )
             return
 
+        until = discord.utils.utcnow() + delta
         try:
             await user.timeout(delta, reason=f"By {interaction.user} ({interaction.user.id}): {reason or 'No reason provided.'}")
         except discord.Forbidden:
@@ -771,14 +772,19 @@ class Moderation(commands.Cog):
         await self._try_dm(
             user,
             self.bot.embeds.warning_embed(
-                "You Were Muted", f"You were muted in **{interaction.guild.name}** for {duration}.\nReason: {reason or 'No reason provided.'}"
+                "You Were Muted",
+                f"You were muted in **{interaction.guild.name}** for {format_duration(delta)}, until {discord.utils.format_dt(until, 'F')}.\n"
+                f"Reason: {reason or 'No reason provided.'}",
             ),
             guild_id=interaction.guild.id,
         )
-        await self.bot.embeds.success_interaction(interaction, "Member Muted", f"{user.mention} has been muted for {duration}.", ephemeral=True)
+        await self.bot.embeds.success_interaction(
+            interaction, "Member Muted", f"{user.mention} has been muted for {format_duration(delta)} (until {discord.utils.format_dt(until, 'R')}).",
+            ephemeral=True,
+        )
         await self._log_mod_action(
             interaction.guild, event="mute", title="🔇 Member Muted", color=self.bot.embeds.warning_color,
-            target=user, moderator=interaction.user, reason=reason, duration=duration,
+            target=user, moderator=interaction.user, reason=reason, duration=format_duration(delta),
         )
 
     @app_commands.command(name="unmute", description="Remove an active mute from a member.")

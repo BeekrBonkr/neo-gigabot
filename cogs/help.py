@@ -406,6 +406,7 @@ class Help(commands.Cog):
             # the channel. The channel itself may also be unwritable (the bot was
             # mentioned somewhere it lacks Send Messages), which is nothing to
             # trace - there's simply nowhere left to answer.
+            embed.set_footer(text="Everyone in this channel can see this menu. It removes itself shortly.")
             try:
                 sent = await message.channel.send(
                     "*(Your DMs look closed, so here's the help menu - it'll clean itself up shortly.)*",
