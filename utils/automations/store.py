@@ -105,6 +105,12 @@ def ensure_tables(storage_path: Path) -> None:
         columns = {row[1] for row in connection.execute("PRAGMA table_info(automations)")}
         if "limit_exempt" not in columns:  # tables made before the column existed
             connection.execute("ALTER TABLE automations ADD COLUMN limit_exempt INTEGER NOT NULL DEFAULT 0")
+        # Drafts (2026-12-03): what the editor saved without publishing, next to the rule that runs.
+        # published = 0 for an automation that only ever had a draft (its rule is that draft, cleaned, and never runs).
+        for column, kind in (("draft_rule", "TEXT NOT NULL DEFAULT ''"), ("draft_updated_at", "TEXT NOT NULL DEFAULT ''"),
+                             ("published", "INTEGER NOT NULL DEFAULT 1")):
+            if column not in columns:
+                connection.execute(f"ALTER TABLE automations ADD COLUMN {column} {kind}")
         try:  # one name per server, also when two saves race (audit F-109)
             connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS automations_guild_name ON automations (guild_id, name COLLATE NOCASE)")
         except sqlite3.IntegrityError:
@@ -121,6 +127,14 @@ def _entry(row) -> dict[str, Any]:
     entry["enabled"] = bool(entry["enabled"])
     entry["active"] = entry["enabled"] and not entry["paused_reason"]
     entry["limit_exempt"] = bool(entry.get("limit_exempt"))
+    entry["published"] = bool(entry.get("published", 1))
+    try:
+        entry["draft"] = json.loads(entry["draft_rule"]) if entry.get("draft_rule") else None
+    except ValueError:
+        entry["draft"] = None
+    entry.pop("draft_rule", None)
+    entry["draft_updated_at"] = entry.get("draft_updated_at") or ""
+    entry["version"] = max(entry.get("updated_at") or "", entry["draft_updated_at"])  # changes on every save, draft or not
     return entry
 
 
@@ -228,28 +242,114 @@ def _save_locked(storage_path: Path, guild_id: int, name: str, cleaned: dict[str
             if count >= limit and not bypass_limit:
                 raise AutomationError(f"This server already has {limit} automations. Delete one first.")
             cursor = connection.execute(
-                "INSERT INTO automations (guild_id, name, enabled, rule, schema_version, created_by, updated_by, limit_exempt, created_at, updated_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO automations (guild_id, name, enabled, rule, schema_version, created_by, updated_by, limit_exempt, created_at, updated_at, published)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
                 (int(guild_id), name, 1 if enabled is None else int(bool(enabled)), json.dumps(cleaned), model.SCHEMA_VERSION,
                  int(user_id), int(user_id), int(bool(limit_exempt)), now, now),
             )
             automation_id = int(cursor.lastrowid)
         else:
-            row = connection.execute("SELECT id, rule, updated_at FROM automations WHERE id = ? AND guild_id = ?", (int(automation_id), int(guild_id))).fetchone()
+            row = connection.execute("SELECT id, rule, updated_at, draft_updated_at FROM automations WHERE id = ? AND guild_id = ?",
+                                     (int(automation_id), int(guild_id))).fetchone()
             if row is None:
                 raise AutomationError("That automation no longer exists.")
-            if expected_updated_at is not None and str(expected_updated_at) != row["updated_at"]:
+            if expected_updated_at is not None and str(expected_updated_at) not in (row["updated_at"], max(row["updated_at"], row["draft_updated_at"] or "")):
                 raise AutomationConflict("Someone else changed this automation since you opened it. Reload the page to see their version, then make your changes again.")
             if row["rule"] != json.dumps(cleaned):
                 # Runs waiting on the old steps don't go on with them (audit F-82).
                 connection.execute("DELETE FROM automation_pending WHERE automation_id = ?", (int(automation_id),))
             # Saving again is how a paused automation is fixed, so it clears the pause.
             connection.execute(
-                "UPDATE automations SET name = ?, rule = ?, schema_version = ?, updated_by = ?, updated_at = ?, paused_reason = ''"
+                "UPDATE automations SET name = ?, rule = ?, schema_version = ?, updated_by = ?, updated_at = ?, paused_reason = '', draft_rule = '', draft_updated_at = '', published = 1"
                 + (", enabled = ?" if enabled is not None else "") + " WHERE id = ?",
                 (name, json.dumps(cleaned), model.SCHEMA_VERSION, int(user_id), now, *((int(bool(enabled)),) if enabled is not None else ()), int(automation_id)),
             )
     return int(automation_id)
+
+
+MAX_DRAFT_BYTES = 200_000
+
+
+def save_draft(storage_path: Path, guild_id: int, name: Any, rule: Any, user_id: int, automation_id: int | None = None,
+               *, expected_version: str | None = None) -> dict[str, Any]:
+    """Keep what the editor has, finished or not, without changing what runs.
+    A new automation is made switched off and unpublished. The draft is kept as
+    sent (only its size is capped) so nothing typed is lost; it is checked when
+    it is shown and when it is published. Whoever saves a draft doesn't become
+    the person the automation runs as: only publishing does that."""
+    from utils.automations import graph
+
+    name = clean_name(name)
+    if not isinstance(rule, dict):
+        raise model.RuleError("An automation must be a JSON object.")
+    draft = graph.ensure_v2(rule)
+    text = json.dumps(draft)
+    if len(text) > MAX_DRAFT_BYTES:
+        raise AutomationError("This draft is too big to keep.")
+    cleaned, _problems = graph.check(draft)
+    ensure_tables(storage_path)
+    now = _iso(datetime.now(timezone.utc))
+    try:
+        with write_transaction(storage_path) as connection:
+            clash = connection.execute("SELECT id FROM automations WHERE guild_id = ? AND name = ? COLLATE NOCASE AND id != ?",
+                                       (int(guild_id), name, int(automation_id or 0))).fetchone()
+            if clash:
+                raise AutomationError(f"There is already an automation called \"{name}\".")
+            if automation_id is None:
+                count = connection.execute("SELECT COUNT(*) FROM automations WHERE guild_id = ?", (int(guild_id),)).fetchone()[0]
+                limit = model.LIMITS["automations_per_guild"]
+                if count >= limit:
+                    raise AutomationError(f"This server already has {limit} automations. Delete one first.")
+                cursor = connection.execute(
+                    "INSERT INTO automations (guild_id, name, enabled, rule, schema_version, created_by, updated_by, created_at, updated_at,"
+                    " draft_rule, draft_updated_at, published) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+                    (int(guild_id), name, json.dumps(cleaned), model.SCHEMA_VERSION, int(user_id), int(user_id), now, now, text, now))
+                automation_id = int(cursor.lastrowid)
+            else:
+                row = connection.execute("SELECT updated_at, draft_updated_at, published FROM automations WHERE id = ? AND guild_id = ?",
+                                         (int(automation_id), int(guild_id))).fetchone()
+                if row is None:
+                    raise AutomationError("That automation no longer exists.")
+                version = max(row["updated_at"], row["draft_updated_at"] or "")
+                if expected_version is not None and str(expected_version) != version:
+                    raise AutomationConflict("Someone else changed this automation since you opened it. Reload the page to see their version, then make your changes again.")
+                if row["published"]:
+                    connection.execute("UPDATE automations SET name = ?, draft_rule = ?, draft_updated_at = ? WHERE id = ?",
+                                       (name, text, now, int(automation_id)))
+                else:  # never published: the draft is all there is
+                    connection.execute("UPDATE automations SET name = ?, rule = ?, draft_rule = ?, draft_updated_at = ? WHERE id = ?",
+                                       (name, json.dumps(cleaned), text, now, int(automation_id)))
+    except sqlite3.IntegrityError:
+        raise AutomationError(f"There is already an automation called \"{name}\".") from None
+    _drop_index(storage_path)
+    return get(storage_path, guild_id, automation_id)
+
+
+def discard_draft(storage_path: Path, guild_id: int, automation_id: int) -> dict[str, Any] | None:
+    """Forget the draft and go back to the published version."""
+    entry = get(storage_path, guild_id, automation_id)
+    if entry is None:
+        return None
+    if not entry["published"]:
+        raise AutomationError("This automation was never published, so there is nothing to go back to. Delete it instead.")
+    with connect(storage_path) as connection:
+        connection.execute("UPDATE automations SET draft_rule = '', draft_updated_at = '' WHERE id = ?", (int(automation_id),))
+    return get(storage_path, guild_id, automation_id)
+
+
+def unfinished(entry: dict[str, Any]) -> str | None:
+    """Why this automation can't be switched on (never published, or its rule
+    has an error), or None."""
+    from utils.automations import graph
+
+    if not entry.get("published", True):
+        return "It is still a draft. Publish it first (it has to be finished for that)."
+    try:
+        _cleaned, problems = graph.check(entry["rule"])
+    except model.RuleError as exc:
+        return str(exc)
+    errors = [p for p in problems if p["level"] == "error"]
+    return f"It isn't finished: {errors[0]['message']}" if errors else None
 
 
 def variable_names(rule: dict[str, Any]) -> set[str]:
@@ -401,8 +501,14 @@ def pending_count(storage_path: Path, guild_id: int) -> dict[int, int]:
 
 
 def set_enabled(storage_path: Path, guild_id: int, automation_id: int, enabled: bool) -> dict[str, Any] | None:
-    """Switch on or off. Switching on also clears a pause."""
+    """Switch on or off. Switching on also clears a pause. Raises
+    AutomationError when it can't be switched on (see unfinished)."""
     ensure_tables(storage_path)
+    if enabled:
+        entry = get(storage_path, guild_id, automation_id)
+        reason = unfinished(entry) if entry else None
+        if reason:
+            raise AutomationError(reason)
     with connect(storage_path) as connection:
         cursor = connection.execute(
             "UPDATE automations SET enabled = ?" + (", paused_reason = ''" if enabled else "") + " WHERE id = ? AND guild_id = ?",

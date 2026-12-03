@@ -14,7 +14,7 @@ from typing import Any
 import discord
 from aiohttp import web
 
-from utils.automations import access, model, store, templates
+from utils.automations import access, graph, model, store, templates
 from utils.automations import commands as command_catalog
 from utils.automations.engine import Engine
 from utils.automations.variables import available
@@ -52,6 +52,8 @@ class AutomationRoutes:
             "updated_by": str(entry["updated_by"]), "updated_by_name": editor.display_name if editor else None,
             "created_at": entry["created_at"], "updated_at": entry["updated_at"],
             "stats": stats.get(entry["id"], {"last": None, "today": 0, "failed": 0}),
+            "published": entry["published"], "draft": entry["draft"], "draft_updated_at": entry["draft_updated_at"], "version": entry["version"],
+            "unfinished": store.unfinished(entry),
         }
 
     async def h_automation_catalog(self, request: web.Request) -> web.Response:
@@ -89,6 +91,10 @@ class AutomationRoutes:
             raise self.Error(404, "That automation no longer exists.")
         names = self._names(guild)
         view = self._automation_view(guild, entry, store.run_stats(self.storage, guild.id), names)
+        try:  # what the editor opens (the draft if there is one), with its problems listed by node
+            view["problems"] = graph.check(entry["draft"] or entry["rule"])[1]
+        except model.RuleError as exc:
+            view["problems"] = [{"level": "error", "message": str(exc), "node": None, "field": None}]
         view["runs"] = store.runs(self.storage, guild.id, entry["id"], int(request.query.get("runs", "100")) if is_digits(request.query.get("runs", "100")) else 100)
         return web.json_response({"automation": view, "module_on": module_enabled(self.storage, guild.id, "automations")})
 
@@ -125,8 +131,23 @@ class AutomationRoutes:
                 raise self.Error(400, str(exc), field="name") from None
             if first and automation_id is None and not get_guild_settings(self.storage, guild.id).get("automations_enabled"):
                 update_guild_settings(self.storage, guild.id, {"automations_enabled": True})  # building the first one is setting the module up
-            return web.json_response({"ok": True, "detail": f"{'Saved' if before else 'Created'} the automation {saved['name']}", "id": saved["id"],
+            return web.json_response({"ok": True, "detail": f"{'Published' if before else 'Created'} the automation {saved['name']}", "id": saved["id"],
+                                      "version": saved["version"],
                                       "warnings": access.bot_warnings(guild, rule) + model.private_reply_notes(rule), "before": before})
+        if action == "draft":
+            # Saving unfinished work: nothing that runs changes, so only building rights are needed (checked above).
+            try:
+                saved = store.save_draft(self.storage, guild.id, body.get("name"), body.get("rule"), member.id, automation_id,
+                                         expected_version=str(body["version"]) if automation_id and body.get("version") else None)
+            except store.AutomationConflict as exc:
+                raise self.Error(409, str(exc)) from None
+            except model.RuleError as exc:
+                raise self.Error(400, str(exc), field=exc.where) from None
+            except store.AutomationError as exc:
+                raise self.Error(400, str(exc), field="name") from None
+            problems = graph.check(saved["draft"] or saved["rule"])[1]
+            return web.json_response({"ok": True, "detail": f"Saved a draft of {saved['name']}", "id": saved["id"], "version": saved["version"],
+                                      "problems": problems, "published": saved["published"]})
         if action == "dryrun":
             rule = self._rule_or_error(body.get("rule"))
             from cogs.automations import DiscordExecutor, sample_event  # the cog module is loaded by then; imported here to keep the import order free
@@ -151,6 +172,12 @@ class AutomationRoutes:
         entry = store.get(self.storage, guild.id, automation_id)
         if entry is None:
             raise self.Error(404, "That automation no longer exists.")
+        if action == "discard_draft":
+            try:
+                store.discard_draft(self.storage, guild.id, automation_id)
+            except store.AutomationError as exc:
+                raise self.Error(409, str(exc)) from None
+            return web.json_response({"ok": True, "detail": f"Went back to the published version of {entry['name']}"})
         if action == "toggle":
             turn_on = bool(body.get("enabled", not entry["active"]))
             if turn_on:
@@ -158,7 +185,10 @@ class AutomationRoutes:
                 problem = access.runtime_problem(self.storage, guild, entry) or next(iter(access.editor_problems(guild, member, entry["rule"])), None)
                 if problem:
                     raise self.Error(409, problem)
-            store.set_enabled(self.storage, guild.id, automation_id, turn_on)
+            try:
+                store.set_enabled(self.storage, guild.id, automation_id, turn_on)
+            except store.AutomationError as exc:
+                raise self.Error(409, str(exc)) from None
             return web.json_response({"ok": True, "detail": f"Switched {entry['name']} {'on' if turn_on else 'off'}"})
         if action == "post_button":
             if entry["rule"]["trigger"]["type"] != "button_pressed":

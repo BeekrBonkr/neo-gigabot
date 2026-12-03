@@ -1019,7 +1019,11 @@ class Automations(commands.Cog):
             if problem:
                 await self.bot.embeds.error_interaction(interaction, "Can't Switch On", problem, ephemeral=True)
                 return
-        store.set_enabled(self.bot.storage_path, interaction.guild.id, entry["id"], turn_on)
+        try:
+            store.set_enabled(self.bot.storage_path, interaction.guild.id, entry["id"], turn_on)
+        except store.AutomationError as exc:
+            await self.bot.embeds.error_interaction(interaction, "Can't Switch On", str(exc), ephemeral=True)
+            return
         note = "" if module_enabled(self.bot.storage_path, interaction.guild.id, MODULE) else "\nThe Automations module is off in this server, so it won't run until that is on too."
         await self.bot.embeds.success_interaction(
             interaction, "Automation Switched", f"**{_plain(entry['name'])}** is now {'on' if turn_on else 'off'}.{note}", ephemeral=True)
