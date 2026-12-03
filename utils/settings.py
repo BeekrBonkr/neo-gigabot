@@ -8,6 +8,7 @@ from typing import Any
 import yaml
 
 from utils.db import connect as _db_connect
+from utils.db import write_transaction
 from utils import site_access
 
 DEFAULT_GUILD_SETTINGS: dict[str, Any] = {
@@ -483,15 +484,33 @@ def update_guild_settings(
     guild_id: int | str,
     patch: dict[str, Any],
 ) -> dict[str, Any]:
-    current = get_guild_settings(storage_path, guild_id)
-    updated = apply_patch(current, patch)
-    # Setting a module up (choosing its channel, say) turns it on.
-    for flag, triggers in MODULE_TRIGGERS.items():
-        if flag not in patch and any(_in_use(patch.get(key)) for key in triggers if key in patch):
-            updated[flag] = True
-    updated = sync_command_modules(current, updated)
-    save_guild_settings(storage_path, guild_id, updated)
-    return get_guild_settings(storage_path, guild_id)
+    """Apply `patch` to a server's settings. The read and the write happen in
+    one BEGIN IMMEDIATE transaction, from the database rather than the cache,
+    so two callers (threads, scripts, the panel bridge) never lose each
+    other's changes."""
+    defaults = get_default_settings(storage_path)
+    ensure_settings_database(storage_path)
+    with write_transaction(storage_path) as connection:
+        row = connection.execute("SELECT data FROM guild_settings WHERE guild_id = ?", (int(guild_id),)).fetchone()
+        current = sync_with_default(derive_module_flags(_deserialize(row["data"])), defaults) if row else deepcopy(defaults)
+        updated = apply_patch(current, patch)
+        # Setting a module up (choosing its channel, say) turns it on.
+        for flag, triggers in MODULE_TRIGGERS.items():
+            if flag not in patch and any(_in_use(patch.get(key)) for key in triggers if key in patch):
+                updated[flag] = True
+        updated = sync_with_default(sync_command_modules(current, updated), defaults)
+        connection.execute(
+            """
+            INSERT INTO guild_settings (guild_id, data, updated_at)
+            VALUES (?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(guild_id) DO UPDATE SET
+                data = excluded.data,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (int(guild_id), _serialize(updated)),
+        )
+    _GUILD_CACHE[(str(storage_path), int(guild_id))] = deepcopy(updated)
+    return deepcopy(updated)
 
 
 def sync_all_guild_settings(storage_path: Path) -> int:

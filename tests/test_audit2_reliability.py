@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -93,14 +94,15 @@ def test_a_panel_save_does_not_revert_a_change_made_in_discord_meanwhile(storage
     assert saved["warn_threshold"] == 3  # reverted to 0 today
 
 
-@pytest.mark.xfail(strict=True, reason="REL-6: update_guild_settings is an unlocked read-modify-write; concurrent callers lose updates")
 def test_concurrent_updates_from_two_threads_both_land(storage, monkeypatch):
     update_guild_settings(storage, GUILD, {})
-    barrier = threading.Barrier(2, timeout=5)
     original = settings_module.apply_patch
 
     def apply_patch_after_both_have_read(current, patch):
-        barrier.wait()  # both callers have read the blob before either writes it
+        # Without a lock both callers read the blob during this pause, before either
+        # writes it, and one patch is lost. (The audit's version waited on a barrier
+        # for both to have read, which a correct lock can never satisfy.)
+        time.sleep(0.3)
         return original(current, patch)
 
     monkeypatch.setattr(settings_module, "apply_patch", apply_patch_after_both_have_read)
