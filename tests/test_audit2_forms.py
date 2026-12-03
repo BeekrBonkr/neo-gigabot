@@ -503,7 +503,6 @@ def test_closing_twice_at_once_saves_one_transcript(storage):
     run(storage, scenario)
 
 
-@pytest.mark.xfail(strict=True, reason="FRM-10: the renamer keeps every channel object and rename stamp forever, closed tickets included")
 def test_renamer_forgets_closed_tickets(storage, monkeypatch):
     monkeypatch.setattr("utils.ticket_names.RENAMES_PER_WINDOW", 100)
 

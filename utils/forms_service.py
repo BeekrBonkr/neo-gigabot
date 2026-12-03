@@ -845,6 +845,7 @@ class FormsService:
         await channel.delete(reason=f"Ticket closed by {closer} ({closer.id})" + (f": {reason}" if reason else "")[:400])
         forms.set_ticket_state(self.storage, response["id"], forms.CLOSED)
         self.desk.channels.discard(channel.id)
+        self.desk.renamer.forget(channel.id)
         return saved
 
     async def _save_transcript(self, guild: discord.Guild, channel: Any, form: dict[str, Any], response: dict[str, Any], closer: Any, reason: str,

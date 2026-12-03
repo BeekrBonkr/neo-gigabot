@@ -63,10 +63,11 @@ class Renamer:
         self.state_of, self.clock, self.sleep = state_of, clock, sleep
         self.renames: dict[int, deque[float]] = {}  # channel -> when the bot renamed it, within the window
         self.tasks: dict[int, asyncio.Task[Any]] = {}
-        self.channels: dict[int, Any] = {}
+        self.channels: dict[int, Any] = {}  # channel -> the channel, while its task runs
 
     def request(self, channel: Any) -> None:
         """Bring this channel's name up to date, now or as soon as Discord allows."""
+        self.prune()
         self.channels[channel.id] = channel
         if channel.id not in self.tasks:
             self.tasks[channel.id] = asyncio.get_running_loop().create_task(self._keep(channel.id))
@@ -83,16 +84,44 @@ class Renamer:
             return 0.0
         return stamps[0] + WINDOW_SECONDS - now + 1.0
 
+    def prune(self) -> None:
+        """Forget the rename times that have left the window, and the channels
+        that have none left, so closed tickets don't pile up for the life of the bot."""
+        now = self.clock()
+        for channel_id in list(self.renames):
+            if channel_id in self.tasks:
+                continue
+            stamps = self.renames[channel_id]
+            while stamps and now - stamps[0] >= WINDOW_SECONDS:
+                stamps.popleft()
+            if not stamps:
+                del self.renames[channel_id]
+
+    def forget(self, channel_id: int) -> None:
+        """Drop everything kept about a channel whose ticket was closed."""
+        task = self.tasks.pop(channel_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+        self.channels.pop(channel_id, None)
+        self.renames.pop(channel_id, None)
+
     async def _keep(self, channel_id: int) -> None:
         try:
             await self._rename_until_right(channel_id)
         finally:
-            self.tasks.pop(channel_id, None)  # in the same step as finishing, so a request that comes after always starts a new task
+            # in the same step as finishing, so a request that comes after always starts a new task
+            if self.tasks.get(channel_id) is asyncio.current_task():
+                del self.tasks[channel_id]
+            if channel_id not in self.tasks:
+                self.channels.pop(channel_id, None)  # the next request hands it over again
+            self.prune()
 
     async def _rename_until_right(self, channel_id: int) -> None:
         known: str | None = None  # the name the bot last gave it: the cache may not have caught up yet
         while True:
-            channel = self.channels[channel_id]
+            channel = self.channels.get(channel_id)
+            if channel is None:
+                return  # forgotten: its ticket was closed
             state = self.state_of(channel_id)
             if state is None:
                 return  # no longer a ticket

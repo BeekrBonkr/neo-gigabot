@@ -258,10 +258,13 @@ def test_newsletter_dms_do_not_pile_up_in_the_view_store(storage, monkeypatch):
     assert len(view_store._synced_message_views) == 0  # 40 today: one per DM, never released
 
 
-@pytest.mark.xfail(strict=True, reason="REL-5: the ticket renamer keeps every channel it ever renamed (and its stamps) for the life of the process")
 def test_the_ticket_renamer_forgets_a_channel_once_it_is_done(storage):
+    """REL-5: a channel is let go once its task is done; its rename times once the window has passed (they keep the rate limit until then)."""
+    from utils.ticket_names import WINDOW_SECONDS
+
     state = {"value": forms.WAITING_ON_THEM}
-    renamer = Renamer(lambda cid: state["value"], clock=lambda: 0.0)
+    clock = {"now": 0.0}
+    renamer = Renamer(lambda cid: state["value"], clock=lambda: clock["now"])
 
     async def run():
         for number in range(25):
@@ -276,4 +279,8 @@ def test_the_ticket_renamer_forgets_a_channel_once_it_is_done(storage):
 
     asyncio.run(run())
     assert renamer.tasks == {}
-    assert len(renamer.channels) == 0 and len(renamer.renames) == 0  # 25 and 25 today
+    assert len(renamer.channels) == 0                                                  # 25 before the fix
+    assert len(renamer.renames) == 25                                                  # still inside the window: they keep the limit
+    clock["now"] = WINDOW_SECONDS
+    renamer.prune()
+    assert len(renamer.renames) == 0                                                   # 25 forever before the fix
