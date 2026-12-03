@@ -398,13 +398,13 @@ class Forms(commands.Cog):
             try:
                 standing = await self.service.standing(guild, form, interaction.user.id)
             except FormError as exc:
-                await self.bot.embeds.error_interaction(interaction, "Form", str(exc), ephemeral=True)
+                await self.bot.embeds.error_interaction(interaction, "Can't Open Form", str(exc), ephemeral=True)
                 return
             if not standing["can_respond"]:
                 await self.bot.embeds.info_interaction(interaction, label(form["title"], 200), standing["reason"] or "You can't answer this form right now.", ephemeral=True)
                 return
         if not forms.discord_pages(form["items"]):
-            await self.bot.embeds.error_interaction(interaction, "Form", "This form has no questions yet.", ephemeral=True)
+            await self.bot.embeds.error_interaction(interaction, "No Questions Yet", "This form has no questions yet.", ephemeral=True)
             return
         self._progress[(interaction.user.id, form["id"])] = {"answers": {}, "done": set(), "at": time.monotonic()}
         await interaction.response.send_modal(self.popup(form, 0, interaction.user.id, test=test))
@@ -412,7 +412,7 @@ class Forms(commands.Cog):
     async def _send_link(self, interaction: discord.Interaction, form: dict[str, Any]) -> None:
         link = self.service.link(form)
         if not link:
-            await self.bot.embeds.error_interaction(interaction, "Form", "This form is answered on the bot's website, which isn't set up here.", ephemeral=True)
+            await self.bot.embeds.error_interaction(interaction, "No Website", "This form is answered on the bot's website, which isn't set up here.", ephemeral=True)
             return
         view = discord.ui.View()
         view.add_item(discord.ui.Button(label="Open the form", url=link, style=discord.ButtonStyle.link, emoji="🌐"))
@@ -513,10 +513,10 @@ class Forms(commands.Cog):
         """The ticket a button belongs to, if this person may use its buttons; otherwise they are told why not."""
         guild, form, response = self._ticket(interaction, response_id)
         if form is None or response is None:
-            await self.bot.embeds.error_interaction(interaction, "Ticket", "This ticket's form no longer exists. Delete it by hand.", ephemeral=True)
+            await self.bot.embeds.error_interaction(interaction, "Ticket Form Gone", "This ticket's form no longer exists. Delete it by hand.", ephemeral=True)
             return None
         if not self.service.may_close(guild, form, response, interaction.user):
-            await self.bot.embeds.error_interaction(interaction, "Ticket", "Only the person who opened this ticket and the staff can do that.", ephemeral=True)
+            await self.bot.embeds.error_interaction(interaction, "Not Allowed", "Only the person who opened this ticket and the staff can do that.", ephemeral=True)
             return None
         return guild, form, response
 
@@ -552,7 +552,7 @@ class Forms(commands.Cog):
     async def close(self, interaction: discord.Interaction, response_id: int, reason: str = "", *, without_transcript: bool = False) -> None:
         guild, form, response = self._ticket(interaction, response_id)
         if form is None or response is None or not self.service.may_close(guild, form, response, interaction.user):
-            await self.bot.embeds.error_interaction(interaction, "Ticket", "This ticket can't be closed from here.", ephemeral=True)
+            await self.bot.embeds.error_interaction(interaction, "Can't Close Here", "This ticket can't be closed from here.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
         problems: list[str] = []

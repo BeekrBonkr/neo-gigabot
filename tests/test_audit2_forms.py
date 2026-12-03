@@ -136,6 +136,7 @@ def test_ticket_buttons_refuse_other_members_and_other_guilds(storage):
         refused = interaction(w, w.people[SAM], channel)
         await cog.ask_to_close(refused, rid)
         assert "Only the person who opened this ticket" in refused.response.sent[0][1]["embed"].description
+        assert refused.response.sent[0][1]["embed"].title == "Not Allowed"                # a specific title, not just "Ticket"
         await cog.close(interaction(w, w.people[SAM], channel), rid)
         assert not channel.deleted
         other_guild = NS(**{**vars(w.guild), "id": 78})
