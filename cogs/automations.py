@@ -387,6 +387,13 @@ class DiscordExecutor:
             return f"Would DM {who}: {message_text()}"
         if kind == "react":
             return f"Would react with {options['emoji']}"
+        simple = {"unpin_message": "Would unpin the message", "edit_message": f"Would edit the message to: {text(options.get('content') or '')[:200]}",
+                  "remove_reactions": f"Would remove {'the ' + options['emoji'] if options.get('emoji') else 'every'} reaction",
+                  "remove_timeout": f"Would lift {who}'s timeout", "disconnect_voice": f"Would disconnect {who} from voice",
+                  "move_voice": f"Would move {who} to {channel_name()}", "set_topic": f"Would set the topic of {channel_name()}",
+                  "send_to_log": f"Would post in the log channel: {text(options.get('content') or '')[:200]}"}
+        if kind in simple:
+            return simple[kind]
         if kind in ("add_role", "remove_role"):
             return f"Would {'give' if kind == 'add_role' else 'take'} {role_name()} {'to' if kind == 'add_role' else 'from'} {who}"
         if kind == "create_thread":
@@ -567,6 +574,62 @@ class DiscordExecutor:
                 message = await self._message(event)
                 await message.pin(reason=reason)
                 return "Pinned the message"
+            if kind == "unpin_message":
+                message = await self._message(event)
+                await message.unpin(reason=reason)
+                return "Unpinned the message"
+            if kind == "edit_message":
+                message = await self._message(event)
+                if self.bot.user is None or getattr(message.author, "id", None) != self.bot.user.id:
+                    raise StepError("Only a message the bot sent can be edited.")
+                content = text(options["content"])[:2000]
+                if not content.strip():
+                    raise StepError("The new text came out empty.")
+                await message.edit(content=content, allowed_mentions=discord.AllowedMentions.none())
+                return "Edited the message"
+            if kind == "remove_reactions":
+                message = await self._message(event)
+                if options.get("emoji"):
+                    await message.clear_reaction(options["emoji"])
+                    return f"Removed the {options['emoji']} reactions"
+                await message.clear_reactions()
+                return "Removed every reaction"
+            if kind == "remove_timeout":
+                if member is None or not hasattr(member, "timeout"):
+                    raise StepError("The member is no longer in the server.")
+                if getattr(member, "timed_out_until", None) is None:
+                    return f"{member.display_name} isn't timed out"
+                self.remember_own(guild.id, member.id, "case")
+                await member.timeout(None, reason=reason)
+                return f"Lifted {member.display_name}'s timeout"
+            if kind in ("move_voice", "disconnect_voice"):
+                if member is None or not hasattr(member, "move_to"):
+                    raise StepError("The member is no longer in the server.")
+                if getattr(member, "voice", None) is None or member.voice.channel is None:
+                    return f"{member.display_name} isn't in a voice channel"
+                if kind == "disconnect_voice":
+                    await member.move_to(None, reason=reason)
+                    return f"Disconnected {member.display_name} from voice"
+                channel = self._channel(step, event)
+                if not hasattr(channel, "bitrate"):
+                    raise StepError("That isn't a voice channel.")
+                await member.move_to(channel, reason=reason)
+                return f"Moved {member.display_name} to {channel.name}"
+            if kind == "set_topic":
+                channel = self._channel(step, event)
+                if not hasattr(channel, "topic"):
+                    raise StepError("That channel has no topic.")
+                topic = unescaped_text(text)(options.get("topic") or "")[:1024]
+                await channel.edit(topic=topic or None, reason=reason)
+                return f"Set the topic of #{channel.name}" if topic else f"Cleared the topic of #{channel.name}"
+            if kind == "send_to_log":
+                channel_id = get_logging_channel_id(self.bot.storage_path, guild.id)
+                channel = guild.get_channel(channel_id) if channel_id else None
+                if channel is None:
+                    raise StepError("This server has no logging channel set.")
+                sent = await channel.send(text(options["content"])[:2000], allowed_mentions=discord.AllowedMentions.none())
+                event.objects["sent"] = sent
+                return f"Posted in #{channel.name}"
             if kind in ("add_role", "remove_role"):
                 if member is None or not hasattr(member, "add_roles"):
                     raise StepError("The member is no longer in the server.")
@@ -862,10 +925,45 @@ class Automations(commands.Cog):
             self.engine.dispatch(build_event("boost_start", guild, member=after))
         if before.premium_since is not None and after.premium_since is None and self._listening(guild, "boost_stop"):
             self.engine.dispatch(build_event("boost_stop", guild, member=after))
+        was, now = getattr(before, "timed_out_until", None), getattr(after, "timed_out_until", None)
+        if was != now:
+            stamp = datetime.now(timezone.utc)
+            started = now is not None and now > stamp and (was is None or was <= stamp)
+            ended = was is not None and was > stamp and (now is None or now <= stamp)
+            kind = "timeout_started" if started else "timeout_ended" if ended else None
+            if kind and self._listening(guild, kind):
+                self.engine.dispatch(build_event(kind, guild, member=after, by_bot=self.executor.was_own(guild.id, after.id, "case")))
         if before.nick != after.nick and self._listening(guild, "nickname_changed"):
             own = self.executor.was_own(guild.id, after.id, "nick")
             self.engine.dispatch(build_event("nickname_changed", guild, member=after, by_bot=own, extra_values={
                 "nickname.before": _plain(before.nick or before.name), "nickname.after": _plain(after.nick or after.name)}))
+
+    @commands.Cog.listener()
+    async def on_member_ban(self, guild: discord.Guild, user: discord.User | discord.Member) -> None:
+        if self._listening(guild, "member_banned"):
+            self.engine.dispatch(build_event("member_banned", guild, member=user))
+
+    @commands.Cog.listener()
+    async def on_member_unban(self, guild: discord.Guild, user: discord.User) -> None:
+        if self._listening(guild, "member_unbanned"):
+            self.engine.dispatch(build_event("member_unbanned", guild, member=user))
+
+    @commands.Cog.listener()
+    async def on_thread_create(self, thread: discord.Thread) -> None:
+        if self._listening(thread.guild, "thread_created"):
+            owner = thread.owner or (thread.guild.get_member(thread.owner_id) if thread.owner_id else None)
+            self.engine.dispatch(build_event("thread_created", thread.guild, member=owner, channel=thread,
+                                             by_bot=owner is not None and self._by_bot(owner)))
+
+    @commands.Cog.listener()
+    async def on_guild_channel_create(self, channel: discord.abc.GuildChannel) -> None:
+        if self._listening(channel.guild, "channel_created"):
+            self.engine.dispatch(build_event("channel_created", channel.guild, channel=channel))
+
+    @commands.Cog.listener()
+    async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
+        if self._listening(channel.guild, "channel_deleted"):
+            self.engine.dispatch(build_event("channel_deleted", channel.guild, channel=channel))
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:

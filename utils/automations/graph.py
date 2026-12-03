@@ -61,6 +61,7 @@ EVENT_DATA = {"member": "member", "channel": "channel", "message": "message", "r
 TARGETS = {"member": ("@member", "member"), "message": ("@message", "message"), "channel": ("@channel", "channel"), "role": ("@role", "role")}
 # Data a block gives once it has run: port -> (type, the key the executor leaves in event.objects).
 STEP_GIVES = {
+    "send_to_log": {"sent": ("message", "sent")},
     "send_message": {"sent": ("message", "sent")},
     "reply": {"sent": ("message", "sent")},
     "dm_member": {"sent": ("message", "sent")},
@@ -306,6 +307,7 @@ WEIGHTS: dict[str, int] = {
     "if": 1, "block_command": 1,
     "wait": 2, "wait_until": 2, "fire_signal": 2, "stop": 2, "set_variable": 2, "change_variable": 2,
     "run_automation": 5, "run_command": 5, "lock": 5, "unlock": 5, "slowmode": 5, "create_thread": 5,
+    "move_voice": 5, "disconnect_voice": 5, "set_topic": 5,
     "rename_channel": 8,
     "purge": 15,
 }
