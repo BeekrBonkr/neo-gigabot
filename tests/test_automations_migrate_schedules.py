@@ -71,3 +71,20 @@ def test_the_schedule_commands_point_to_automations(storage):
     asyncio.run(Schedules.add.callback(cog, NS(guild=NS(id=1))))
     title, text = told[0]
     assert title == "Moved to Automations" and "On a schedule" in text and "/app/1/automations" in text
+
+
+def test_a_scheduled_action_that_cannot_move_is_logged_as_an_error(storage, caplog, monkeypatch):
+    import logging
+
+    from utils import schedules as old
+    from utils.automations import migrate_schedules, model
+
+    old.add(storage, 1, 70, "hello", datetime.now(timezone.utc) + timedelta(hours=1), 1440, 5)
+
+    def broken(*args, **kwargs):
+        raise model.RuleError("broken")
+
+    monkeypatch.setattr(migrate_schedules.store, "save", broken)
+    with caplog.at_level(logging.WARNING):
+        assert migrate_schedules.migrate(storage) == []
+    assert any(record.levelno == logging.ERROR and "won't run" in record.getMessage() for record in caplog.records)

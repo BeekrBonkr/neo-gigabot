@@ -95,8 +95,14 @@ def migrate(storage_path: Path) -> list[int]:
                 saved = store.save(storage_path, guild_id, _name(storage_path, guild_id, entry), rule_for(entry), int(entry["created_by"]),
                                    enabled=running, bypass_limit=True)
             except (model.RuleError, store.AutomationError) as exc:
-                LOGGER.warning("Scheduled action %s in guild %s could not become an automation: %s", entry["id"], guild_id, exc)
+                # ERROR, so the owner's error alerts hear of it: the row stays, never
+                # runs, and is tried again at each start until it is fixed (audit 3 F-143)
+                LOGGER.error("Scheduled action %s in guild %s could not become an automation and won't run: %s", entry["id"], guild_id, exc)
                 continue
+            minutes = int(entry.get("interval_minutes") or 0)
+            if 0 < minutes < schedule.MIN_MINUTES:
+                LOGGER.info("Scheduled action %s in guild %s repeated every %d minutes; its automation repeats every %d, the least there is",
+                            entry["id"], guild_id, minutes, schedule.MIN_MINUTES)
             first = old.parse_utc(entry["next_run_at"])
             if first is not None:  # keep its next run time
                 store.set_schedule(storage_path, saved["id"], first)
