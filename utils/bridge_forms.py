@@ -229,11 +229,11 @@ class FormsRoutes:
                 forms.delete_form(self.storage, guild.id, form["id"])
                 return web.json_response({"ok": True, "detail": f"Deleted the form {form['title']} and its responses", "before": self._summary_line(form)})
             if action == "update":
-                options = body.get("options")
+                options, warnings = body.get("options"), []
                 if options is not None:
                     cleaned = forms.clean_options(options, form["options"])
                     items = forms.clean_items(body["items"]) if body.get("items") is not None else form["items"]
-                    service.prepare_actions(guild, cleaned, member, items, form["options"]["actions"])
+                    warnings = service.prepare_actions(guild, cleaned, member, items, form["options"]["actions"])
                     if form["kind"] == forms.APPEAL:  # a banned user is not in the server: nothing that needs them there
                         cleaned["actions"] = [entry for entry in cleaned["actions"] if entry["do"] in ("post", "summary", "dm")]
                         cleaned["answered_in"] = forms.WEBSITE
@@ -242,7 +242,8 @@ class FormsRoutes:
                 changed = forms.update_form(self.storage, guild.id, form["id"], title=body.get("title") if form["kind"] == forms.GENERAL else None,
                                             description=body.get("description") if form["kind"] == forms.GENERAL else None,
                                             items=body.get("items"), options=options, status=status)
-                return web.json_response({"ok": True, "detail": f"Saved the form {changed['title']}", "form": self._summary_line(changed),
+                detail = f"Saved the form {changed['title']}" + "".join(f". Warning: {warning.rstrip('.')}" for warning in warnings)
+                return web.json_response({"ok": True, "detail": detail, "warnings": warnings, "form": self._summary_line(changed),
                                           "before": {"title": form["title"], "status": form["status"], "questions": len(forms.questions(form["items"]))}})
             if action == "post":
                 message = forms.clean_button_message(body.get("message")) if body.get("message") is not None else form["options"]["button_message"]

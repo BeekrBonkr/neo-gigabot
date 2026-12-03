@@ -15,7 +15,7 @@ import discord
 import pytest
 
 from modfakes import Member, make_interaction
-from test_forms_bridge import ADMIN, BOT_ROLE, EVERYONE, GUILD, OUTSIDER, ROBIN, SAM, STAFF, STAFF_ROLE, Channel, run
+from test_forms_bridge import ADMIN, BOT_ROLE, EVERYONE, GUILD, MEMBER_ROLE, OUTSIDER, ROBIN, SAM, STAFF, STAFF_ROLE, Channel, run
 from utils import forms
 from utils.db import connect
 from utils.settings import update_guild_settings
@@ -519,5 +519,27 @@ def test_renamer_forgets_closed_tickets(storage, monkeypatch):
         await service.close_ticket(w.guild, made[0], form, forms.get_response(storage, GUILD, response["id"]), w.people[STAFF])
         renamer = service.desk.renamer
         assert made[0].id not in renamer.channels and made[0].id not in renamer.renames
+
+    run(storage, scenario)
+
+
+def test_saving_a_thread_ticket_warns_when_those_answering_cannot_see_the_channel(storage):
+    """FRM-11 (UX-50): a private thread is invisible to anyone who can't view its channel, even once added to it."""
+    async def scenario(w, get, post):
+        class StaffOnly(Channel):
+            def permissions_for(self, who):
+                seen = who.id in (ADMIN, STAFF, 999, STAFF_ROLE.id)
+                return discord.Permissions(view_channel=seen, send_messages=seen, embed_links=True, manage_threads=getattr(who, "bot", False))
+
+        w.channels[13] = StaffOnly(13, "staff-tickets")
+        form_id = await make_website_form(post)
+        action = {"on": "submit", "do": "thread", "channel_id": "13", "roles": [str(STAFF_ROLE.id), str(MEMBER_ROLE.id)], "buttons": ["close"]}
+        status, body = await post("forms", user_id=str(ADMIN), action="update", form_id=form_id, options={"actions": [action]})
+        assert status == 200                                                                   # saved: it is a warning, not a refusal
+        assert len(body["warnings"]) == 2 and "can't see #staff-tickets" in body["warnings"][0] and body["warnings"][1].startswith("@Member can't see")
+        assert "Warning: People answering this form can't see #staff-tickets" in body["detail"] and not body["detail"].endswith(".")
+        visible = {**action, "channel_id": "12", "roles": [str(STAFF_ROLE.id)]}
+        status, body = await post("forms", user_id=str(ADMIN), action="update", form_id=form_id, options={"actions": [visible]})
+        assert status == 200 and body["warnings"] == [] and body["detail"] == "Saved the form Sign up"
 
     run(storage, scenario)

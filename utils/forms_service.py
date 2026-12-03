@@ -397,12 +397,14 @@ class FormsService:
     # ---------- what a form does in Discord ----------
 
     def prepare_actions(self, guild: discord.Guild, options: dict[str, Any], member: discord.Member, items: list[dict[str, Any]],
-                        before: list[dict[str, Any]]) -> None:
+                        before: list[dict[str, Any]]) -> list[str]:
         """Check the form's actions before they are saved, and note who set each
         one up. An action already on the form, unchanged, keeps whoever set it
         up and is not checked again, so someone with fewer permissions can
         still edit the questions of a form an administrator gave actions.
-        Raises FormError pointing at the action that is not allowed."""
+        Raises FormError pointing at the action that is not allowed. Returns
+        warnings about what is allowed but will not work as hoped."""
+        warnings: list[str] = []
         perms, is_owner = member.guild_permissions, member.id == guild.owner_id
         if perms.administrator:
             perms = discord.Permissions.all()  # Administrator counts as every permission
@@ -418,12 +420,33 @@ class FormsService:
             except FormError as exc:
                 exc.field = f"action:{index}"
                 raise
+            if action["do"] == "thread":
+                warnings += self._thread_warnings(guild, action, options)
         if options["channel_id"]:
             channel = guild.get_channel(int(options["channel_id"]))
             if channel is None or not hasattr(channel, "send"):
                 raise FormError("The channel for new responses isn't a text channel of this server.", "option:channel_id")
         if options["require_role_id"] and guild.get_role(int(options["require_role_id"])) is None:
             raise FormError("The role people need to answer isn't a role of this server.", "option:require_role_id")
+        return warnings
+
+    @staticmethod
+    def _thread_warnings(guild: discord.Guild, action: dict[str, Any], options: dict[str, Any]) -> list[str]:
+        """A private thread can only be seen by those who can view its channel,
+        even once they are added to it: warn when the people answering the form,
+        or a role that answers its tickets, can't."""
+        channel = guild.get_channel(int(action["channel_id"])) if action["channel_id"] else None
+        if channel is None:
+            return []
+        found = []
+        needed = guild.get_role(int(options["require_role_id"])) if options["require_role_id"] else None
+        if not channel.permissions_for(needed or guild.default_role).view_channel:
+            found.append(f"People answering this form can't see #{channel.name}, so they won't see the private thread opened for them there. "
+                         "Choose a channel they can view, or open a private channel instead.")
+        blind = [role for role in (guild.get_role(int(raw)) for raw in action["roles"]) if role is not None and not channel.permissions_for(role).view_channel]
+        if blind:
+            found.append(f"{', '.join('@' + role.name for role in blind)} can't see #{channel.name}, so those staff won't see its private threads.")
+        return found
 
     def _check_action(self, guild: discord.Guild, action: dict[str, Any], member: discord.Member, perms: discord.Permissions,
                       is_owner: bool, kinds: dict[str, str]) -> None:
