@@ -37,14 +37,18 @@ def test_reworded_copies_stay_close_and_other_messages_stay_far():
     assert scamposts.text_fingerprint("too short to say anything") is None and scamposts.text_fingerprint("") is None
 
 
-def test_a_fingerprint_needs_a_second_server_or_the_owner(storage):
+def test_a_fingerprint_needs_a_second_owners_scam_link_catch_or_the_owner(storage):
     fingerprint = scamposts.text_fingerprint(SCAM)
-    assert scamposts.learn(storage, "text", fingerprint, 1, "sample", "scam", now=100.0) == "pending"
-    assert scamposts.learn(storage, "text", fingerprint ^ 0b101, 1, "sample", "scam", now=101.0) == "pending"   # the same server again
+    assert scamposts.learn(storage, "text", fingerprint, 1, "sample", "scam", owner_id=10, now=100.0) == "pending"
+    assert scamposts.learn(storage, "text", fingerprint ^ 0b101, 1, "sample", "scam", owner_id=10, now=101.0) == "pending"   # the same server again
+    assert scamposts.learn(storage, "text", fingerprint ^ 0b100, 3, "sample", "scam", owner_id=10, now=101.5) == "pending"   # the same owner's other server
     assert scamposts.load(storage).match("text", fingerprint) is None
-    assert scamposts.learn(storage, "text", fingerprint ^ 0b11, 2, "other sample", "honeypot", now=102.0) == "active"
+    # a honeypot catch is not a known scam link: with two owners it is a candidate that needs a third
+    assert scamposts.learn(storage, "text", fingerprint ^ 0b11, 2, "other sample", "honeypot", owner_id=20, now=102.0) == "pending"
+    assert scamposts.needs_owners(scamposts.list_posts(storage, "pending")[0]) == 1
+    assert scamposts.learn(storage, "text", fingerprint ^ 0b10, 2, "other sample", "scam", owner_id=20, now=102.5) == "active"
     (post,) = scamposts.list_posts(storage, "active")
-    assert post["hits"] == 3 and post["guilds"] == 2 and post["sample"] == "sample" and post["source"] == "scam"
+    assert post["hits"] == 5 and post["guilds"] == 3 and post["owners"] == 2 and post["sample"] == "sample" and post["source"] == "scam"
     assert scamposts.load(storage).match("text", fingerprint ^ 0b110000) == post["id"]
     assert scamposts.load(storage).match("text", fingerprint ^ 0b1111111) is None and scamposts.load(storage).match("image", fingerprint) is None
 
@@ -53,6 +57,29 @@ def test_a_fingerprint_needs_a_second_server_or_the_owner(storage):
     pending = scamposts.list_posts(storage, "pending")[0]["id"]
     assert scamposts.set_status(storage, pending, "active")["status"] == "active" and scamposts.load(storage).match("text", other) == pending
     assert scamposts.set_status(storage, 999, "active") is None
+
+
+def test_honeypot_and_crosspost_catches_need_three_different_owners(storage):
+    fingerprint = scamposts.text_fingerprint(SCAM)
+    for guild_id, owner_id in ((1, 10), (2, 10), (3, 20), (4, 20)):
+        assert scamposts.learn(storage, "text", fingerprint, guild_id, "s", "honeypot", owner_id=owner_id) == "pending"
+    assert scamposts.learn(storage, "text", fingerprint, 5, "s", "crosspost", owner_id=30) == "active"
+
+
+def test_rows_from_before_owners_were_kept_count_by_server(storage):
+    import sqlite3
+
+    path = storage / "scam.db"
+    with sqlite3.connect(path) as old:
+        old.executescript("""
+            CREATE TABLE scam_posts (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, fingerprint TEXT NOT NULL,
+                status TEXT NOT NULL, source TEXT NOT NULL, sample TEXT NOT NULL, hits INTEGER NOT NULL DEFAULT 1,
+                first_seen REAL NOT NULL, last_seen REAL NOT NULL, UNIQUE (kind, fingerprint));
+            CREATE TABLE scam_post_guilds (post_id INTEGER NOT NULL, guild_id INTEGER NOT NULL, PRIMARY KEY (post_id, guild_id));
+            INSERT INTO scam_posts VALUES (1, 'text', '00000000000000ff', 'pending', 'scam', 's', 1, 1, 1);
+            INSERT INTO scam_post_guilds VALUES (1, 1);
+        """)
+    assert scamposts.learn(storage, "text", 0xFF, 2, "s", "scam", owner_id=10) == "active"
 
 
 def test_a_rejected_fingerprint_is_never_learned_again(storage):
@@ -87,7 +114,7 @@ def test_automod_learns_from_what_it_catches_and_removes_it_elsewhere(storage, m
 
     def post(guild_id, content):
         message, deleted, _ = _message(storage, content)
-        message.guild.id = guild_id
+        message.guild.id, message.guild.owner_id = guild_id, 900 + guild_id   # every server has its own owner
         return asyncio.run(cog.check(message)), deleted
 
     reworded = SCAM.replace("steamcommunlty.example", "brand-new-domain.example").replace("@everyone", "@here")
@@ -143,7 +170,7 @@ def test_pictures_are_learned_and_matched_through_small_copies(storage, monkeypa
     from tests.test_automod import _cog, _message
 
     cog, _, _ = _cog(storage, monkeypatch)
-    for guild_id in (1, 2, 3):
+    for guild_id in (1, 2, 3, 4):
         update_guild_settings(storage, guild_id, {"automod_scampost_action": "delete"})
     asked = []
 
@@ -172,11 +199,11 @@ def test_pictures_are_learned_and_matched_through_small_copies(storage, monkeypa
 
     def post(guild_id, url, content_type="image/png"):
         message, deleted, _ = _message(storage, "")
-        message.guild.id = guild_id
+        message.guild.id, message.guild.owner_id = guild_id, 900 + guild_id
         message.attachments = [SimpleNamespace(filename=url.rsplit("/", 1)[-1].split("?")[0], size=1, content_type=content_type, proxy_url=url)]
         return message, deleted
 
-    for guild_id in (1, 2):                                                     # two honeypots catch the same picture
+    for guild_id in (1, 2, 4):                                                  # honeypots of three owners catch the same picture
         asyncio.run(cog.learn_scam_post(post(guild_id, "https://media.example/scam.png?ex=1")[0], "honeypot"))
     assert asked[0] == "https://media.example/scam.png?ex=1&width=96&height=96"
     (known,) = scamposts.list_posts(storage, "active")

@@ -204,13 +204,14 @@ class Automod(commands.Cog):
         try:
             content, attachments = self._whole(message)
             sample = scamposts.sample_of(content)
+            owner_id = getattr(message.guild, "owner_id", None)  # one owner's servers are one voice
             learned = []
             fingerprint = scamposts.text_fingerprint(content)
             if fingerprint is not None:
-                learned.append(scamposts.learn(self.bot.storage_path, "text", fingerprint, message.guild.id, sample, source))
+                learned.append(scamposts.learn(self.bot.storage_path, "text", fingerprint, message.guild.id, sample, source, owner_id=owner_id))
             for filename, fingerprint in await self._image_fingerprints(attachments):
                 learned.append(scamposts.learn(self.bot.storage_path, "image", fingerprint, message.guild.id, f"[picture: {filename}] {sample}"[:scamposts.SAMPLE_LENGTH],
-                                               source, distance=scamposts.IMAGE_DISTANCE))
+                                               source, owner_id=owner_id, distance=scamposts.IMAGE_DISTANCE))
             if learned:
                 LOGGER.info("Scam message from guild %s (%s) on the shared list: %s", message.guild.id, source, ", ".join(learned))
         except Exception:  # noqa: BLE001 - learning must never get in the way of removing the message

@@ -199,7 +199,6 @@ def test_automod_listens_for_edits_to_messages_outside_the_cache():
     assert any(name == "on_raw_message_edit" for name, _ in Automod.__cog_listeners__)
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-1: two servers with the same owner are enough to make any text an active scam fingerprint")
 def test_two_servers_of_one_owner_cannot_confirm_a_scam_fingerprint_alone(storage, monkeypatch):
     cog = _automod(storage, monkeypatch)
     text = "good morning everyone hope you all have a really great day today friends"
@@ -211,18 +210,19 @@ def test_two_servers_of_one_owner_cannot_confirm_a_scam_fingerprint_alone(storag
     assert scamposts.counts(storage)["active"] == 0
 
 
-def test_an_active_fingerprint_removes_and_flags_in_a_third_server(storage, monkeypatch):
-    """What MOD-1 leads to: once active, an innocent member's matching text is removed."""
+def test_an_active_fingerprint_removes_and_flags_in_another_server(storage, monkeypatch):
+    """What MOD-1 led to: once active, a member's matching text is removed. Since the
+    fix, honeypot catches need servers of three different owners for that."""
     cog = _automod(storage, monkeypatch)
     text = "good morning everyone hope you all have a really great day today friends"
-    for guild_id in (1, 2):
+    for guild_id in (1, 2, 3):
         update_guild_settings(storage, guild_id, {"automod_scampost_action": "delete"})
         message, _, _ = _msg(storage, text)
-        message.guild.id = guild_id
+        message.guild.id, message.guild.owner_id = guild_id, 900 + guild_id
         asyncio.run(cog.learn_scam_post(message, "honeypot"))
-    update_guild_settings(storage, 3, {"automod_scampost_action": "warn"})
+    update_guild_settings(storage, 4, {"automod_scampost_action": "warn"})
     message, deleted, _ = _msg(storage, "Good morning everyone, hope you all have a REALLY great day today friends!")
-    message.guild.id = 3
+    message.guild.id = 4
     assert asyncio.run(cog.check(message)) == "scampost" and deleted == [True]
 
 
