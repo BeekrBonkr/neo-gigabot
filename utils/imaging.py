@@ -242,14 +242,15 @@ class Frames:
         return self.frames[0].size
 
 
-def frame_edge_limit(size: tuple[int, int], frames: int, max_edge: int | None = None) -> int | None:
+def frame_edge_limit(size: tuple[int, int], frames: int, max_edge: int | None = None, budget: int | None = None) -> int | None:
     """The longest edge frames of an animation may keep so that `frames` of
-    them fit in MAX_TOTAL_PIXELS, or `max_edge` if that is smaller. None when
-    they fit as they are."""
+    them fit in `budget` pixels (MAX_TOTAL_PIXELS when not given), or
+    `max_edge` if that is smaller. None when they fit as they are."""
     width, height = size
-    if width * height * max(1, frames) <= MAX_TOTAL_PIXELS:
+    budget = MAX_TOTAL_PIXELS if budget is None else budget
+    if width * height * max(1, frames) <= budget:
         return max_edge
-    scale = (MAX_TOTAL_PIXELS / (width * height * frames)) ** 0.5
+    scale = (budget / (width * height * frames)) ** 0.5
     edge = max(64, int(max(width, height) * scale))
     return min(edge, max_edge) if max_edge else edge
 
@@ -308,11 +309,16 @@ def _frames_to_keep(image: Image.Image, limit: int) -> tuple[int, set[int] | Non
     return count, {round(index * count / limit) for index in range(limit)}
 
 
-def load_frames(image_bytes: bytes, filename: str | None = None, *, max_edge: int | None = None, first_only: bool = False) -> Frames:
+def load_frames(
+    image_bytes: bytes, filename: str | None = None, *, max_edge: int | None = None, first_only: bool = False,
+    budget: int | None = None,
+) -> Frames:
     """Decode an upload into RGBA frames. An animation with more frames than
     the command may work on (frame_budget) is thinned evenly, so it lasts as
     long as it did. `max_edge` shrinks big inputs; `first_only` takes a GIF's
-    first frame as a still."""
+    first frame as a still. `budget` is the pixels this one picture may hold
+    (MAX_TOTAL_PIXELS when not given): a command that loads several pictures
+    shares one budget between them (load_inputs)."""
     with Image.open(io.BytesIO(image_bytes)) as image:
         animated = bool(getattr(image, "is_animated", False)) and not first_only
         loop = int(image.info.get("loop", 0) or 0)
@@ -320,9 +326,11 @@ def load_frames(image_bytes: bytes, filename: str | None = None, *, max_edge: in
         durations: list[int] = []
         if not animated:
             converted = image.convert("RGBA")
+            if budget is not None:
+                max_edge = frame_edge_limit(converted.size, 1, max_edge, budget)
             return Frames([fit_within(converted, max_edge) if max_edge else converted], [int(image.info.get("duration", 100) or 100)], loop)
         count, keep = _frames_to_keep(image, frame_budget())
-        max_edge = frame_edge_limit(image.size, count if keep is None else len(keep), max_edge)
+        max_edge = frame_edge_limit(image.size, count if keep is None else len(keep), max_edge, budget)
         for index, frame in enumerate(itertools.islice(ImageSequence.Iterator(image), count)):
             if keep is not None and index not in keep:
                 frame.load()  # decoded even so: some formats only know a frame's timing once it is read
@@ -332,6 +340,14 @@ def load_frames(image_bytes: bytes, filename: str | None = None, *, max_edge: in
             durations.append(int(frame.info.get("duration", 100) or 100))
             frames.append(fit_within(converted, max_edge) if max_edge else converted)
     return Frames(frames, durations, loop, len(frames) > 1)
+
+
+def load_inputs(datas: list[bytes] | tuple[bytes, ...], *, max_edge: int | None = None) -> list[Frames]:
+    """Decode every picture a command was given, sharing one MAX_TOTAL_PIXELS
+    between them, so a command that takes six inputs holds no more than one
+    that takes one."""
+    budget = MAX_TOTAL_PIXELS // max(1, len(datas))
+    return [load_frames(data, max_edge=max_edge, budget=budget) for data in datas]
 
 
 def gif_durations(durations: list[int] | list[float]) -> list[int]:

@@ -280,17 +280,40 @@ def test_queue_edits_require_being_in_voice():
 
 # ---------- images ----------
 
-@pytest.mark.xfail(strict=True, reason="MED-1: the pixel budget is per input, so multi-input commands hold several budgets at once")
 def test_togif_with_six_animations_stays_within_one_pixel_budget(monkeypatch):
-    # Shrunk so the test is quick: the real budget is 64 MP, so six videos in
-    # /animate togif hold about 384 MP (1.5 GiB as RGBA) in one job.
-    monkeypatch.setattr(imaging, "MAX_TOTAL_PIXELS", 200 * 200 * 4)
+    # MED-1 / F-81. Shrunk so the test is quick: the real budget is 64 MP, so
+    # six videos in /animate togif used to hold about 384 MP (1.5 GiB as RGBA)
+    # in one job. Commands that take several inputs load them with
+    # load_inputs, which shares one budget between them.
+    monkeypatch.setattr(imaging, "MAX_TOTAL_PIXELS", 200 * 200 * 8 * 2)
     data = gif(200, 8)
-    pictures = [load_frames(data, "x.gif", max_edge=an.GIF_MAX_EDGE) for _ in range(6)]
-    for picture in pictures:  # each one on its own is inside the budget
+    alone = [load_frames(data, "x.gif", max_edge=an.GIF_MAX_EDGE) for _ in range(6)]
+    for picture in alone:  # each one on its own is inside the budget
         assert sum(f.width * f.height for f in picture.frames) <= imaging.MAX_TOTAL_PIXELS
+    assert sum(f.width * f.height for picture in alone for f in picture.frames) > imaging.MAX_TOTAL_PIXELS
+    pictures = imaging.load_inputs([data] * 6, max_edge=an.GIF_MAX_EDGE)
     held = sum(f.width * f.height for picture in pictures for f in picture.frames)
     assert held <= imaging.MAX_TOTAL_PIXELS
+    assert all(len(picture.frames) == 8 for picture in pictures)
+
+
+def test_commands_with_several_inputs_share_one_pixel_budget():
+    import inspect
+
+    from cogs import image_animate, image_edit
+
+    for source in (inspect.getsource(image_animate.ImageAnimate.togif.callback),
+                   inspect.getsource(image_animate.ImageAnimate.datamosh.callback),
+                   inspect.getsource(image_edit.ImageEdit.collage.callback)):
+        assert "load_inputs(" in source
+
+
+def test_a_large_still_is_shrunk_to_its_share_of_the_budget(monkeypatch):
+    monkeypatch.setattr(imaging, "MAX_TOTAL_PIXELS", 400 * 400 * 2)
+    out = io.BytesIO()
+    Image.new("RGB", (600, 600), (1, 2, 3)).save(out, "PNG")
+    first, second = imaging.load_inputs([out.getvalue()] * 2)
+    assert first.frames[0].width * first.frames[0].height <= 400 * 400
 
 
 @pytest.mark.xfail(strict=True, reason="F-30: quote images are drawn on the event loop")
