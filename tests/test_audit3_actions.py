@@ -360,3 +360,18 @@ def test_a_message_from_before_a_wait_is_fetched_again_or_left_empty(storage):
     found = asyncio.run(cog.executor.restore_message(event, channel.id, 5))
     gone = asyncio.run(cog.executor.restore_message(event, channel.id, 6))
     assert found.id == 5 and gone is None
+
+
+def test_channels_the_bot_makes_or_deletes_count_as_its_own(storage):
+    from utils.automations import hooks
+
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    store.save(storage, guild.id, "New channel", {"trigger": {"type": "channel_created"}, "steps": [
+        {"type": "send_message", "options": {"channel": "70", "content": "hi"}}]}, mod.id)
+    cog = Automations(bot)
+    seen = []
+    cog.engine.dispatch = lambda event: seen.append(event.by_bot)
+    hooks.bot_channel(guild.id, name="ticket-sam")
+    asyncio.run(cog.on_guild_channel_create(NS(id=91, name="ticket-sam", guild=guild)))
+    asyncio.run(cog.on_guild_channel_create(NS(id=92, name="general-2", guild=guild)))
+    assert seen == [True, False]

@@ -1141,12 +1141,12 @@ class Automations(commands.Cog):
     @commands.Cog.listener()
     async def on_guild_channel_create(self, channel: discord.abc.GuildChannel) -> None:
         if self._listening(channel.guild, "channel_created"):
-            self.engine.dispatch(build_event("channel_created", channel.guild, channel=channel))
+            self.engine.dispatch(build_event("channel_created", channel.guild, channel=channel, by_bot=hooks.is_bot_channel(channel.guild.id, channel)))
 
     @commands.Cog.listener()
     async def on_guild_channel_delete(self, channel: discord.abc.GuildChannel) -> None:
         if self._listening(channel.guild, "channel_deleted"):
-            self.engine.dispatch(build_event("channel_deleted", channel.guild, channel=channel))
+            self.engine.dispatch(build_event("channel_deleted", channel.guild, channel=channel, by_bot=hooks.is_bot_channel(channel.guild.id, channel)))
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:

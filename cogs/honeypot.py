@@ -6,6 +6,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from utils.automations import hooks
 from utils.numbers import is_digits
 from utils import honeypot as store
 from utils.modules import enabled_in
@@ -154,6 +155,7 @@ class Honeypot(commands.Cog):
     async def create_channel(self, guild, name: str, created_by: str) -> discord.TextChannel:
         """Make a honeypot channel at the top of the server, switch the honeypot
         on for it and post the notice. Raises discord.HTTPException on failure."""
+        hooks.bot_channel(guild.id, name=clean_channel_name(name))  # automations count it as the bot's own (audit 3 F-147)
         channel = await guild.create_text_channel(
             clean_channel_name(name), topic=CHANNEL_TOPIC, position=0, reason=f"Honeypot channel created by {created_by}",
         )

@@ -20,6 +20,34 @@ import discord
 # gives never escalates into a ban.
 RUNNING: ContextVar[int | None] = ContextVar("automation_running", default=None)
 
+# Channels the bot is about to make (by name) or delete (by id): tickets, temporary
+# voice channels, the honeypot. "A channel is created / deleted" counts them as the
+# bot's own, so they don't start automations unless bot actions are on (audit 3 F-147).
+_OWN_CHANNELS: dict[tuple, float] = {}
+OWN_CHANNEL_SECONDS = 60
+
+
+def bot_channel(guild_id: int, *, name: str | None = None, channel_id: int | None = None) -> None:
+    """Say the bot is about to make a channel called `name`, or delete `channel_id`."""
+    import time
+
+    now = time.monotonic()
+    if len(_OWN_CHANNELS) > 2000:
+        for key in [k for k, until in _OWN_CHANNELS.items() if until < now]:
+            del _OWN_CHANNELS[key]
+    if name is not None:
+        _OWN_CHANNELS[(int(guild_id), "name", str(name).lower())] = now + OWN_CHANNEL_SECONDS
+    if channel_id is not None:
+        _OWN_CHANNELS[(int(guild_id), "id", int(channel_id))] = now + OWN_CHANNEL_SECONDS
+
+
+def is_bot_channel(guild_id: int, channel: Any) -> bool:
+    import time
+
+    now = time.monotonic()
+    keys = ((int(guild_id), "id", int(getattr(channel, "id", 0) or 0)), (int(guild_id), "name", str(getattr(channel, "name", "")).lower()))
+    return any(_OWN_CHANNELS.get(key, 0) > now for key in keys)
+
 
 def _send(bot: Any, kind: str, guild: Any, **kwargs: Any) -> None:
     dispatch = getattr(bot, "dispatch", None)

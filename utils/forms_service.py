@@ -771,8 +771,9 @@ class FormsService:
                 overwrites[role] = seen
         wanted = self.fill(action["name"], guild, form, response) if action["name"] else f"{forms.plain(form['title'])}-{response['user_name'] or response['user_id']}"
         name = re.sub(r"[^a-z0-9_-]+", "-", wanted.lower()).strip("-")[:90] or "form-response"
-        channel = await guild.create_text_channel(ticket_names.with_status(name, forms.WAITING_ON_STAFF, thread=False), category=category,
-                                                  overwrites=overwrites, reason=reason)
+        channel_name = ticket_names.with_status(name, forms.WAITING_ON_STAFF, thread=False)
+        hooks.bot_channel(guild.id, name=channel_name)  # automations count it as the bot's own (audit 3 F-147)
+        channel = await guild.create_text_channel(channel_name, category=category, overwrites=overwrites, reason=reason)
         self._opened(response, channel, index)
         await self._send_opening(channel, guild, form, response, action, only_them)
 
@@ -881,6 +882,7 @@ class FormsService:
                         f"Your ticket in {guild.name} was closed"[:256], f"**{forms.plain(form['title'])[:200]}** #{response.get('number') or response['id']}\n**Reason:** {reason}"))
             except discord.HTTPException:
                 pass  # their direct messages are closed; the reason is in the transcript
+        hooks.bot_channel(getattr(getattr(channel, "guild", None), "id", 0), channel_id=channel.id)
         await channel.delete(reason=f"Ticket closed by {closer} ({closer.id})" + (f": {reason}" if reason else "")[:400])
         forms.set_ticket_state(self.storage, response["id"], forms.CLOSED)
         self.desk.channels.discard(channel.id)

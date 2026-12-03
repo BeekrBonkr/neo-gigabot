@@ -5,6 +5,7 @@ import logging
 import discord
 from discord.ext import commands
 
+from utils.automations import hooks
 from utils.numbers import is_digits
 from utils import tempvoice as store
 from utils.modules import enabled_in
@@ -48,6 +49,7 @@ class TempVoice(commands.Cog):
                 await self._delete(channel)
 
     async def _delete(self, channel: discord.abc.GuildChannel) -> None:
+        hooks.bot_channel(getattr(getattr(channel, "guild", None), "id", 0), channel_id=channel.id)
         try:
             await channel.delete(reason="Temporary voice channel is empty")
         except discord.NotFound:
@@ -86,9 +88,11 @@ class TempVoice(commands.Cog):
         overwrites = dict(getattr(hub, "overwrites", None) or {})
         overwrites[member] = discord.PermissionOverwrite(manage_channels=True, move_members=True, connect=True, view_channel=True)
         overwrites[guild.me] = discord.PermissionOverwrite(manage_channels=True, move_members=True, connect=True, view_channel=True)
+        name = channel_name(str(settings.get("tempvoice_name") or ""), member)
+        hooks.bot_channel(guild.id, name=name)  # automations count it as the bot's own (audit 3 F-147)
         try:
             channel = await guild.create_voice_channel(
-                channel_name(str(settings.get("tempvoice_name") or ""), member), category=hub.category, overwrites=overwrites,
+                name, category=hub.category, overwrites=overwrites,
                 user_limit=int(settings.get("tempvoice_user_limit", 0) or 0), reason=f"Temporary voice channel for {member} ({member.id})",
             )
         except discord.HTTPException as exc:
