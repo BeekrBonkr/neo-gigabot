@@ -25,9 +25,14 @@ class Stickies(commands.Cog):
         self._locks: dict[int, asyncio.Lock] = {}
 
     async def post(self, channel: discord.abc.Messageable, sticky: dict) -> None:
-        """Delete the previous copy and send a fresh one."""
+        """Delete the previous copy and send a fresh one. `sticky` may be
+        stale by the time the lock is free (another re-post may have run), so
+        the row is read again inside it."""
         lock = self._locks.setdefault(channel.id, asyncio.Lock())
         async with lock:
+            sticky = store.get(self.bot.storage_path, channel.id)
+            if not sticky or not sticky["active"]:
+                return  # removed or paused while this one waited
             if sticky.get("last_message_id"):
                 try:
                     await channel.get_partial_message(sticky["last_message_id"]).delete()

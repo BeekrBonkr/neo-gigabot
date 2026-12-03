@@ -384,7 +384,6 @@ def test_scheduled_pings_need_the_creators_mention_everyone_permission(storage):
     assert not sent or not sent[0].everyone
 
 
-@pytest.mark.xfail(strict=True, reason="F-21: two sticky re-posts that queue on the lock leave an untracked copy behind")
 def test_two_queued_sticky_reposts_leave_a_single_copy(storage):
     from cogs.stickies import Stickies
 
@@ -471,7 +470,6 @@ def _starboard(storage, *, source_private=False):
     return cog, payload, posted
 
 
-@pytest.mark.xfail(strict=True, reason="F-21: two star events for one message both post it to the starboard")
 def test_two_star_events_at_once_post_a_message_once(storage):
     cog, payload, posted = _starboard(storage)
 
