@@ -113,7 +113,7 @@ class Verification(commands.Cog):
         await interaction.response.send_message(f"You're verified. Welcome to **{guild.name}**!", ephemeral=True)
 
     @verification.command(name="role", description="Choose the role members get when they verify.")
-    @app_commands.describe(role="The role to grant", min_account_age_days="Refuse accounts younger than this many days (0 for no limit)")
+    @app_commands.describe(role="The role to grant.", min_account_age_days="Refuse accounts younger than this many days (0 for no limit).")
     @app_commands.checks.has_permissions(administrator=True)
     async def set_role(self, interaction: discord.Interaction, role: discord.Role, min_account_age_days: app_commands.Range[int, 0, 365] = 0) -> None:
         refused = setter_problem(interaction.guild, role, interaction.user)
@@ -129,7 +129,7 @@ class Verification(commands.Cog):
         await self.bot.embeds.success_interaction(interaction, "Verification Role Set", text, ephemeral=True)
 
     @verification.command(name="post", description="Post the verification message with its button.")
-    @app_commands.describe(channel="Where to post it (defaults to this channel)")
+    @app_commands.describe(channel="Where to post it (defaults to this channel).")
     @app_commands.checks.has_permissions(administrator=True)
     async def post(self, interaction: discord.Interaction, channel: discord.TextChannel | None = None) -> None:
         target = channel or interaction.channel

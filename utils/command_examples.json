@@ -105,7 +105,7 @@
   "kiss": "/kiss user:@Casey",
   "lockchannel": "/lockchannel channel:#general",
   "lockdown off": "/lockdown off",
-  "lockdown on": "/lockdown on minutes:30",
+  "lockdown on": "/lockdown on duration:30m",
   "lockdown status": "/lockdown status",
   "meme": "/meme",
   "memegen achievement": "/memegen achievement text:Finished the group project alone",

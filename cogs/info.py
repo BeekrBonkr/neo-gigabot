@@ -75,7 +75,7 @@ class Info(commands.Cog):
         await self.bot.embeds.respond(interaction, embed=embed)
 
     @app_commands.command(name="userinfo", description="Show details about a member: account age, join date, roles, and more.")
-    @app_commands.describe(user="Member to look up (defaults to you)")
+    @app_commands.describe(user="Member to look up (defaults to you).")
     @app_commands.guild_only()
     async def userinfo(self, interaction: discord.Interaction, user: discord.Member | None = None) -> None:
         member = user or interaction.user
@@ -125,7 +125,7 @@ class Info(commands.Cog):
         await self.bot.embeds.respond(interaction, embed=embed)
 
     @app_commands.command(name="feedback", description="Send feedback or a bug report to the bot's owner.")
-    @app_commands.describe(message="Your feedback")
+    @app_commands.describe(message="Your feedback.")
     @app_commands.checks.cooldown(1, 60.0)
     async def feedback(self, interaction: discord.Interaction, message: app_commands.Range[str, 1, 1000]) -> None:
         owner_id = getattr(self.bot.config, "owner_id", 0)

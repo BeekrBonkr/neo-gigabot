@@ -49,6 +49,13 @@ NOT_SAFE = frozenset({"animate togif", "edit collage"})  # they need files someo
 # runner holds back any private answer bound for "here" whatever the command,
 # so a command missing from this list still can't leak.
 PRIVATE_REPLIES = frozenset({"warnings view", "modhistory", "note add", "tags list"})
+# Moderation commands whose result became private later (audit UX-21). The
+# builder explains them like the ones above, but saving only explains rather
+# than refusing "here", so rules saved before keep saving and running (their
+# answer is held back like any private answer bound for "here").
+PRIVATE_RESULTS = frozenset({"warn", "mute", "unmute", "kick"})
+PRIVATE_RESULT_NOTE = ("its answer is private now (only whoever runs it sees it), so it is not posted in the channel it happened in. "
+                       "The command still runs. To see the answer, send it by DM to the member or to a channel you choose.")
 PRIVATE_REPLY_NOTE = ("Its answer is private (normally only whoever runs it sees it), so it never goes to the channel "
                       "it happened in: send it by DM to the member, to a channel you choose, or nowhere.")
 
@@ -157,7 +164,7 @@ def describe(command: Any) -> dict[str, Any]:
         "blockable": blockable(name),
     }
     spec["unattended"] = not_runnable_reason(spec)
-    spec["private_reply"] = name in PRIVATE_REPLIES
+    spec["private_reply"] = name in PRIVATE_REPLIES or name in PRIVATE_RESULTS
     spec["danger"] = "This removes members from the server automatically." if "kick_members" in permissions and spec["unattended"] is None else None
     return spec
 

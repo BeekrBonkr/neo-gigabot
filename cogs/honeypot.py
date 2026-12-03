@@ -162,7 +162,7 @@ class Honeypot(commands.Cog):
         return channel
 
     @honeypot.command(name="create", description="Create a honeypot channel at the top of the server and turn the honeypot on.")
-    @app_commands.describe(name="Name of the new channel (default: do-not-post-here)")
+    @app_commands.describe(name="Name of the new channel (default: do-not-post-here).")
     @app_commands.checks.has_permissions(administrator=True)
     @app_commands.checks.bot_has_permissions(ban_members=True, manage_messages=True, manage_channels=True)
     async def create(self, interaction: discord.Interaction, name: app_commands.Range[str, 1, 90] = DEFAULT_CHANNEL_NAME) -> None:
@@ -177,7 +177,7 @@ class Honeypot(commands.Cog):
             "moderators, admins and bots are exempt."), ephemeral=True)
 
     @honeypot.command(name="set", description="Make a channel the honeypot. Anyone who posts in it is removed.")
-    @app_commands.describe(channel="The trap channel (use one nobody needs)", action="What happens to whoever posts there (default: ban)")
+    @app_commands.describe(channel="The trap channel (use one nobody needs).", action="What happens to whoever posts there (default: ban).")
     @app_commands.choices(action=[
         app_commands.Choice(name="Ban", value="ban"),
         app_commands.Choice(name="Softban (kick and delete their messages)", value="softban"),

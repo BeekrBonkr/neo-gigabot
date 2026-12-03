@@ -510,6 +510,10 @@ def test_autoplay_is_switched_from_the_web_by_those_who_manage_the_server(storag
             done = await (await _act(client, 4, "autoplay", enabled="false")).json()
             assert done["session"]["autoplay"] is False and get_guild_settings(storage, 77)["music_autoplay"] is False
             assert (await _act(client, 999, "autoplay", enabled="true")).status == 403
+            # /music autoplay is gone (it is a /settings switch now): an old disabled-list entry for it changes nothing
+            update_guild_settings(storage, 77, {"blocked_commands": ["music autoplay"]})
+            done = await (await _act(client, 4, "autoplay", enabled="true")).json()
+            assert done["session"]["autoplay"] is True
 
     asyncio.run(run())
 

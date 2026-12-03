@@ -29,7 +29,7 @@ class Cases(commands.Cog):
         self.bot = bot
 
     @app_commands.command(name="modhistory", description="Show a member's moderation history and moderator notes.")
-    @app_commands.describe(user="Whose history to show")
+    @app_commands.describe(user="Whose history to show.")
     @app_commands.checks.has_permissions(moderate_members=True)
     @app_commands.default_permissions(moderate_members=True)
     @app_commands.guild_only()
@@ -56,7 +56,7 @@ class Cases(commands.Cog):
         await self.bot.embeds.respond(interaction, embed=embed, ephemeral=True)
 
     @note.command(name="add", description="Leave a private note on a member for other moderators.")
-    @app_commands.describe(user="Who the note is about", text="The note (members never see it)")
+    @app_commands.describe(user="Who the note is about.", text="The note (members never see it).")
     @app_commands.checks.has_permissions(moderate_members=True)
     async def note_add(self, interaction: discord.Interaction, user: discord.User, text: app_commands.Range[str, 1, case_store.MAX_NOTE_LENGTH]) -> None:
         try:
@@ -67,7 +67,7 @@ class Cases(commands.Cog):
         await self.bot.embeds.success_interaction(interaction, "Note Saved", f"Note `#{note_id}` added for {user.mention}.", ephemeral=True)
 
     @note.command(name="remove", description="Remove a moderator note by its number.")
-    @app_commands.describe(note_id="The note's number, shown in /modhistory")
+    @app_commands.describe(note_id="The note's number, shown in /modhistory.")
     @app_commands.checks.has_permissions(moderate_members=True)
     async def note_remove(self, interaction: discord.Interaction, note_id: int) -> None:
         removed = case_store.remove_note(self.bot.storage_path, interaction.guild.id, note_id)

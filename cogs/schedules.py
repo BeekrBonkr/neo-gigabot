@@ -148,8 +148,8 @@ class Schedules(commands.Cog):
 
     @schedule.command(name="add", description="Schedule a message. For exact times and other actions, use the website.")
     @app_commands.describe(
-        channel="Where to post it", message="What to post",
-        when="How long from now, like 30m, 2h or 1d", repeat="Repeat every, like 1d or 1w (leave empty to post once)",
+        channel="Where to post it.", message="What to post.",
+        when="How long from now, like 30m, 2h or 1d.", repeat="Repeat every, like 1d or 1w (leave empty to post once).",
     )
     @app_commands.checks.has_permissions(manage_guild=True)
     async def add(self, interaction: discord.Interaction, channel: discord.TextChannel, message: app_commands.Range[str, 1, store.MAX_CONTENT_LENGTH],
@@ -187,7 +187,7 @@ class Schedules(commands.Cog):
         await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed(f"Scheduled Actions ({len(entries)}/{store.MAX_SCHEDULES_PER_GUILD})", text[:4000]), ephemeral=True)
 
     @schedule.command(name="remove", description="Cancel a scheduled message or action.")
-    @app_commands.describe(schedule_id="Its number, shown in /schedule list")
+    @app_commands.describe(schedule_id="Its number, shown in /schedule list.")
     @app_commands.checks.has_permissions(manage_guild=True)
     async def remove(self, interaction: discord.Interaction, schedule_id: int) -> None:
         if store.remove(self.bot.storage_path, interaction.guild.id, schedule_id) is None:

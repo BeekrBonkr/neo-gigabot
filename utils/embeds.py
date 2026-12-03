@@ -357,9 +357,11 @@ class EmbedManager:
         return await self.respond(interaction, embed=self.success_embed(title, description), **kwargs)
 
     async def error_interaction(self, interaction: discord.Interaction, title: str, description: str, **kwargs: Any) -> discord.Message | None:
+        """An error reply, private (ephemeral) unless the caller says otherwise."""
         from utils.automations.hooks import refused  # an error reply means the command said no ("A command was used": refused)
 
         refused(interaction, "error_reply", description or title)
+        kwargs.setdefault("ephemeral", True)
         return await self.respond(interaction, embed=self.error_embed(title, description), **kwargs)
 
     async def warning_interaction(self, interaction: discord.Interaction, title: str, description: str, **kwargs: Any) -> discord.Message | None:

@@ -65,6 +65,15 @@ CATEGORY_DEFS: Final[list[tuple[str, str, str, list[str]]]] = [
 # Not a category of its own: every command from the categories above that was
 # added recently, newest first. It is only offered while there are some.
 NEW_KEY, NEW_EMOJI, NEW_LABEL = "new", "🆕", "What's New"
+# The right-click (message context) menus, which Discord shows under Apps and
+# not in the slash list. Context menus have no description of their own.
+MENU_HELP: Final[dict[str, str]] = {
+    "Edit Image": "Pick an effect for the image in that message.",
+    "Datamosh": "Open the datamosh panel for the clip in that message.",
+    "Quote Message": "Turn that message into a quote image.",
+    "Set Image Source": "Use that message's image for your next image commands.",
+    "Clear Image Source": "Stop using the image source you set.",
+}
 
 
 # Who the menu is being built for: a test of whether that person can use a
@@ -272,6 +281,14 @@ class Help(commands.Cog):
     def _category_command_count(self, names: list[str]) -> int:
         return len(self._commands_in(names))
 
+    def _menu_lines(self) -> list[str]:
+        """One line per right-click menu the bot has registered."""
+        get_commands = getattr(self.bot.tree, "get_commands", None)
+        if get_commands is None:
+            return []
+        menus = [menu.name for menu in get_commands(type=discord.AppCommandType.message)]
+        return [f"- **{name}** - {MENU_HELP.get(name, 'Works on the message you right-clicked.')}" for name in menus]
+
     def build_home_embed(self) -> discord.Embed:
         counts = [(emoji, label, self._category_command_count(names)) for _key, emoji, label, names in CATEGORY_DEFS]
         lines = [f"{emoji} **{label}** - {count} command(s)" for emoji, label, count in counts if count]
@@ -280,12 +297,14 @@ class Help(commands.Cog):
         if fresh:
             lines.insert(0, f"{NEW_EMOJI} **{NEW_LABEL}** - {fresh} command(s) added in the last month")
         return self.bot.embeds.create(
-            title="📖 GigaBot Help",
+            title=f"📖 {getattr(getattr(self.bot, 'user', None), 'name', None) or 'Bot'} Help",
             description=(f"{beta_notice(self.bot.config)}\n\n" if beta_notice(self.bot.config) else "")
             + ("Pick a category below to see what you can use in this server.\n\n" if _usable.get() is not None
                else "Pick a category below to see what I can do.\n\n")
             + "\n".join(lines)
             + ("\n\n*Commands you don't have the permissions for, and ones this server has turned off, are left out.*" if hidden else "")
+            + ("\n\n🖱️ **Right-click menus** - right-click a message (long-press on mobile), then **Apps**:\n"
+               + "\n".join(menus) if (menus := self._menu_lines()) else "")
             + (f"\n\n🌐 **Website** - {site_link(self.bot, 'open it')} for the web music player, playlists, the full command list, "
                "and a settings dashboard for admins." if site_url(self.bot) else ""),
             color=HELP_COLOR,

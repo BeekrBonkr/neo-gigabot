@@ -51,11 +51,31 @@ def test_every_command_fits_discords_limits_and_has_a_real_description():
     assert max(children.values()) <= 25, "a group holds at most 25 subcommands"
 
 
-@pytest.mark.xfail(strict=True, reason="UX-25: /say's message option is described as a bare placeholder '…'")
 def test_every_option_has_a_real_description():
     bad = [(c.qualified_name, p.name) for c in _slash() for p in c.parameters
            if not p.description or p.description in PLACEHOLDERS or len(p.description) > 100]
     assert bad == []
+
+
+def test_option_descriptions_and_choice_labels_are_written_the_same_way():
+    """UX-25 (owner decision, text fixes): descriptions are sentence case and
+    end with a period; choice labels start with a capital letter."""
+    descriptions = [(c.qualified_name, p.name, p.description) for c in _slash() for p in c.parameters
+                    if not (p.description[:1].isupper() or p.description[:1].isdigit()) or not p.description.endswith((".", "?", "!"))]
+    assert descriptions == []
+    labels = [(c.qualified_name, p.name, ch.name) for c in _slash() for p in c.parameters for ch in p.choices
+              if not (ch.name[:1].isupper() or not ch.name[:1].isalpha()) and ch.name not in {"iFunny"}]  # a brand keeps its own spelling
+    assert labels == []
+
+
+def test_durations_are_typed_as_text():
+    """UX-25 (owner decision, durations): a length of time is typed like 10m or 2h, never as a number of minutes."""
+    numbers = (discord.AppCommandOptionType.integer, discord.AppCommandOptionType.number)
+    as_numbers = [(c.qualified_name, p.name) for c in _slash() for p in c.parameters
+                  if p.type in numbers and p.name in ("minutes", "hours", "seconds", "duration")]
+    assert as_numbers == []
+    duration = _by_name("lockdown on")._params["duration"]
+    assert duration.type is discord.AppCommandOptionType.string and duration.default == "10m"
 
 
 def test_help_lists_every_top_level_command():
@@ -68,15 +88,35 @@ def test_help_lists_every_top_level_command():
     assert listed <= tops, f"help names commands that are gone: {sorted(listed - tops)}"
 
 
-@pytest.mark.xfail(strict=True, reason="UX-23: /help never mentions the right-click menus (Edit Image, Quote Message, Datamosh)")
 def test_help_mentions_the_right_click_menus():
     source = (ROOT / "cogs" / "help.py").read_text()
     assert "Edit Image" in source and ("right-click" in source.lower() or "Apps" in source)
 
 
+def test_help_home_lists_every_right_click_menu():
+    from cogs.help import MENU_HELP, Help
+
+    tree = real_tree()
+    cog = Help.__new__(Help)
+    cog.bot = NS(tree=NS(get_command=lambda name: None, get_commands=tree.get_commands), embeds=make_bot(None).embeds, config=None)
+    text = cog.build_home_embed().description
+    assert "Right-click menus" in text and "**Apps**" in text
+    menus = [menu.name for menu in tree.get_commands(type=discord.AppCommandType.message)]
+    assert menus and set(menus) <= set(MENU_HELP)
+    assert all(f"**{name}** - {MENU_HELP[name]}" in text for name in menus)
+
+
+def test_error_replies_are_private_by_default():
+    """UX-56: error_interaction replies privately unless told otherwise."""
+    bot = make_bot(None)
+    interaction = make_interaction(NS(id=1), NS(id=2))
+    asyncio.run(bot.embeds.error_interaction(interaction, "Nope", "Not here."))
+    assert interaction.response.sent[0][1].get("ephemeral") is True
+
+
 def test_every_error_reply_is_private():
-    """Error replies go through embeds.error_interaction, which defaults to a
-    public reply: every caller has to ask for ephemeral itself."""
+    """No caller asks error_interaction for a public reply (callers that still
+    pass ephemeral=True are harmless)."""
     public = []
     for path in [ROOT / "main.py", *sorted((ROOT / "cogs").glob("*.py")), *sorted((ROOT / "utils").rglob("*.py"))]:
         if "garden" in path.name:
@@ -84,7 +124,7 @@ def test_every_error_reply_is_private():
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "error_interaction":
                 flag = next((k.value for k in node.keywords if k.arg == "ephemeral"), None)
-                if flag is None or (isinstance(flag, ast.Constant) and flag.value is False):
+                if isinstance(flag, ast.Constant) and flag.value is False:
                     public.append(f"{path.relative_to(ROOT)}:{node.lineno}")
     assert public == []
 
@@ -243,3 +283,189 @@ def test_vote_and_simon_buttons_have_text_labels():
     votes, simon = asyncio.run(build())
     for view in (votes, simon):
         assert all(getattr(item, "label", None) for item in view.children), type(view).__name__
+
+
+# ---------- /settings ----------
+
+def _dashboard(storage, category, website=""):
+    from cogs.settings import SettingsDashboardView
+
+    bot = make_bot(storage)
+    bot.config.website_url = website
+    return SettingsDashboardView(bot, 42, 11, category)
+
+
+def test_settings_reaches_every_module(storage):
+    """UX-05: every module is on a /settings page; the ones the other pages
+    don't cover are listed on More Modules with their state and where to set
+    them up, and can be switched on and off there."""
+    from cogs.settings import CATEGORIES, MORE_MODULES
+    from utils.modules import MODULES
+    from utils.settings import get_guild_settings
+
+    on_their_own_page = {"welcome", "leave", "member_roles", "moderation", "modlog", "logging", "starboard", "music"}
+    assert {value for value, *_ in CATEGORIES} >= on_their_own_page - {"leave", "member_roles"}
+    listed = [module for module, *_ in MORE_MODULES]
+    assert len(listed) == len(set(listed)) and set(listed) | on_their_own_page == set(MODULES)
+
+    view = _dashboard(storage, "modules", website="https://example.test")
+    settings = get_guild_settings(storage, 42)
+    view._rebuild_items(settings)
+    text = view._build_embed(settings).description
+    assert "**Automations**: ⚫ Off. Built on the website" in text and "https://example.test/app/42/automations" in text
+    assert "**Forms**: 🟢 On" in text and "https://example.test/app/42/forms" in text
+    assert "**Automod**: ⚫ Off. Set up on the [website](https://example.test/app/42/settings/automod)." in text
+    assert "Every setting here is also on the" not in text
+
+    switches = view.children[1]
+    switches._values = ["automod", "forms"]
+    interaction = make_interaction(NS(id=42), NS(id=11))
+    asyncio.run(switches.callback(interaction))
+    after = get_guild_settings(storage, 42)
+    assert after["automod_enabled"] is True and after["forms_enabled"] is True and after["tags_enabled"] is False
+
+
+def test_greeting_no_longer_claims_settings_does_everything():
+    from cogs.settings import Settings
+
+    cog = Settings(make_bot(None))
+    guild = NS(id=42, name="Test")
+    assert "everything" not in cog._intro_text(guild, dm=True)
+    cog.bot.config.website_url = "https://example.test"
+    text = cog._intro_text(guild, dm=True)
+    assert "does the same" not in text and "automations, forms" in text
+
+
+class _ModalResponse:
+    """A response that keeps what was sent, edited and opened."""
+
+    def __init__(self):
+        self.sent, self.edited, self.modals, self._done = [], [], [], False
+
+    def is_done(self):
+        return self._done
+
+    async def send_message(self, content=None, **kwargs):
+        self._done = True
+        self.sent.append((content, kwargs))
+
+    async def edit_message(self, **kwargs):
+        self._done = True
+        self.edited.append(kwargs)
+
+    async def send_modal(self, modal):
+        self._done = True
+        self.modals.append(modal)
+
+
+def _press():
+    return NS(response=_ModalResponse(), user=NS(id=11), message=None)
+
+
+def test_greeting_modals_list_every_placeholder(storage):
+    """UX-27: the join and leave forms name every placeholder the greeting fills in."""
+    view = _dashboard(storage, "welcome")
+    for opener in (view._on_edit_join_message, view._on_edit_leave_message):
+        interaction = _press()
+        asyncio.run(opener(interaction))
+        label = interaction.response.modals[0].children[0]
+        assert isinstance(label, discord.ui.Label) and label.text in ("Join message", "Leave message")
+        assert all(p in label.description for p in ("{mention}", "{user}", "{name}", "{server}", "{count}"))
+
+
+def test_settings_modals_keep_what_was_typed_after_an_error(storage):
+    """UX-27: a refused value comes back with a Try Again button that reopens the form with the typed text in it."""
+    from cogs.settings import StarboardThresholdModal, WarnEscalationModal
+    from utils.settings import get_guild_settings
+
+    view = _dashboard(storage, "music")
+    interaction = _press()
+    asyncio.run(view._on_edit_default_volume(interaction))
+    modal = interaction.response.modals[0]
+    modal.field._value = "150"
+    submit = _press()
+    asyncio.run(modal.on_submit(submit))
+    error, kwargs = submit.response.sent[0]
+    assert "between 0 and 100" in error and kwargs["ephemeral"] is True
+    retry = _press()
+    asyncio.run(kwargs["view"].children[0].callback(retry))
+    again = retry.response.modals[0]
+    assert again.field.default == "150" and again.title == "Default Volume" and again.key == "music_default_volume"
+    assert get_guild_settings(storage, 42)["music_default_volume"] == 50
+
+    warn = WarnEscalationModal(view, 3, "1h", 0)
+    warn.threshold_input._value, warn.duration_input._value, warn.window_input._value = "5", "soon", "30"
+    submit = _press()
+    asyncio.run(warn.on_submit(submit))
+    retry = _press()
+    asyncio.run(submit.response.sent[0][1]["view"].children[0].callback(retry))
+    again = retry.response.modals[0]
+    assert (again.threshold_input.default, again.duration_input.default, again.window_input.default) == ("5", "soon", "30")
+
+    stars = StarboardThresholdModal(view, 3)
+    stars.threshold_input._value = "zero"
+    submit = _press()
+    asyncio.run(stars.on_submit(submit))
+    retry = _press()
+    asyncio.run(submit.response.sent[0][1]["view"].children[0].callback(retry))
+    assert retry.response.modals[0].threshold_input.default == "zero"
+
+
+def test_a_fixed_value_from_try_again_updates_the_panel(storage):
+    from utils.settings import get_guild_settings
+
+    view = _dashboard(storage, "music")
+    panel_edits = []
+
+    async def edit(**kwargs):
+        panel_edits.append(kwargs)
+
+    view.message = NS(id=1, edit=edit)
+    interaction = _press()
+    asyncio.run(view._on_edit_default_volume(interaction))
+    modal = interaction.response.modals[0]
+    modal.field._value = "80"
+    submit = _press()
+    submit.message = NS(id=2)              # sent from the error message's Try Again button
+    asyncio.run(modal.on_submit(submit))
+    assert get_guild_settings(storage, 42)["music_default_volume"] == 80
+    assert panel_edits and "Saved" in submit.response.edited[0]["content"]
+
+
+def test_settings_reset_says_so_and_labels_read_clearly(storage):
+    from cogs.image_menu import EffectForm, readable_name
+    from utils.settings import get_guild_settings, update_guild_settings
+
+    update_guild_settings(storage, 42, {"listen_to_bots": True})
+    view = _dashboard(storage, "general")
+    view._confirming_reset = True
+    interaction = _press()
+    asyncio.run(view._on_confirm_reset(interaction))
+    embed = interaction.response.edited[0]["embed"]
+    assert embed.description.startswith("✅ All settings were reset to their defaults.")
+    assert get_guild_settings(storage, 42)["listen_to_bots"] is False
+    assert "reset" not in view._build_embed(get_guild_settings(storage, 42)).description  # said once
+
+    labels = [getattr(item, "label", "") for item in view.children]
+    assert "Respond To Other Bots: Off" in labels and not any("Listen To Bots" in (label or "") for label in labels)
+    view.category = "moderation"
+    view._rebuild_items(get_guild_settings(storage, 42))
+    labels = [getattr(item, "label", "") or "" for item in view.children]
+    assert "Warning Escalation (Off)" in labels and not any("/" in label for label in labels)
+
+    changemymind = next(c for c in _slash() if c.name == "changemymind")
+    assert readable_name(changemymind) == "Change my mind"
+
+    async def form():
+        return EffectForm(NS(), NS(), changemymind, [])
+
+    assert asyncio.run(form()).title == "Change my mind"
+
+
+def test_help_is_titled_with_the_bots_own_name():
+    """UX-55: the Beta bot's help says Neo-GigabotBeta, the live one Neo-GigaBot."""
+    from cogs.help import Help
+
+    cog = Help.__new__(Help)
+    cog.bot = NS(tree=NS(get_command=lambda name: None), embeds=make_bot(None).embeds, config=None, user=NS(name="Neo-GigabotBeta"))
+    assert cog.build_home_embed().title == "📖 Neo-GigabotBeta Help"

@@ -1128,7 +1128,7 @@ class Fun(commands.Cog):
         view.message = await interaction.followup.send(embed=embed, view=view, wait=True)
 
     @app_commands.command(name="wiki", description="Get a Wikipedia summary for a topic.")
-    @app_commands.describe(query="What to look up")
+    @app_commands.describe(query="What to look up.")
     @app_commands.checks.cooldown(1, 5.0)
     async def wiki(self, interaction: discord.Interaction, query: app_commands.Range[str, 1, 200]) -> None:
         if not await self._ensure_fun_command_allowed(interaction, "wiki"):
@@ -1175,7 +1175,7 @@ class Fun(commands.Cog):
             )
 
     @app_commands.command(name="weather", description="Get the current weather for a city.")
-    @app_commands.describe(city="City name, optionally 'city,country-code'")
+    @app_commands.describe(city="City name, optionally 'city,country-code'.")
     @app_commands.checks.cooldown(1, 5.0)
     async def weather(self, interaction: discord.Interaction, city: app_commands.Range[str, 1, 100]) -> None:
         if not await self._ensure_fun_command_allowed(interaction, "weather"):
@@ -1276,7 +1276,7 @@ class Fun(commands.Cog):
         await interaction.followup.send(embed=embed)
 
     @app_commands.command(name="gif", description="Search for a GIF.")
-    @app_commands.describe(query="What kind of GIF to search for")
+    @app_commands.describe(query="What kind of GIF to search for.")
     @app_commands.checks.cooldown(1, 5.0)
     async def gif(self, interaction: discord.Interaction, query: app_commands.Range[str, 1, 100]) -> None:
         if not await self._ensure_fun_command_allowed(interaction, "gif"):

@@ -895,8 +895,10 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         return True if check is None else bool(check(member).view_channel)  # every real channel has permissions_for
 
     def _autoplay_access(self, guild: discord.Guild, user_id: int) -> tuple[bool, str]:
-        """Whether this user may switch autoplay from the website: the same
-        people /music autoplay answers to, those who can manage the server."""
+        """Whether this user may switch autoplay from the website: those who
+        can manage the server. Autoplay is a server setting (the music_autoplay
+        key, on the /settings Music page), not a command, so no disabled
+        command stands in the way."""
         member = guild.get_member(user_id)
         if member is None:
             return False, "You are not a member of this server."
@@ -904,9 +906,6 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             return False, WEB_PLAYER_OFF
         if not member.guild_permissions.manage_guild:
             return False, "Only people who can manage the server can change autoplay."
-        # DJ mode gates playback, not settings, so only a disabled command stands in the way.
-        if blocking_entry("music autoplay", get_guild_settings(self.storage, guild.id).get("blocked_commands")) is not None:
-            return False, "/music autoplay is disabled in this server."
         return True, ""
 
     def _web_enabled(self, guild: discord.Guild, key: str) -> bool:

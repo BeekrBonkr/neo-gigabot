@@ -79,9 +79,9 @@ class Stickies(commands.Cog):
 
     @sticky.command(name="add", description="Stick a message to the bottom of this channel (or replace the one there).")
     @app_commands.describe(
-        message="The text to keep at the bottom. Type \\n for a new line",
-        embed="Post it as an embed instead of plain text",
-        slow="Re-post it less often, for busy channels",
+        message="The text to keep at the bottom. Type \\n for a new line.",
+        embed="Post it as an embed instead of plain text.",
+        slow="Re-post it less often, for busy channels.",
     )
     @app_commands.checks.has_permissions(manage_messages=True)
     async def add(self, interaction: discord.Interaction, message: app_commands.Range[str, 1, store.MAX_CONTENT_LENGTH],
@@ -98,9 +98,9 @@ class Stickies(commands.Cog):
 
     @sticky.command(name="edit", description="Change this channel's sticky: its text, or how it is posted.")
     @app_commands.describe(
-        message="New text (leave empty to keep it). Type \\n for a new line",
-        embed="Post it as an embed instead of plain text",
-        slow="Re-post it less often, for busy channels",
+        message="New text (leave empty to keep it). Type \\n for a new line.",
+        embed="Post it as an embed instead of plain text.",
+        slow="Re-post it less often, for busy channels.",
     )
     @app_commands.checks.has_permissions(manage_messages=True)
     async def edit(self, interaction: discord.Interaction, message: app_commands.Range[str, 1, store.MAX_CONTENT_LENGTH] | None = None,

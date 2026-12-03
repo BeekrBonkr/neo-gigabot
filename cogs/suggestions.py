@@ -86,7 +86,7 @@ class Suggestions(commands.Cog):
         await interaction.response.edit_message(embed=build_embed(suggestion, author))
 
     @app_commands.command(name="suggest", description="Suggest something for this server. Everyone can vote on it.")
-    @app_commands.describe(idea="Your suggestion")
+    @app_commands.describe(idea="Your suggestion.")
     @app_commands.checks.cooldown(1, 60.0)
     @app_commands.guild_only()
     async def suggest(self, interaction: discord.Interaction, idea: app_commands.Range[str, 5, store.MAX_SUGGESTION_LENGTH]) -> None:
@@ -110,7 +110,7 @@ class Suggestions(commands.Cog):
         await self.bot.embeds.success_interaction(interaction, "Suggestion Posted", f"Suggestion #{suggestion['number']} is up in {channel.mention}: {message.jump_url}", ephemeral=True)
 
     @suggestion.command(name="channel", description="Choose the channel suggestions are posted in, or turn them off.")
-    @app_commands.describe(channel="Where suggestions go (leave empty to turn suggestions off)")
+    @app_commands.describe(channel="Where suggestions go (leave empty to turn suggestions off).")
     @app_commands.checks.has_permissions(manage_messages=True)  # the group's default, so everyone who sees it can use it
     async def set_channel(self, interaction: discord.Interaction, channel: discord.TextChannel | None = None) -> None:
         update_guild_settings(self.bot.storage_path, interaction.guild.id, {"suggestions_channel_id": str(channel.id) if channel else ""})
@@ -153,13 +153,13 @@ class Suggestions(commands.Cog):
         )
 
     @suggestion.command(name="approve", description="Approve a suggestion and close its voting.")
-    @app_commands.describe(number="The suggestion's number", reason="Shown on the suggestion and sent to its author")
+    @app_commands.describe(number="The suggestion's number.", reason="Shown on the suggestion and sent to its author.")
     @app_commands.checks.has_permissions(manage_messages=True)
     async def approve(self, interaction: discord.Interaction, number: int, reason: str | None = None) -> None:
         await self._decide(interaction, number, "approved", reason)
 
     @suggestion.command(name="deny", description="Deny a suggestion and close its voting.")
-    @app_commands.describe(number="The suggestion's number", reason="Shown on the suggestion and sent to its author")
+    @app_commands.describe(number="The suggestion's number.", reason="Shown on the suggestion and sent to its author.")
     @app_commands.checks.has_permissions(manage_messages=True)
     async def deny(self, interaction: discord.Interaction, number: int, reason: str | None = None) -> None:
         await self._decide(interaction, number, "denied", reason)

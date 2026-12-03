@@ -126,7 +126,7 @@ class AutomationRoutes:
             if first and automation_id is None and not get_guild_settings(self.storage, guild.id).get("automations_enabled"):
                 update_guild_settings(self.storage, guild.id, {"automations_enabled": True})  # building the first one is setting the module up
             return web.json_response({"ok": True, "detail": f"{'Saved' if before else 'Created'} the automation {saved['name']}", "id": saved["id"],
-                                      "warnings": access.bot_warnings(guild, rule), "before": before})
+                                      "warnings": access.bot_warnings(guild, rule) + model.private_reply_notes(rule), "before": before})
         if action == "dryrun":
             rule = self._rule_or_error(body.get("rule"))
             from cogs.automations import DiscordExecutor, sample_event  # the cog module is loaded by then; imported here to keep the import order free
@@ -143,7 +143,8 @@ class AutomationRoutes:
                 event.values["message.content"] = sample
             result = await Engine(self.storage, DiscordExecutor(self.bot)).run(automation, event, dry=True, skip_conditions=bool(body.get("skip_conditions")))
             problems = access.editor_problems(guild, member, rule)
-            return web.json_response({"ok": True, "result": result, "problems": problems, "warnings": access.bot_warnings(guild, rule),
+            return web.json_response({"ok": True, "result": result, "problems": problems,
+                                      "warnings": access.bot_warnings(guild, rule) + model.private_reply_notes(rule),
                                       "dangers": model.dangers(rule), "summary": model.summary(rule, self._names(guild))})
         if automation_id is None:
             raise self.Error(400, "Choose an automation.")

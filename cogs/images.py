@@ -60,6 +60,10 @@ OVERLAY_PLACEMENTS = (
     "center", "top", "bottom", "left", "right",
     "topleft", "topright", "bottomleft", "bottomright",
 )
+OVERLAY_PLACEMENT_LABELS = {
+    "center": "Center", "top": "Top", "bottom": "Bottom", "left": "Left", "right": "Right",
+    "topleft": "Top left", "topright": "Top right", "bottomleft": "Bottom left", "bottomright": "Bottom right",
+}
 
 # toptext/middletext/bottomtext: classic Impact meme text should fill as much of the
 # image as it can without touching the edges, growing OR shrinking to fit - not just
@@ -1142,8 +1146,8 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
     )
     @app_commands.choices(
         position=[
-            app_commands.Choice(name="top", value="top"),
-            app_commands.Choice(name="bottom", value="bottom"),
+            app_commands.Choice(name="Top", value="top"),
+            app_commands.Choice(name="Bottom", value="bottom"),
         ]
     )
     @app_commands.checks.cooldown(1, 5.0)
@@ -1546,7 +1550,7 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
         scale_percent="Overlay width as a percent of the base image's width.",
         opacity="Overlay opacity percent.",
     )
-    @app_commands.choices(placement=[app_commands.Choice(name=name, value=name) for name in OVERLAY_PLACEMENTS])
+    @app_commands.choices(placement=[app_commands.Choice(name=OVERLAY_PLACEMENT_LABELS[name], value=name) for name in OVERLAY_PLACEMENTS])
     @app_commands.checks.cooldown(1, 5.0)
     async def overlay(
         self,
@@ -1720,8 +1724,8 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
     )
     @app_commands.choices(
         style=[
-            app_commands.Choice(name="pixelate", value="pixelate"),
-            app_commands.Choice(name="blur", value="blur"),
+            app_commands.Choice(name="Pixelate", value="pixelate"),
+            app_commands.Choice(name="Blur", value="blur"),
         ]
     )
     @app_commands.checks.cooldown(1, 10.0)

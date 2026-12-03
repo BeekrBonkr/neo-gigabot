@@ -10,6 +10,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from utils.cases import add_case
+from utils.durations import format_duration, parse_duration
 from utils.modules import enabled_in
 from utils.settings import get_guild_settings, get_logging_channel_id, get_mod_log_channel_id
 
@@ -160,13 +161,20 @@ class AntiRaid(commands.Cog):
     )
 
     @lockdown.command(name="on", description="Start a lockdown: new members are kicked until it ends.")
-    @app_commands.describe(minutes="How long the lockdown lasts (default 10)")
+    @app_commands.describe(duration="How long the lockdown lasts, like 30m or 2h (default 10m, up to 1 day).")
     @app_commands.checks.has_permissions(kick_members=True)
     @app_commands.checks.bot_has_permissions(kick_members=True)
-    async def lockdown_on(self, interaction: discord.Interaction, minutes: app_commands.Range[int, 1, 1440] = 10) -> None:
-        self.tracker.lock(interaction.guild.id, minutes)
-        await self.bot.embeds.success_interaction(interaction, "Lockdown Started", f"New members will be kicked for the next **{minutes} minute(s)**. End it with `/lockdown off`.", ephemeral=True)
-        await self._alert(interaction.guild, "🛡️ Lockdown Started", f"Started by {interaction.user.mention} for {minutes} minute(s).")
+    async def lockdown_on(self, interaction: discord.Interaction, duration: app_commands.Range[str, 1, 20] = "10m") -> None:
+        delta = parse_duration(duration)
+        if delta is None or not timedelta(minutes=1) <= delta <= timedelta(days=1):
+            await self.bot.embeds.error_interaction(
+                interaction, "Invalid Duration", "Give a length from 1 minute to 1 day, like `30m`, `2h` or `1d`.", ephemeral=True
+            )
+            return
+        self.tracker.lock(interaction.guild.id, delta.total_seconds() / 60)
+        length = format_duration(delta)
+        await self.bot.embeds.success_interaction(interaction, "Lockdown Started", f"New members will be kicked for the next **{length}**. End it with `/lockdown off`.", ephemeral=True)
+        await self._alert(interaction.guild, "🛡️ Lockdown Started", f"Started by {interaction.user.mention} for {length}.")
 
     @lockdown.command(name="off", description="End the lockdown now.")
     @app_commands.checks.has_permissions(kick_members=True)
