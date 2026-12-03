@@ -416,12 +416,14 @@ class Run:
             self.results.append({"type": "wait", "label": "Wait", "ok": True, "result": "Nothing comes after this wait"})
             return
         resume = {"v": graph.VERSION, "at": nxt, "stack": list(stack), "outputs": self._saved_outputs()}
+        run_at = self.engine.now() + engine_module.timedelta(seconds=seconds)
         try:
-            store.add_pending(self.engine.storage_path, self.automation, self.engine.now() + engine_module.timedelta(seconds=seconds), resume,
-                              engine_module.snapshot(self.event))
+            store.add_pending(self.engine.storage_path, self.automation, run_at, resume, engine_module.snapshot(self.event))
         except store.AutomationError as exc:
             self.results.append({"type": "wait", "label": "Wait", "ok": False, "result": str(exc)})
             raise engine_module.StepError(str(exc)) from exc
+        if self.engine.on_wait is not None:
+            self.engine.on_wait(run_at)  # a short wait gets its own wake-up (the cog's loop only looks every 30 s)
         self.results.append({"type": "wait", "label": "Wait", "ok": True, "result": f"Waiting {ago(seconds)}; the rest runs then"})
         raise engine_module.Waiting
 

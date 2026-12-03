@@ -855,6 +855,8 @@ class Automations(commands.Cog):
         self.bot = bot
         self.executor = DiscordExecutor(bot)
         self.engine = Engine(bot.storage_path, self.executor)
+        self.engine.on_wait = self._wake_at
+        self._wakeups: set[asyncio.Task] = set()
         self._schedule_runs: dict[int, asyncio.Task] = {}  # a server's scheduled runs still going
         access.LOG_CHANNEL_OF = self._log_channel
 
@@ -895,7 +897,31 @@ class Automations(commands.Cog):
             text = render(automation["rule"]["trigger"]["options"].get("reply") or "Done!", event.values) or "Done!"
         await interaction.followup.send(text[:2000], ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
-    @tasks.loop(seconds=30)
+    WAIT_LOOP_SECONDS = 30
+
+    def _wake_at(self, run_at: datetime) -> None:
+        """A wait that ends before the loop next looks gets a wake-up of its own,
+        so a 5 second wait takes 5 seconds. Only in memory: after a restart the
+        loop picks it up. Resuming twice is safe (drop_pending claims each wait)."""
+        delay = (run_at - datetime.now(timezone.utc)).total_seconds()
+        if delay >= self.WAIT_LOOP_SECONDS:
+            return
+
+        async def wake() -> None:
+            await asyncio.sleep(max(0.0, delay) + 0.05)
+            try:
+                await self.resume_due()
+            except Exception:  # noqa: BLE001 - the loop tries again
+                LOGGER.exception("Resuming a short automation wait failed")
+
+        try:
+            task = asyncio.get_running_loop().create_task(wake())
+        except RuntimeError:
+            return  # no running event loop: the loop picks it up
+        self._wakeups.add(task)
+        task.add_done_callback(self._wakeups.discard)
+
+    @tasks.loop(seconds=WAIT_LOOP_SECONDS)
     async def _waits(self) -> None:
         try:
             await self.resume_due()

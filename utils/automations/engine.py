@@ -404,6 +404,7 @@ class Engine:
                  now=None) -> None:
         self.storage_path = storage_path
         self.executor = executor
+        self.on_wait = None  # called with when a wait ends, as a run starts waiting (the cog wakes up for short ones)
         self.limits = Limits(clock or time.monotonic)
         self.rng = rng or random.Random()
         self.now = now or (lambda: datetime.now(timezone.utc))
