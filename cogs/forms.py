@@ -471,11 +471,15 @@ class Forms(commands.Cog):
         """A whole response from the pop-ups, through the same checks as any other."""
         guild = home_guild(interaction)
         try:
-            await self.service.respond(guild, form, interaction.user.id, str(interaction.user), answers, test=test, via=forms.DISCORD)
+            result = await self.service.respond(guild, form, interaction.user.id, str(interaction.user), answers, test=test, via=forms.DISCORD)
         except FormError as exc:
             await self.bot.embeds.error_interaction(interaction, "Not Sent", str(exc), ephemeral=True)
             return
         self._progress.pop((interaction.user.id, form["id"]), None)
+        if result.get("ticket_failed"):
+            await self.bot.embeds.error_interaction(interaction, "Ticket Not Opened", "We couldn't open your ticket. Staff have been told, and your answers were kept.",
+                                                    ephemeral=True)
+            return
         if test:
             await self.bot.embeds.success_interaction(interaction, "Test Sent", f"Your test response to **{label(form['title'], 200)}** is listed with the others, marked as a test. "
                                                       "None of the form's actions ran.", ephemeral=True)

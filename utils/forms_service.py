@@ -256,10 +256,30 @@ class FormsService:
         new_id = forms.submit(self.storage, form, user_id, user_name, cleaned, test=test)
         response = forms.get_response(self.storage, guild.id, new_id)
         notified = await self.announce(guild, form, response)
+        failed: list[str] = []
         if not test:
-            await self.run_actions(guild, form, response, "submit")
+            failed = await self.run_actions(guild, form, response, "submit")
             hooks.form_submitted(self.bot, guild, form, user_id)
-        return {"response_id": new_id, "edited": False, "notified": notified}
+        ticket_failed = any(entry.split(":", 1)[0] in forms.TICKET_ACTIONS for entry in failed)
+        if ticket_failed:
+            await self._report_failed_ticket(guild, form, response, failed)
+        return {"response_id": new_id, "edited": False, "notified": notified, "failed": failed, "ticket_failed": ticket_failed}
+
+    async def _report_failed_ticket(self, guild: discord.Guild, form: dict[str, Any], response: dict[str, Any], failed: list[str]) -> None:
+        """Tell the staff, in the mod log (or the form's own channel), that a ticket could not be opened, and why."""
+        raw = str(form["options"]["channel_id"] or "")
+        channel_id = get_mod_log_channel_id(self.storage, guild.id) or (int(raw) if is_digits(raw) else 0)
+        channel = guild.get_channel(channel_id) if channel_id else None
+        if channel is None:
+            return
+        why = "; ".join(entry for entry in failed if entry.split(":", 1)[0] in forms.TICKET_ACTIONS)[:1000]
+        embed = self.bot.embeds.warning_embed(
+            "🎫 Ticket Not Opened", f"A ticket for {self.who(form, response)} from **{forms.plain(form['title'])[:200]}** could not be opened: {why}\n\n"
+            "They were told the staff know about it. Their answers are kept with the form's responses.")
+        try:
+            await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException as exc:
+            log.info("Could not report a ticket that failed to open in guild %s: %s", guild.id, exc)
 
     async def withdraw(self, guild: discord.Guild, form: dict[str, Any], response_id: int, user_id: int) -> dict[str, Any]:
         """Take back this person's own response, while nobody has decided it.

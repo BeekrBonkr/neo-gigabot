@@ -458,7 +458,6 @@ def test_the_action_that_opened_a_ticket_decides_its_transcript_and_buttons(stor
     run(storage, scenario)
 
 
-@pytest.mark.xfail(strict=True, reason="FRM-8: when a ticket's channel can't be opened, the person is told their answers were sent and nothing else")
 def test_a_failed_ticket_action_is_reported(storage):
     async def scenario(w, get, post):
         made = ticket_world(w)
@@ -467,7 +466,17 @@ def test_a_failed_ticket_action_is_reported(storage):
         service = service_for(w)
         result = await service.respond(w.guild, service.get(GUILD, form_id), ROBIN, "robin", {"q1": "A question", "q2": "help"}, via="discord")
         assert made == []                                                                     # no ticket channel
-        assert result.get("failed"), result
+        assert result.get("failed") and result["ticket_failed"], result
+        update_guild_settings(storage, GUILD, {"mod_log_channel_id": "10"})
+        before = len(w.channels[10].sent)
+        cog = cog_for(w)
+        sending = interaction(w, w.people[SAM], w.channels[11])
+        await cog.take(sending, service.get(GUILD, form_id), {"q1": "A question", "q2": "help"})
+        told = sending.response.sent[-1][1]["embed"]
+        assert told.title == "Ticket Not Opened" and "We couldn't open your ticket. Staff have been told" in told.description
+        reported = w.channels[10].sent[before:]
+        assert len(reported) == 1 and reported[0][1]["embed"].title == "🎫 Ticket Not Opened" and "category is gone" in reported[0][1]["embed"].description
+        assert reported[0][1]["allowed_mentions"].users is False
 
     run(storage, scenario)
 
