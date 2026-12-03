@@ -662,9 +662,19 @@ class Engine:
             results.append({"type": step["type"], "label": label, "ok": False, "result": str(exc)})
             raise
         except Exception as exc:  # noqa: BLE001 - reported in the run log
-            LOGGER.warning("Automation %s step %s failed: %s", automation["id"], step["type"], exc)
-            results.append({"type": step["type"], "label": label, "ok": False, "result": f"Failed: {exc}"[:300]})
-            raise StepError(str(exc)) from exc
+            if type(exc).__name__ == "RateLimited":  # discord.py, over max_ratelimit_timeout (audit 3 F-115)
+                LOGGER.warning("Automation %s step %s hit a long rate limit: %s", automation["id"], step["type"], exc)
+                result = "Skipped: Discord asked the bot to wait too long before doing this again."
+            elif type(exc).__module__.split(".")[0] == "discord" or isinstance(exc, asyncio.TimeoutError):
+                LOGGER.warning("Automation %s step %s failed: %s", automation["id"], step["type"], exc)
+                result = f"Failed: {exc}"
+            else:
+                # A bug in the bot: a traceback for the owner's error alerts, and no
+                # Python text in the server's run log (audit 3 F-135).
+                LOGGER.exception("Automation %s step %s broke", automation["id"], step["type"])
+                result = "Failed: something went wrong inside the bot while doing this."
+            results.append({"type": step["type"], "label": label, "ok": False, "result": result[:300]})
+            raise StepError(result) from exc
         finally:
             hooks.RUNNING.reset(running)
         results.append({"type": step["type"], "label": label, "ok": True, "result": done})

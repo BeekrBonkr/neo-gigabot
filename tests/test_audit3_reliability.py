@@ -164,7 +164,6 @@ def test_per_member_values_outlive_the_member_and_the_cap_then_refuses_new_membe
 
 # ---------- REL-5: a bug in a Discord step is logged as a warning only ----------
 
-@pytest.mark.xfail(strict=True, reason="REL-5: non-Discord exceptions in a step are logged at WARNING without a traceback, so no owner alert")
 def test_a_bug_inside_a_step_reaches_the_owner_error_alerts(storage, caplog):
     bot, guild, channel, mod, sam, low, high = setup_server(storage)
     cog = Automations(bot)
@@ -362,3 +361,19 @@ def test_at_the_cap_the_oldest_values_of_members_who_left_make_room(storage, mon
     with store.connect(storage) as connection:
         members = {row[0] for row in connection.execute("SELECT member_id FROM automation_vars WHERE guild_id = ?", (guild.id,))}
     assert members == {mod.id, sam.id}
+
+
+def test_a_long_rate_limit_is_a_skipped_block_not_a_bug(storage, caplog):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    cog = Automations(bot)
+    store.save(storage, guild.id, "Hello", {"trigger": {"type": "member_join"}, "steps": [
+        {"type": "send_message", "options": {"channel": "70", "content": "hi"}}]}, mod.id)
+
+    async def limited(*args, **kwargs):
+        raise discord.RateLimited(600.0)
+
+    channel.send = limited
+    with caplog.at_level(logging.WARNING):
+        results = asyncio.run(cog.engine.process(build_event("member_join", guild, member=sam)))
+    assert results[0]["status"] == "failed" and "wait too long" in results[0]["detail"]["steps"][0]["result"]
+    assert not any(record.levelno >= logging.ERROR for record in caplog.records)
