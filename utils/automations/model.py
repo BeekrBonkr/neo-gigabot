@@ -41,6 +41,7 @@ LIMITS: dict[str, int] = {
     "actions_per_run": 25,          # blocks that act on Discord in one run; going over pauses the automation
     "run_busy_seconds": 5,          # time one run keeps the bot busy (not counting waits on Discord); going over pauses it
     "evaluations_per_minute_guild": 1500,  # all automations of one server together; going over fails the run
+    "condition_evaluations_per_minute_guild": 6000,  # "Only if" work that didn't pass, on its own count (audit 3 F-124)
     "guild_busy_ms_per_minute": 500,  # bot-wide guard: a server over this share of the bot's time has its runs skipped
     "steps_per_automation": 25,     # only for splitting migrated /autorole automations
     "chain_depth": 5,

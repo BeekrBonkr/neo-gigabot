@@ -288,6 +288,7 @@ class Limits:
         self.guild_runs: dict[int, deque] = {}
         self.member_runs: dict[tuple, deque] = {}
         self.guild_evaluations: dict[int, list[float]] = {}
+        self.guild_condition_evaluations: dict[int, list[float]] = {}
         self.busy_time: dict[int, list[float]] = {}
 
     @staticmethod
@@ -365,6 +366,13 @@ class Limits:
         window = self._minute(self.guild_evaluations, guild_id)
         window[1] += amount
         return window[1] <= model.LIMITS["evaluations_per_minute_guild"]
+
+    def conditions_allowed(self, guild_id: int) -> bool:
+        """Whether this server's Only-if checks that didn't pass are within their own minute's budget."""
+        return self._minute(self.guild_condition_evaluations, guild_id)[1] <= model.LIMITS["condition_evaluations_per_minute_guild"]
+
+    def add_condition_evaluations(self, guild_id: int, amount: int) -> None:
+        self._minute(self.guild_condition_evaluations, guild_id)[1] += amount
 
     def add_busy(self, guild_id: int, seconds: float) -> None:
         if seconds > 0:
@@ -510,13 +518,17 @@ class Engine:
             return None
         if limited and not deciding and self.limits.guild_busy(event.guild_id):
             return self._log(automation, event, "skipped", {"error": "This server's automations used their share of the bot's time this minute."})
+        if limited and not deciding and not skip_conditions and not self.limits.conditions_allowed(event.guild_id):
+            return self._log(automation, event, "skipped", {"error": "This server's automations checked their Only if too many times this minute."})
         self.load_values(automation, event)
         run = flow.Run(self, automation, event, rule, dry=dry)
         passed, checks = (True, []) if skip_conditions else _only_if(run)
         if not passed:
             if limited:  # working out "Only if" took time too (review 2026-12-03)
                 self.limits.add_busy(event.guild_id, run.busy())
-                self.limits.add_evaluations(event.guild_id, run.evaluated)
+                # on a count of its own, so busy chat that doesn't match can't starve the
+                # server's other automations of their budget (audit 3 F-124)
+                self.limits.add_condition_evaluations(event.guild_id, run.evaluated)
             return self._log(automation, event, "skipped", {"conditions": checks}, dry=dry)
         if limited:
             refusal = self.limits.run_allowed(automation, member_id, loop_check=loop_check)

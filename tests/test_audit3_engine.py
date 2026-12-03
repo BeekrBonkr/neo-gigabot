@@ -104,7 +104,6 @@ def test_a_pattern_re2_cannot_run_is_refused_when_saving():
 
 # ---------- ENG-3 (F-72 changed): failed Only if runs still use up the server's minute budget ----------
 
-@pytest.mark.xfail(strict=True, reason="ENG-3: messages that fail an Only if use up the server's evaluation budget, so other automations fail")
 def test_failed_only_if_runs_do_not_starve_other_automations(storage):
     executor = FakeExecutor()
     engine = make_engine(storage, executor)
@@ -433,3 +432,13 @@ def test_test_for_real_refuses_a_draft_that_was_never_published(storage):
     assert not saved["published"] and store.unfinished(saved)
     asyncio.run(cog.test.callback(cog, make_interaction(guild, mod, channel), "Half done", True))
     assert channel.sent == []
+
+
+def test_failed_only_if_work_still_has_a_cap_of_its_own(storage, monkeypatch):
+    monkeypatch.setitem(model.LIMITS, "condition_evaluations_per_minute_guild", 30)
+    engine = make_engine(storage, FakeExecutor())
+    rule = g([{"id": "c", "type": "message_text", "options": {"match": "contains", "text": "never-typed"}}, send("s", "matched")],
+             [data("c", "out", "trigger", "only_if"), flow("trigger", "s")])
+    store.save(storage, 1, "Keyword", rule, 5)
+    results = [asyncio.run(engine.process(event(content="chat", member_id=1000 + n)))[0] for n in range(40)]
+    assert "too many times" in results[-1]["detail"].get("error", "")
