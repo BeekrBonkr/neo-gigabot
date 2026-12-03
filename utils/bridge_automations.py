@@ -160,17 +160,19 @@ class AutomationRoutes:
             unconfirmed = [warning for warning in model.dangers(rule) if not body.get("confirmed")]
             if unconfirmed:
                 raise self.Error(409, f"Confirm this first: {unconfirmed[0]}", field="confirm")
-            first = not store.list_for_guild(self.storage, guild.id)
+            # the server's first published automation (a draft or not) sets the module up (audit 3 UX-59)
+            first = not any(entry["published"] for entry in store.list_for_guild(self.storage, guild.id))
             before = store.get(self.storage, guild.id, automation_id) if automation_id else None
             try:
                 saved = store.save(self.storage, guild.id, body.get("name"), rule, member.id, automation_id,
-                                   enabled=None if body.get("enabled") is None else bool(body.get("enabled")),
+                                   # Publish makes it run: it switches the automation on (audit 3 UX-59)
+                                   enabled=True if body.get("enabled") is None else bool(body.get("enabled")),
                                    expected_updated_at=str(body["updated_at"]) if automation_id and body.get("updated_at") else None)
             except store.AutomationConflict as exc:  # someone else saved it meanwhile (audit F-109)
                 raise self.Error(409, str(exc)) from None
             except store.AutomationError as exc:
                 raise self.Error(400, str(exc), field="name") from None
-            if first and automation_id is None and not get_guild_settings(self.storage, guild.id).get("automations_enabled"):
+            if first and not get_guild_settings(self.storage, guild.id).get("automations_enabled"):
                 update_guild_settings(self.storage, guild.id, {"automations_enabled": True})  # building the first one is setting the module up
             return web.json_response({"ok": True, "detail": f"{'Published' if before else 'Created'} the automation {saved['name']}", "id": saved["id"],
                                       "version": saved["version"],

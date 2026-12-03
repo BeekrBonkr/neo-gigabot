@@ -287,10 +287,12 @@ def _save_locked(storage_path: Path, guild_id: int, name: str, cleaned: dict[str
             )
             automation_id = int(cursor.lastrowid)
         else:
-            row = connection.execute("SELECT id, rule, updated_at, draft_updated_at FROM automations WHERE id = ? AND guild_id = ?",
+            row = connection.execute("SELECT id, rule, updated_at, draft_updated_at, published FROM automations WHERE id = ? AND guild_id = ?",
                                      (int(automation_id), int(guild_id))).fetchone()
             if row is None:
                 raise AutomationError("That automation no longer exists.")
+            if enabled is None and not row["published"]:
+                enabled = True  # a draft's first publish switches it on, as publishing a new one does (audit 3 UX-59)
             version = max(row["updated_at"], row["draft_updated_at"] or "")
             # Only the whole version counts: a draft saved since by someone else
             # makes it newer, so publishing over it is refused (audit 3 F-118).

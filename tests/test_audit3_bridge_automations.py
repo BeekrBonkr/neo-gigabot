@@ -266,3 +266,14 @@ def test_a_name_in_a_draft_waits_for_publish(storage):
     assert drafted["name"] == "Welcome" and drafted["draft_name"] == "Greeter"
     published = store.save(storage, GUILD, "Greeter", WELCOME, MANAGER, saved["id"], expected_updated_at=drafted["version"])
     assert published["name"] == "Greeter" and published["draft"] is None and published["draft_name"] == "Greeter"
+
+
+def test_publish_switches_a_switched_off_automation_on(storage):
+    async def scenario(w, get, post):
+        status, reply = await post(user_id=MANAGER, action="save", name="Welcome", rule=WELCOME)
+        automation_id = reply["id"]
+        store.set_enabled(w.storage, GUILD, automation_id, False)
+        status, reply = await post(user_id=MANAGER, action="save", id=automation_id, name="Welcome", rule=WELCOME)
+        assert status == 200 and store.get(w.storage, GUILD, automation_id)["active"]
+
+    run(storage, scenario)

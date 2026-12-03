@@ -65,7 +65,6 @@ def test_scheduled_actions_that_were_switched_off_stay_off(storage):
     assert not get_guild_settings(storage, 2).get("automations_enabled")
 
 
-@pytest.mark.xfail(strict=True, reason="UXR-7: Publish leaves a never-published draft switched off, but switches a brand-new one on")
 def test_publish_gives_the_same_state_with_or_without_a_draft_first(storage):
     rule = {"trigger": {"type": "member_join"}, "steps": [{"type": "send_message", "options": {"channel": "70", "content": "hi"}}]}
     direct = store.save(storage, 1, "Direct", rule, 5)
@@ -75,7 +74,6 @@ def test_publish_gives_the_same_state_with_or_without_a_draft_first(storage):
     assert published["active"] == direct["active"]
 
 
-@pytest.mark.xfail(strict=True, reason="UXR-7: publishing a server's first automation after a draft leaves the Automations module off")
 def test_publishing_the_first_automation_after_a_draft_turns_the_module_on(storage):
     async def scenario(w, get, post):
         update_guild_settings(w.storage, GUILD, {"automations_enabled": False})
