@@ -244,7 +244,6 @@ def test_one_automation_raising_stops_the_others_for_that_event(storage, monkeyp
     assert "Second" in calls
 
 
-@pytest.mark.xfail(strict=True, reason="AUT-9: a message the automation deleted reports as someone else's deletion")
 def test_a_message_the_bot_deleted_is_not_marked_as_its_own(storage):
     bot, guild, channel, mod, sam, low, high = setup_server(storage)
     cog = Automations(bot)
@@ -260,6 +259,21 @@ def test_a_message_the_bot_deleted_is_not_marked_as_its_own(storage):
     cog.engine.dispatch = seen.append
     asyncio.run(cog.on_message_delete(message))
     assert seen and seen[0].by_bot is True
+
+
+def test_a_member_the_automation_kicked_leaves_as_the_bots_own_doing(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    mod.roles.append(Role(7, "Kickers", 4, discord.Permissions(kick_members=True)))
+    cog = Automations(bot)
+    store.save(storage, guild.id, "Leave log", {"trigger": {"type": "member_leave"}, "steps": [send("left: {member.name}", channel="70")]}, mod.id)
+    e = build_event("member_join", guild, member=sam)
+    asyncio.run(cog.executor.perform({"type": "kick_member", "options": {"notify": False}}, e, {"id": 1, "name": "Kick", "updated_by": mod.id}, Text(e, random.Random())))
+    assert sam.kicked
+    seen = []
+    cog.engine.dispatch = seen.append
+    asyncio.run(cog.on_member_remove(sam))
+    asyncio.run(cog.on_member_remove(mod))  # someone else leaving is theirs
+    assert [e.by_bot for e in seen] == [True, False]
 
 
 def test_a_bot_actions_echo_loop_pauses_itself(storage):

@@ -457,6 +457,7 @@ class DiscordExecutor:
             return f"Timed out {member.display_name} for {ago(seconds)}"
         if moderation is not None and options.get("notify", True):
             await moderation._try_dm(member, embeds.warning_embed("You Were Kicked", f"You were kicked from **{guild.name}**.\nReason: {reason}"), guild_id=guild.id)
+        self.remember_own(guild.id, member.id, "kicked")  # so "A member leaves" knows the bot did it (audit F-84)
         await member.kick(reason=reason)
         if moderation is not None:
             await moderation._log_mod_action(guild, event="kick", title="👢 Automation Kick", color=embeds.warning_color,
@@ -490,6 +491,7 @@ class DiscordExecutor:
                 return f"Reacted with {options['emoji']}"
             if kind == "delete_message":
                 message = await self._message(event)
+                self.remember_own(guild.id, message.id, "deleted")  # so "A message is deleted" knows the bot did it (audit F-84)
                 await message.delete()
                 return "Deleted the message"
             if kind == "create_thread":
@@ -685,7 +687,7 @@ class Automations(commands.Cog):
         if not self._listening(message.guild, "message_deleted"):
             return
         event = build_event("message_deleted", message.guild, member=message.author, channel=message.channel, message=message,
-                            by_bot=self._by_bot(message.author))
+                            by_bot=self._by_bot(message.author) or self.executor.was_own(message.guild.id, message.id, "deleted"))
         event.objects["message"] = None  # gone: nothing can reply to it or react on it
         self.engine.dispatch(event)
 
@@ -719,7 +721,8 @@ class Automations(commands.Cog):
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member) -> None:
         if self._listening(member.guild, "member_leave"):
-            self.engine.dispatch(build_event("member_leave", member.guild, member=member))
+            self.engine.dispatch(build_event("member_leave", member.guild, member=member,
+                                             by_bot=self.executor.was_own(member.guild.id, member.id, "kicked")))
 
     @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
