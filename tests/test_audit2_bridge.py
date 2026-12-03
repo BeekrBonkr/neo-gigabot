@@ -187,7 +187,6 @@ def test_a_settings_save_to_the_value_already_set_meanwhile_is_not_a_conflict(st
     assert _run(cog, body) == 200
 
 
-@pytest.mark.xfail(strict=True, reason="F-67: channel and role IDs are not checked against the guild when settings are saved")
 def test_settings_refuse_a_channel_that_is_not_in_the_server(storage):
     cog = _world(storage)
 
@@ -195,6 +194,19 @@ def test_settings_refuse_a_channel_that_is_not_in_the_server(storage):
         return (await _put(client, storage, ADMIN, mod_log_channel_id="700000000000000001")).status
 
     assert _run(cog, body) == 400
+
+
+def test_settings_accept_the_servers_own_ids_and_keep_stale_ones(storage):
+    # F-67: a role of the server is fine; an ID stored before (a deleted channel) never blocks a save.
+    cog = _world(storage)
+    update_guild_settings(storage, GUILD, {"mod_log_channel_id": "700000000000000001"})
+
+    async def body(client):
+        return [(await _put(client, storage, ADMIN, music_djadmin_role_id=str(LOW.id))).status,
+                (await _put(client, storage, ADMIN, listen_to_bots=True)).status,
+                (await _put(client, storage, ADMIN, automod_exempt_roles=["123456789012345678"])).status]
+
+    assert _run(cog, body) == [200, 200, 400]
 
 
 def test_data_delete_checks_the_acting_user_when_named(storage):

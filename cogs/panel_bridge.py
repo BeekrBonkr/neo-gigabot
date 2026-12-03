@@ -618,6 +618,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             cleaned[key] = before.get(key, defaults.get(key))
         if cleaned.get("welcome_card_background") == "image" and welcome_card.read_background(self.storage, raw) is None:
             cleaned["welcome_card_background"] = "gradient"  # nothing was uploaded to show
+        self._ids_exist(self.bot.get_guild(int(raw)), before, cleaned)
         if body.get("user_id") is not None:
             self._may_change(int(raw), self._user_id(request, str(body.get("user_id", ""))), before, cleaned)
         # Goes through the bot's own save path so its in-memory cache updates
@@ -625,6 +626,28 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         save_guild_settings(self.storage, int(raw), cleaned)
         log.info("Panel updated settings for guild %s", raw)
         return web.json_response({"before": before, "settings": get_guild_settings(self.storage, int(raw))})
+
+    @staticmethod
+    def _ids_exist(guild: discord.Guild | None, before: dict[str, Any], after: dict[str, Any]) -> None:
+        """A channel or role ID a save adds must be one of this server's (F-67).
+        IDs already stored are left alone, so a deleted channel never blocks a
+        save; a server the bot has left can't be checked and isn't."""
+        if guild is None:
+            return
+        for key in sorted(ID_LIST_KEYS | ID_SCALAR_KEYS | SETTING_IDS | SETTING_ID_LISTS):
+            if key in RETIRED_KEYS:
+                continue
+            if key.endswith(("channel_id", "channel_ids", "channels")):
+                kind, find = "channel", getattr(guild, "get_channel_or_thread", guild.get_channel)
+            elif key.endswith(("role_id", "roles")):
+                kind, find = "role", guild.get_role
+            else:
+                continue  # users need not be members
+            old, new = before.get(key), after.get(key)
+            known = {str(v) for v in (old if isinstance(old, list) else [old]) if v}
+            for item in new if isinstance(new, list) else [new]:
+                if item and str(item) not in known and find(int(item)) is None:
+                    raise BridgeError(400, f"{key}: there is no {kind} with ID {item} in this server.", field=key)
 
     @staticmethod
     def _changes_since(current: dict[str, Any], submitted: Any, base: Any, defaults: dict[str, Any]) -> dict[str, Any]:
