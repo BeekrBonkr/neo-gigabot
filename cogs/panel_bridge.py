@@ -1936,8 +1936,9 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             if run_at is None or not is_digits(interval):
                 raise BridgeError(400, "Choose when to post it.")
             try:
+                pings = bool(channel) and channel.permissions_for(admin).send_messages and channel.permissions_for(admin).mention_everyone
                 entry = schedule_store.add(self.storage, guild.id, channel.id if channel else 0, content, run_at, int(interval), admin.id,
-                                           action=kind, options=options)
+                                           action=kind, options=options, pings=pings)
             except schedule_store.ScheduleError as exc:
                 raise BridgeError(400, str(exc)) from exc
             where = f" in #{channel.name}" if channel else ""

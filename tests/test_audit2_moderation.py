@@ -354,7 +354,6 @@ def test_a_join_automation_cannot_give_every_newcomer_a_moderation_role(storage)
 
 # ---------------------------------------------------------------- schedules, stickies, starboard
 
-@pytest.mark.xfail(strict=True, reason="F-18: a Manage Server member without Mention Everyone can schedule @everyone pings")
 def test_scheduled_pings_need_the_creators_mention_everyone_permission(storage):
     from cogs.schedules import Schedules
 

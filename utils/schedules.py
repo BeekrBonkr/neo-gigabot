@@ -103,11 +103,14 @@ def clean_options(action: str, options: dict[str, Any] | None) -> dict[str, int]
 
 
 def add(storage_path: Path, guild_id: int, channel_id: int, content: str, run_at: datetime, interval_minutes: int, created_by: int,
-        *, action: str = "message", options: dict[str, Any] | None = None, now: datetime | None = None) -> dict[str, Any]:
+        *, action: str = "message", options: dict[str, Any] | None = None, pings: bool = False, now: datetime | None = None) -> dict[str, Any]:
+    """Store a scheduled action. `pings`: whether its text may ping @everyone
+    and roles, which the caller decides from the creator's own permissions."""
     now = now or datetime.now(timezone.utc)
     if action not in ACTIONS:
         raise ScheduleError("Unknown action.")
     cleaned = clean_options(action, options)
+    cleaned["pings"] = 1 if pings else 0
     content = (content or "").strip() if ACTIONS[action]["content"] != "unused" else ""
     if not ACTIONS[action]["channel"]:
         channel_id = 0

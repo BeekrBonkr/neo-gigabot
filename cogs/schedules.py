@@ -13,9 +13,28 @@ from utils.durations import parse_duration
 from utils.website import site_link
 
 LOGGER = logging.getLogger(__name__)
-# Written by admins, so role and @everyone pings are theirs to use, exactly as
-# if they had posted the announcement themselves.
+# Role and @everyone pings only for creators who could have sent them themselves
+# (Mention Everyone, and allowed to post in the channel); everyone else's go out silent.
 ADMIN_MENTIONS = discord.AllowedMentions(everyone=True, roles=True, users=True)
+QUIET_MENTIONS = discord.AllowedMentions(everyone=False, roles=False, users=True)
+
+
+def may_ping(channel, member) -> bool:
+    """Whether `member` could ping @everyone and roles in `channel` by posting there."""
+    if member is None or not hasattr(channel, "permissions_for"):
+        return False
+    permissions = channel.permissions_for(member)
+    return bool(permissions.send_messages and permissions.mention_everyone)
+
+
+def mentions_for(guild: discord.Guild, channel, entry: dict) -> discord.AllowedMentions:
+    options = entry.get("options") or {}
+    if "pings" in options:
+        allowed = bool(options["pings"])
+    else:  # stored before the creator's permissions were checked: check them now
+        get_member = getattr(guild, "get_member", None)
+        allowed = may_ping(channel, get_member(entry["created_by"]) if get_member else None)
+    return ADMIN_MENTIONS if allowed else QUIET_MENTIONS
 
 
 def describe_interval(minutes: int) -> str:
@@ -98,10 +117,11 @@ class Schedules(commands.Cog):
         """Carry out one scheduled action. Raises discord's errors for run_due to sort out."""
         action, options, content = entry["action"], entry["options"], entry["content"]
         reason = f"Scheduled action #{entry['id']}"
+        mentions = mentions_for(guild, channel, entry) if channel is not None else QUIET_MENTIONS
 
         async def note() -> None:
             if content:
-                await channel.send(content, allowed_mentions=ADMIN_MENTIONS)
+                await channel.send(content, allowed_mentions=mentions)
 
         if action in ("role_add", "role_remove"):
             member, role = guild.get_member(int(options.get("user_id", 0))), guild.get_role(int(options.get("role_id", 0)))
@@ -124,7 +144,7 @@ class Schedules(commands.Cog):
             await channel.purge(limit=int(options.get("count", 0)), check=lambda message: not message.pinned, reason=reason)
             await note()
         else:
-            await channel.send(content, allowed_mentions=ADMIN_MENTIONS)
+            await channel.send(content, allowed_mentions=mentions)
 
     @schedule.command(name="add", description="Schedule a message. For exact times and other actions, use the website.")
     @app_commands.describe(
@@ -141,7 +161,8 @@ class Schedules(commands.Cog):
         run_at = datetime.now(timezone.utc) + delay
         try:
             entry = store.add(self.bot.storage_path, interaction.guild.id, channel.id, message.replace("\\n", "\n"), run_at,
-                              int(every.total_seconds() // 60) if every else 0, interaction.user.id)
+                              int(every.total_seconds() // 60) if every else 0, interaction.user.id,
+                              pings=may_ping(channel, interaction.user))
         except store.ScheduleError as exc:
             await self.bot.embeds.error_interaction(interaction, "Not Scheduled", str(exc), ephemeral=True)
             return
