@@ -437,7 +437,6 @@ def test_a_failed_ticket_action_is_reported(storage):
     run(storage, scenario)
 
 
-@pytest.mark.xfail(strict=True, reason="FRM-9: two staff closing the same ticket at once each save a transcript (and the opener is told twice)")
 def test_closing_twice_at_once_saves_one_transcript(storage):
     async def scenario(w, get, post):
         made = ticket_world(w)
@@ -451,6 +450,10 @@ def test_closing_twice_at_once_saves_one_transcript(storage):
                              service.close_ticket(w.guild, made[0], form, response, w.people[ADMIN], "done"), return_exceptions=True)
         transcripts = [m for m in w.channels[12].sent[before:] if m[1].get("file")]
         assert len(transcripts) == 1, f"{len(transcripts)} transcripts"
+        assert made[0].deleted and service.desk.closing == set()
+        late = interaction(w, w.people[ADMIN], made[0])
+        await cog_for(w).close(late, response["id"])                                          # a close that comes after is told so
+        assert late.followups[-1]["embed"].title == "Already Closing" and "already closed" in late.followups[-1]["embed"].description
 
     run(storage, scenario)
 

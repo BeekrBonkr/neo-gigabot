@@ -67,6 +67,7 @@ class TicketDesk:
     def __init__(self, storage: Path) -> None:
         self.storage = storage
         self.channels: set[int] = {int(response["thread_id"]) for response in forms.open_tickets(storage)}
+        self.closing: set[int] = set()  # responses whose ticket is being closed right now, so a second close is turned away
         self.renamer = ticket_names.Renamer(self.state_of)
 
     def state_of(self, channel_id: int) -> str | None:
@@ -755,7 +756,21 @@ class FormsService:
         delete the ticket channel. Returns whether a transcript was saved.
         When a transcript channel is chosen but the transcript can't be saved
         there, nothing is deleted: why is added to `problems` and False is
-        returned. `without_transcript` closes it anyway, without one."""
+        returned. `without_transcript` closes it anyway, without one.
+        Raises FormError if the ticket is already closed or being closed."""
+        fresh = forms.get_response(self.storage, guild.id, response["id"])
+        if response["id"] in self.desk.closing:
+            raise FormError("Someone is already closing this ticket.")
+        if fresh is None or fresh["ticket_state"] == forms.CLOSED:
+            raise FormError("This ticket is already closed.")
+        self.desk.closing.add(response["id"])  # in the same step as the check: nothing awaits in between
+        try:
+            return await self._close(guild, channel, form, response, closer, reason, without_transcript, problems)
+        finally:
+            self.desk.closing.discard(response["id"])
+
+    async def _close(self, guild: discord.Guild, channel: Any, form: dict[str, Any], response: dict[str, Any], closer: Any, reason: str,
+                     without_transcript: bool, problems: list[str] | None) -> bool:
         reason = " ".join(reason.split())[:500]
         action = self.ticket_action(form) or {}
         saved = False

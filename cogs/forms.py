@@ -558,6 +558,9 @@ class Forms(commands.Cog):
         except discord.HTTPException as exc:
             await interaction.followup.send(embed=self.bot.embeds.error_embed("Not Closed", f"Discord refused: {exc}"), ephemeral=True)
             return
+        except FormError as exc:
+            await interaction.followup.send(embed=self.bot.embeds.error_embed("Already Closing", str(exc)), ephemeral=True)
+            return
         if problems:
             await interaction.followup.send(embed=self.bot.embeds.error_embed(
                 "Transcript Not Saved", f"{problems[0]} The ticket was not closed, so nothing is lost. Fix that and close it again, or close it without a transcript."),
