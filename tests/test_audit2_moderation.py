@@ -96,7 +96,6 @@ def test_warnings_remove_still_removes_a_juniors_warning(server):
     assert list_warnings(server.storage, server.guild.id, server.junior.id) == [] and "Warning Removed" in said(interaction)
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-8: /lock and /unlock let a Forbidden from set_permissions escape as 'Command Failed'")
 def test_lock_explains_when_the_bot_cannot_edit_the_channel_permissions(server, monkeypatch):
     monkeypatch.setattr(moderation, "may_manage_channel", lambda interaction, channel: True)
 
@@ -116,8 +115,11 @@ def test_lock_explains_when_the_bot_cannot_edit_the_channel_permissions(server, 
 
     server.guild.default_role = EVERYONE
     interaction = make_interaction(server.guild, server.admin, channel=Channel())
-    asyncio.run(Moderation.lock.callback(server.cog, interaction))  # raises today
+    asyncio.run(Moderation.lock.callback(server.cog, interaction))
     assert "permission" in said(interaction).lower()
+    for command in (Moderation.lock, Moderation.unlock):   # and the bot asks for Manage Roles before trying
+        cells = [cell.cell_contents for check in command.checks for cell in (check.__closure__ or ())]
+        assert any(isinstance(c, dict) and c.get("manage_roles") for c in cells), command.name
 
 
 # ---------------------------------------------------------------- command permission defaults

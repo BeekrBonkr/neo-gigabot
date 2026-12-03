@@ -1044,7 +1044,7 @@ class Moderation(commands.Cog):
     @app_commands.describe(channel="Channel to lock (defaults to the current channel)")
     @app_commands.checks.has_permissions(manage_channels=True)
     @app_commands.default_permissions(manage_channels=True)
-    @app_commands.checks.bot_has_permissions(manage_channels=True)
+    @app_commands.checks.bot_has_permissions(manage_channels=True, manage_roles=True)
     @app_commands.guild_only()
     async def lock(self, interaction: discord.Interaction, channel: discord.TextChannel | None = None) -> None:
         target = channel or interaction.channel
@@ -1064,14 +1064,15 @@ class Moderation(commands.Cog):
             return
 
         overwrite.send_messages = False
-        await target.set_permissions(everyone, overwrite=overwrite, reason=f"Locked by {interaction.user}")
+        if not await self._set_everyone_overwrite(interaction, target, overwrite, f"Locked by {interaction.user}"):
+            return
         await self.bot.embeds.success_interaction(interaction, "Channel Locked", f"{target.mention} is now locked.")
 
     @app_commands.command(name="unlock", description="Allow @everyone to send messages in a channel again.")
     @app_commands.describe(channel="Channel to unlock (defaults to the current channel)")
     @app_commands.checks.has_permissions(manage_channels=True)
     @app_commands.default_permissions(manage_channels=True)
-    @app_commands.checks.bot_has_permissions(manage_channels=True)
+    @app_commands.checks.bot_has_permissions(manage_channels=True, manage_roles=True)
     @app_commands.guild_only()
     async def unlock(self, interaction: discord.Interaction, channel: discord.TextChannel | None = None) -> None:
         target = channel or interaction.channel
@@ -1091,8 +1092,24 @@ class Moderation(commands.Cog):
             return
 
         overwrite.send_messages = None
-        await target.set_permissions(everyone, overwrite=overwrite, reason=f"Unlocked by {interaction.user}")
+        if not await self._set_everyone_overwrite(interaction, target, overwrite, f"Unlocked by {interaction.user}"):
+            return
         await self.bot.embeds.success_interaction(interaction, "Channel Unlocked", f"{target.mention} is now unlocked.")
+
+    async def _set_everyone_overwrite(self, interaction: discord.Interaction, target: discord.TextChannel,
+                                      overwrite: discord.PermissionOverwrite, reason: str) -> bool:
+        """Change @everyone's overwrite in a channel. False (after telling the
+        moderator) when Discord refused: the channel's own permissions can
+        deny the bot Manage Permissions even when its roles allow it."""
+        try:
+            await target.set_permissions(interaction.guild.default_role, overwrite=overwrite, reason=reason)
+        except discord.Forbidden:
+            await self.bot.embeds.error_interaction(
+                interaction, "Missing Permissions",
+                f"I need the Manage Permissions permission in {target.mention} to change who can send messages there.", ephemeral=True,
+            )
+            return False
+        return True
 
     # ---------- mass actions ----------
 
