@@ -787,7 +787,7 @@ def _child(event: Event, kind: str, extra_values: dict[str, Any] | None = None, 
 
 
 async def _flow_run(engine: Engine, step, automation, event, results, dry, rest, text) -> None:
-    label = "Run another automation"
+    label = model.STEPS["run_automation"]["label"]  # the editor's name, "Call automation" (audit 3 UX-67)
     target = store.get(engine.storage_path, event.guild_id, int(step["options"]["automation"]))
     if target is None:
         results.append({"type": "run_automation", "label": label, "ok": False, "result": "That automation doesn't exist any more."})
@@ -821,7 +821,7 @@ async def _flow_signal(engine: Engine, step, automation, event, results, dry, re
     if event.depth + 1 >= model.LIMITS["chain_depth"]:
         results.append({"type": "fire_signal", "label": label, "ok": False, "result": f"Stopped: automations started each other {model.LIMITS['chain_depth']} levels deep."})
         raise StepError("depth")
-    child = _child(event, "signal_received", {"signal.name": name, "signal.value": value}, {"signal": name}, summary=f"Signal {name} from {automation['name']}")
+    child = _child(event, "signal_received", {"signal.name": name, "signal.value": value}, {"signal": name}, summary=f"Broadcast {name} from {automation['name']}")
     outcomes = await engine.process(child)
     ran = sum(1 for o in outcomes if o["status"] in ("ok", "waiting"))
     results.append({"type": "fire_signal", "label": label, "ok": True, "result": f"Broadcast {name}: {ran} of {len(listeners)} listening automation{'s' if len(listeners) != 1 else ''} ran"})

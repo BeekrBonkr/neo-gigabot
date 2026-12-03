@@ -86,7 +86,6 @@ def test_publishing_the_first_automation_after_a_draft_turns_the_module_on(stora
     run(storage, scenario)
 
 
-@pytest.mark.xfail(strict=True, reason="UXR-8: the run log calls Call automation 'Run another automation'")
 def test_the_run_log_uses_the_blocks_editor_names(storage):
     async def go():
         engine_ = NS(storage_path=storage)
@@ -100,7 +99,6 @@ def test_the_run_log_uses_the_blocks_editor_names(storage):
     assert results[0]["label"] == model.STEPS["run_automation"]["label"]
 
 
-@pytest.mark.xfail(strict=True, reason="UXR-8: /automation button and /schedule still name events by their old wording")
 def test_discord_replies_name_events_as_the_editor_does():
     from cogs.schedules import Schedules
 

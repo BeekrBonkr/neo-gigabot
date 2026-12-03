@@ -71,7 +71,7 @@ def test_the_scheduler_runs_due_automations_once_and_counts_from_now(storage):
     assert state["next_at"] == late + timedelta(hours=1) and state["last_at"] == late
     assert asyncio.run(cog.run_schedules(late + timedelta(minutes=1))) == 0
     runs = store.runs(storage, guild.id, saved["id"])
-    assert runs[0]["status"] == "ok" and runs[0]["trigger"].startswith("On a schedule: every hour")
+    assert runs[0]["status"] == "ok" and runs[0]["trigger"].startswith("When the schedule fires: every hour")
 
 
 def test_a_one_off_runs_once_and_switching_back_on_skips_missed_runs(storage):

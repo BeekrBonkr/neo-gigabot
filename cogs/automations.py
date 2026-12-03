@@ -949,7 +949,7 @@ class Automations(commands.Cog):
                 if guild is None or not module_enabled(path, guild_id, MODULE):
                     continue
                 event = build_event("schedule", guild, now=now)
-                event.summary = "On a schedule: " + schedule.describe(options)
+                event.summary = "When the schedule fires: " + schedule.describe(options)
                 due.setdefault(guild_id, []).append((automation, event))
         # Each server's runs go in a task of their own, so one server's slow run
         # (say, Discord making it wait out a rate limit) never holds up another
@@ -1341,7 +1341,7 @@ class Automations(commands.Cog):
         hits = [t for t in templates.TEMPLATES if all(w in (t["name"] + " " + t["category"]).lower() for w in words)]
         return [app_commands.Choice(name=f"{t['category']}: {t['name']}"[:100], value=t["key"]) for t in hits][:25]
 
-    @automation.command(name="button", description="Post the button of a \"Someone presses a button\" automation in a channel.")
+    @automation.command(name="button", description="Post the button of a \"When a button is pressed\" automation in a channel.")
     @app_commands.describe(name="Which automation.", channel="Where to post the button.")
     @app_commands.checks.has_permissions(manage_guild=True)
     async def button(self, interaction: discord.Interaction, name: str, channel: discord.TextChannel) -> None:
@@ -1349,7 +1349,7 @@ class Automations(commands.Cog):
         if entry is None:
             return
         if entry["rule"]["trigger"]["type"] != "button_pressed":
-            await self.bot.embeds.error_interaction(interaction, "Not a Button", "That automation doesn't start with \"Someone presses a button\".", ephemeral=True)
+            await self.bot.embeds.error_interaction(interaction, "Not a Button", "That automation doesn't start with \"When a button is pressed\".", ephemeral=True)
             return
         try:
             await post_button(entry, interaction.guild, channel, interaction.user)

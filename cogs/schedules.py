@@ -20,7 +20,7 @@ class Schedules(commands.Cog):
     """Points /schedule at Automations, and moves anything still scheduled there."""
 
     schedule = app_commands.Group(
-        name="schedule", description="Scheduled actions are now automations with the \"On a schedule\" event.", guild_only=True,
+        name="schedule", description="Scheduled actions are now automations with the \"When the schedule fires\" event.", guild_only=True,
         default_permissions=discord.Permissions(manage_guild=True),
     )
 
@@ -40,7 +40,7 @@ class Schedules(commands.Cog):
 
     def moved(self, guild_id: int) -> str:
         where = site_link(self.bot, "Automations on the website", f"/app/{guild_id}/automations")
-        return ("Scheduled actions are now automations. Start one with the **On a schedule** event: every few minutes, daily, weekly, "
+        return ("Scheduled actions are now automations. Start one with the **When the schedule fires** event: every few minutes, daily, weekly, "
                 "monthly or once, at a time in your time zone, and it can do anything an automation can.\n"
                 + (f"Build one in {where}, or with `/automation`." if where else "Build one with `/automation`.")
                 + "\nAnything that was scheduled here was moved there for you.")
@@ -48,17 +48,17 @@ class Schedules(commands.Cog):
     async def _tell(self, interaction: discord.Interaction) -> None:
         await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed("Moved to Automations", self.moved(interaction.guild.id)), ephemeral=True)
 
-    @schedule.command(name="add", description="Scheduled actions are now automations with the \"On a schedule\" event.")
+    @schedule.command(name="add", description="Scheduled actions are now automations with the \"When the schedule fires\" event.")
     @app_commands.checks.has_permissions(manage_guild=True)
     async def add(self, interaction: discord.Interaction) -> None:
         await self._tell(interaction)
 
-    @schedule.command(name="list", description="Scheduled actions are now automations with the \"On a schedule\" event.")
+    @schedule.command(name="list", description="Scheduled actions are now automations with the \"When the schedule fires\" event.")
     @app_commands.checks.has_permissions(manage_guild=True)
     async def list_schedules(self, interaction: discord.Interaction) -> None:
         await self._tell(interaction)
 
-    @schedule.command(name="remove", description="Scheduled actions are now automations with the \"On a schedule\" event.")
+    @schedule.command(name="remove", description="Scheduled actions are now automations with the \"When the schedule fires\" event.")
     @app_commands.checks.has_permissions(manage_guild=True)
     async def remove(self, interaction: discord.Interaction) -> None:
         await self._tell(interaction)

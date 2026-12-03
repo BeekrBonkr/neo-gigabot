@@ -48,7 +48,7 @@ MORE_MODULES: list[tuple[str, str, str | None, str]] = [
     ("stickies", "📌", "`/sticky add`, `/sticky list`.", "/stickies"),
     ("rolemenus", "🎭", "`/rolemenu create`.", "/rolemenus"),
     ("reactionroles", "😀", "`/reactionrole create`.", "/reactions"),
-    ("schedules", "⏰", "Moved to Automations: use the **On a schedule** event.", "/automations"),
+    ("schedules", "⏰", "Moved to Automations: use the **When the schedule fires** event.", "/automations"),
     ("snipe", "👀", "`/snipe`. Nothing to set up.", "/settings/snipe"),
     ("forms", "📝", "Built on the website; members fill them in with `/form`.", "/forms"),
     ("automations", "⚙️", "Built on the website; `/automation new` makes one from a template, `/automation list` shows them.", "/automations"),

@@ -300,7 +300,7 @@ class Run:
             passed = as_bool(self.input(node_id, "condition", node.get("options", {}).get("condition", True)))
             why = "; ".join(f"{'yes' if c['passed'] else 'no'}: {c['label'].lower()} ({c['why']})" for c in self.checks)
             branch = "then" if passed else "else"
-            self.results.append({"type": "if", "label": "If", "ok": True, "branch": branch, "checks": list(self.checks),
+            self.results.append({"type": "if", "label": model.STEPS["if"]["label"], "ok": True, "branch": branch, "checks": list(self.checks),
                                  "result": (f"{'Yes' if passed else 'No'}, so {branch}" + (f" ({why})" if why else ""))[:300]})
             if nxt is not None and nxt not in stack:
                 stack.append(nxt)
