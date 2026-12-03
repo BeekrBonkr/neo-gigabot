@@ -285,7 +285,6 @@ def test_the_open_form_button_has_a_cooldown_per_person(storage, monkeypatch):
     run(storage, scenario)
 
 
-@pytest.mark.xfail(strict=True, reason="FRM-4: turning the Forms module off does not stop website forms taking answers and running actions")
 def test_forms_module_off_stops_website_answers(storage):
     async def scenario(w, get, post):
         action = {"on": "submit", "do": "post", "channel_id": "10", "text": "got {q1}"}
@@ -294,6 +293,11 @@ def test_forms_module_off_stops_website_answers(storage):
         before = len(w.channels[10].sent)
         status, _ = await post(f"forms/{form_id}/respond", user_id=str(ROBIN), user_name="robin", answers={"q1": "Rob"})
         assert status != 200 and len(w.channels[10].sent) == before
+        assert (await get(f"forms/{form_id}", user_id=ROBIN))[0] == 404                       # nor shown to people answering
+        assert (await get("forms", user_id=ROBIN))[1]["forms"] == []
+        assert (await get(f"forms/{form_id}", user_id=ADMIN, staff=1))[0] == 200              # staff can still work on it
+        update_guild_settings(storage, GUILD, {"forms_enabled": True})
+        assert (await post(f"forms/{form_id}/respond", user_id=str(ROBIN), user_name="robin", answers={"q1": "Rob"}))[0] == 200
 
     run(storage, scenario)
 

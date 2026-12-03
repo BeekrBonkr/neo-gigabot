@@ -25,6 +25,7 @@ from utils import tempbans as tempban_store
 from utils import ticket_names
 from utils.db import connect
 from utils.forms import FormError
+from utils.modules import module_enabled
 from utils.numbers import is_digits
 from utils.settings import get_guild_settings, get_mod_log_channel_id
 from utils.website import site_link, site_url
@@ -165,9 +166,15 @@ class FormsService:
 
     # ---------- who may answer ----------
 
+    def switched_off(self, guild_id: int, form: dict[str, Any]) -> bool:
+        """Whether the Forms module is off in this server. A ban appeal has its own switch."""
+        return form["kind"] != forms.APPEAL and not module_enabled(self.storage, guild_id, "forms")
+
     async def eligible(self, guild: discord.Guild, form: dict[str, Any], user_id: int) -> tuple[bool, str]:
         """Whether this person is someone the form is for at all. A refusal
         that would tell an outsider the form exists reads NOT_AVAILABLE."""
+        if self.switched_off(guild.id, form):
+            return False, NOT_AVAILABLE
         options = form["options"]
         if form["kind"] == forms.APPEAL:
             if form["status"] != forms.OPEN:
@@ -223,6 +230,8 @@ class FormsService:
         skips who-may-answer and is kept apart. With `response_id`, the
         answers replace those of the person's own earlier response. `via` is
         where they were given; a form only takes answers from its own place."""
+        if self.switched_off(guild.id, form):
+            raise FormError(NOT_AVAILABLE)  # staff trying it out too: with the module off, a form does nothing
         refused = "" if test else self.wrong_place(form, via)
         if refused:
             raise FormError(refused)

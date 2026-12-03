@@ -123,7 +123,7 @@ class FormsRoutes:
         if member is None:
             raise self.Error(404, NOT_AVAILABLE)
         open_ones = [form for form in forms.list_forms(self.storage, guild.id)
-                     if form["kind"] == forms.GENERAL and forms.is_open(form, form["responses"])[0]]
+                     if form["kind"] == forms.GENERAL and forms.is_open(form, form["responses"])[0] and not service.switched_off(guild.id, form)]
         return web.json_response({"staff": False, "can_manage": False, "forms": [
             {"id": form["id"], "slug": form["slug"], "title": form["title"], "description": form["description"], "link": service.link(form),
              "answered_in": form["options"].get("answered_in", forms.WEBSITE)}
