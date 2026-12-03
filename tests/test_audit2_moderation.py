@@ -77,7 +77,6 @@ def test_unmute_refuses_a_target_ranked_above_the_moderator(server):
     assert "can't unmute" in said(interaction) and lifted == []
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-4: /warnings remove has no self or rank check")
 def test_warnings_remove_refuses_the_moderators_own_and_a_seniors_warnings(server):
     own = add_warning(server.storage, server.guild.id, server.junior.id, server.senior.id, "spamming")
     seniors = add_warning(server.storage, server.guild.id, server.senior.id, server.admin.id, "rude")
@@ -88,6 +87,13 @@ def test_warnings_remove_refuses_the_moderators_own_and_a_seniors_warnings(serve
     # /warnings clear refuses both of these; removing them one id at a time must too
     assert len(list_warnings(server.storage, server.guild.id, server.junior.id)) == 1
     assert len(list_warnings(server.storage, server.guild.id, server.senior.id)) == 1
+
+
+def test_warnings_remove_still_removes_a_juniors_warning(server):
+    warning_id = add_warning(server.storage, server.guild.id, server.junior.id, server.admin.id, "spamming")
+    interaction = make_interaction(server.guild, server.senior)
+    asyncio.run(Moderation.warnings_remove.callback(server.cog, interaction, warning_id))
+    assert list_warnings(server.storage, server.guild.id, server.junior.id) == [] and "Warning Removed" in said(interaction)
 
 
 @pytest.mark.xfail(strict=True, reason="MOD-8: /lock and /unlock let a Forbidden from set_permissions escape as 'Command Failed'")

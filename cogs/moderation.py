@@ -26,7 +26,7 @@ from utils.settings import (
 from utils.modules import enabled_in
 from utils.sticky_roles import pop_roles as pop_sticky_roles
 from utils.sticky_roles import save_roles as save_sticky_roles
-from utils.warnings import add_warning, clear_warnings, count_warnings, list_warnings, remove_warning
+from utils.warnings import add_warning, clear_warnings, count_warnings, get_warning, list_warnings, remove_warning
 
 LOGGER = logging.getLogger(__name__)
 
@@ -901,7 +901,19 @@ class Moderation(commands.Cog):
     @app_commands.describe(warning_id="The warning's ID (shown as #N in /warnings view)")
     @app_commands.checks.has_permissions(moderate_members=True)
     async def warnings_remove(self, interaction: discord.Interaction, warning_id: int) -> None:
-        removed = remove_warning(self.bot.storage_path, interaction.guild.id, warning_id)
+        # the same rules as /warnings clear, or removing them one ID at a time would get around it
+        warning = get_warning(self.bot.storage_path, interaction.guild.id, warning_id)
+        if warning is not None:
+            if warning["user_id"] == interaction.user.id and interaction.guild.owner_id != interaction.user.id:
+                await self.bot.embeds.error_interaction(interaction, "Not Allowed", "You can't remove your own warnings.", ephemeral=True)
+                return
+            member = interaction.guild.get_member(warning["user_id"])
+            if member is not None and not self._invoker_outranks(interaction, member):
+                await self.bot.embeds.error_interaction(
+                    interaction, "Not Allowed", "You can't remove the warnings of someone at or above your highest role.", ephemeral=True
+                )
+                return
+        removed = remove_warning(self.bot.storage_path, interaction.guild.id, warning_id) if warning is not None else None
         if removed is None:
             await self.bot.embeds.error_interaction(
                 interaction, "Not Found", f"No warning with ID #{warning_id} exists in this server.", ephemeral=True
