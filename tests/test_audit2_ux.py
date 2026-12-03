@@ -106,9 +106,17 @@ def test_help_home_lists_every_right_click_menu():
     assert all(f"**{name}** - {MENU_HELP[name]}" in text for name in menus)
 
 
+def test_error_replies_are_private_by_default():
+    """UX-56: error_interaction replies privately unless told otherwise."""
+    bot = make_bot(None)
+    interaction = make_interaction(NS(id=1), NS(id=2))
+    asyncio.run(bot.embeds.error_interaction(interaction, "Nope", "Not here."))
+    assert interaction.response.sent[0][1].get("ephemeral") is True
+
+
 def test_every_error_reply_is_private():
-    """Error replies go through embeds.error_interaction, which defaults to a
-    public reply: every caller has to ask for ephemeral itself."""
+    """No caller asks error_interaction for a public reply (callers that still
+    pass ephemeral=True are harmless)."""
     public = []
     for path in [ROOT / "main.py", *sorted((ROOT / "cogs").glob("*.py")), *sorted((ROOT / "utils").rglob("*.py"))]:
         if "garden" in path.name:
@@ -116,7 +124,7 @@ def test_every_error_reply_is_private():
         for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "error_interaction":
                 flag = next((k.value for k in node.keywords if k.arg == "ephemeral"), None)
-                if flag is None or (isinstance(flag, ast.Constant) and flag.value is False):
+                if isinstance(flag, ast.Constant) and flag.value is False:
                     public.append(f"{path.relative_to(ROOT)}:{node.lineno}")
     assert public == []
 
