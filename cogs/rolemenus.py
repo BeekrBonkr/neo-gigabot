@@ -15,6 +15,11 @@ LOGGER = logging.getLogger(__name__)
 BUTTON_PREFIX, SELECT_ID = "rolemenu:btn:", "rolemenu:select"
 
 
+def _elevated(role: discord.Role) -> bool:
+    """Moderation or admin permissions, which members must not give themselves."""
+    return any(getattr(role.permissions, name) for name in store.ELEVATED)
+
+
 def build_view(roles: list[discord.Role], style: str, mode: str) -> discord.ui.View:
     """The components for a menu message. The custom IDs are all the bot needs
     to handle a press later, so the menu keeps working after a restart."""
@@ -61,7 +66,7 @@ class RoleMenus(commands.Cog):
                 raise store.RoleMenuError("One of those roles doesn't exist here.")
             if role.managed:
                 raise store.RoleMenuError(f"{role.name} is managed by an integration and can't be handed out.")
-            if any(getattr(role.permissions, name) for name in store.ELEVATED):
+            if _elevated(role):
                 raise store.RoleMenuError(f"{role.name} has moderation or admin permissions, so members can't give it to themselves.")
             if me is None or role >= me.top_role:
                 raise store.RoleMenuError(f"{role.name} is above my highest role, so I can't give it out. Move my role above it.")
@@ -241,7 +246,15 @@ class RoleMenus(commands.Cog):
             role = guild.get_role(role_id)
             return role if role is not None and not role.managed and guild.me is not None and role < guild.me.top_role else None
 
-        to_add, to_remove = [r for r in map(usable, add_ids) if r], [r for r in map(usable, remove_ids) if r]
+        def grantable(role_id: int) -> discord.Role | None:
+            role = usable(role_id)
+            if role is not None and _elevated(role):  # gained moderation permissions after the menu was made
+                LOGGER.warning("Role menu %s in guild %s offers role %s, which has moderation permissions now; not giving it to %s",
+                               menu.get("id"), guild.id, role.id, member.id)
+                return None
+            return role
+
+        to_add, to_remove = [r for r in map(grantable, add_ids) if r], [r for r in map(usable, remove_ids) if r]
         try:
             if to_remove:
                 await member.remove_roles(*to_remove, reason="Role menu")
@@ -254,7 +267,7 @@ class RoleMenus(commands.Cog):
         skipped = len(add_ids) + len(remove_ids) - len(to_add) - len(to_remove)
         text = ". ".join(parts) + "." if parts else "Nothing changed."
         if skipped:
-            text += f" {skipped} role(s) couldn't be changed because they no longer exist or are above my role."
+            text += f" {skipped} role(s) couldn't be changed because they no longer exist, are above my role, or carry moderation permissions."
         await interaction.response.send_message(text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 

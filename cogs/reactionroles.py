@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
+from cogs.verification import role_is_elevated
 from utils.checks import server_permissions
 from utils.website import site_link
 from utils.discord_links import fetch_message_from_link
@@ -23,6 +25,8 @@ from utils.reactionroles import (
     remove_mapping,
     remove_role_mappings,
 )
+
+LOGGER = logging.getLogger(__name__)
 
 MAX_BATCH_PAIRS = 10
 BUILDER_REACTION_TIMEOUT_SECONDS = 30.0
@@ -206,6 +210,10 @@ class ReactionRoles(
         # to an emoji and grant it to themselves with a reaction.
         if invoker.id != guild.owner_id and role >= invoker.top_role:
             return f"❌ `{emoji_text}` → {role.mention}: that role is above (or equal to) your highest role."
+
+        # Anyone who can see the message can react, so a moderation role would go to everyone.
+        if role_is_elevated(role):
+            return f"❌ `{emoji_text}` → {role.mention}: that role has moderation permissions, so it can't be handed out by a reaction."
 
         parsed_emoji = _parse_emoji(emoji_text)
         try:
@@ -408,6 +416,10 @@ class ReactionRoles(
             return
         role = guild.get_role(role_id)
         if role is None or role >= guild.me.top_role:
+            return
+        if role_is_elevated(role):  # gained moderation permissions after it was mapped
+            LOGGER.warning("Reaction role %s in guild %s has moderation permissions now; not giving it to %s",
+                           role.id, guild.id, payload.member.id)
             return
 
         try:

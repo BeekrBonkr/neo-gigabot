@@ -252,3 +252,24 @@ def test_a_menu_is_only_posted_in_a_channel_the_invoker_can_send_in(storage):
     owner = make_interaction(guild, SimpleNamespace(id=999, top_role=Role(92, position=6)))
     asyncio.run(RoleMenus.create.callback(cog, owner, "<@&1>", channel=Channel()))
     assert len(posted) == 1
+
+
+def test_a_menu_role_that_later_gained_moderation_permissions_is_not_given(storage, monkeypatch):
+    """Audit 3 F-130: the menu was fine when made; pressing rechecks the role."""
+    monkeypatch.setattr(discord, "Member", SimpleNamespace)
+    store.add_menu(storage, 1, 7, 900, "Colors", "buttons", "multiple", [1, 2], 9)
+    roles = {1: Role(1), 2: Role(2, kick_members=True)}
+    added, replies = [], []
+
+    async def add_roles(*given, reason=None):
+        added.extend(r.id for r in given)
+
+    async def send_message(text, **_):
+        replies.append(text)
+
+    guild = SimpleNamespace(id=1, get_role=roles.get, me=SimpleNamespace(top_role=Role(90, position=20)))
+    member = SimpleNamespace(id=5, roles=[], add_roles=add_roles, remove_roles=add_roles)
+    press = SimpleNamespace(guild=guild, user=member, message=SimpleNamespace(id=900), data={"custom_id": f"{BUTTON_PREFIX}2"},
+                            response=SimpleNamespace(send_message=send_message))
+    asyncio.run(RoleMenus(SimpleNamespace(storage_path=storage)).handle_press(press, f"{BUTTON_PREFIX}2"))
+    assert added == [] and "moderation permissions" in replies[-1]

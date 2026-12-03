@@ -292,11 +292,28 @@ def test_role_menus_refuse_a_moderation_role(storage):
         RoleMenus(make_bot(storage))._check_roles(guild, mod, [helper_role.id])
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-3: reaction roles hand out roles with moderation permissions to anyone who reacts")
 def test_reaction_roles_refuse_a_moderation_role(storage):
     cog, guild, mod, message, helper_role = _reaction_roles(storage)
     result = asyncio.run(cog._add_one(message, guild, "👍", helper_role, mod))
     assert result.startswith("❌")
+
+
+def test_the_panel_refuses_a_moderation_role_as_a_reaction_role(storage):
+    from cogs.panel_bridge import PanelBridge
+
+    _, guild, mod, _, helper_role = _reaction_roles(storage)
+    assert "moderation" in PanelBridge._rr_role_problem(guild, helper_role, mod)
+
+
+def test_a_reaction_role_that_later_gained_moderation_permissions_is_not_given(storage):
+    from utils.reactionroles import add_mapping
+
+    cog, guild, mod, message, helper_role = _reaction_roles(storage)
+    add_mapping(storage, guild.id, message.id, message.channel.id, "👍", helper_role.id)  # mapped before the role changed
+    cog.bot.get_guild = lambda gid: guild
+    member = Member(40, "sam", [EVERYONE])
+    asyncio.run(cog.on_raw_reaction_add(NS(guild_id=guild.id, member=member, message_id=message.id, emoji="👍")))
+    assert helper_role not in member.roles
 
 
 # ---------------------------------------------------------------- tickets (F-76 follow-up)

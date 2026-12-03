@@ -2430,6 +2430,10 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         # Discord's own rule: nobody hands out roles at or above their own rank.
         if member.id != guild.owner_id and role >= member.top_role:
             return f"{role.name} is at or above your own highest role."
+        from cogs.verification import role_is_elevated
+
+        if role_is_elevated(role):
+            return f"{role.name} has moderation permissions, so it can't be handed out by a reaction."
         return None
 
     def _rr_channel(self, guild: discord.Guild, raw: Any) -> discord.abc.GuildChannel:
