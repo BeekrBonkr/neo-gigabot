@@ -183,6 +183,11 @@ MAX_CONCURRENT_CPU_BOUND = 2
 # kept short: past this many waiting, a command is turned away at once.
 MAX_QUEUED_JOBS = 6
 BUSY_MESSAGE = "I'm busy with other pictures right now. Try again in a minute."
+# One member's commands, running or waiting, at once, so one person firing off
+# different slow commands cannot keep the line full for everyone else. Checked
+# before the picture is downloaded.
+MAX_JOBS_PER_USER = 2
+USER_BUSY_MESSAGE = "You already have two pictures in the works. Wait for one of them to finish, then try again."
 CPU_BOUND_TIMEOUT_SECONDS = 14 * 60.0
 # What a bot can upload where the server has no boosts (and in DMs).
 DEFAULT_UPLOAD_LIMIT_BYTES = 10 * 1024 * 1024
@@ -630,6 +635,32 @@ class ImageToolkit:
         self._heavy_command_uses: dict[tuple[int, int], list[float]] = {}
         self._cpu_semaphore = asyncio.Semaphore(MAX_CONCURRENT_CPU_BOUND)
         self._cpu_waiting = 0  # jobs standing in line for a slot
+        self._user_jobs: dict[int, int] = {}  # user id -> their commands holding a job slot
+        self._job_tasks: set[asyncio.Task] = set()  # the command tasks counted there
+
+    def claim_user_job(self, interaction: discord.Interaction) -> None:
+        """Count the running command against its user until its task ends, or
+        refuse it (RuntimeError, shown as is) when they already have
+        MAX_JOBS_PER_USER image commands running or waiting. A command that
+        has claimed once is not counted again."""
+        task = asyncio.current_task()
+        user_id = getattr(getattr(interaction, "user", None), "id", None)
+        if task is None or user_id is None or task in self._job_tasks:
+            return
+        if self._user_jobs.get(user_id, 0) >= MAX_JOBS_PER_USER:
+            raise RuntimeError(USER_BUSY_MESSAGE)
+        self._user_jobs[user_id] = self._user_jobs.get(user_id, 0) + 1
+        self._job_tasks.add(task)
+
+        def release(_task: asyncio.Task) -> None:
+            self._job_tasks.discard(_task)
+            left = self._user_jobs.get(user_id, 1) - 1
+            if left > 0:
+                self._user_jobs[user_id] = left
+            else:
+                self._user_jobs.pop(user_id, None)
+
+        task.add_done_callback(release)
 
     # ---------- running image work ----------
 
@@ -705,6 +736,7 @@ class ImageToolkit:
         await self.note_heavy_command(interaction, command_name)
         await self.defer(interaction)
         try:
+            self.claim_user_job(interaction)  # before anything is downloaded
             if before is not None:
                 await before()
             image_bytes, filename = await (source() if source else self.get_source_image(interaction, attachment, message_link))
@@ -1025,6 +1057,7 @@ class ImageToolkit:
         """The image a command should work on. A video comes back as an
         animated WebP, and starts a video job: the command's result will be
         sent as a video with this one's sound (see VideoJob)."""
+        self.claim_user_job(interaction)  # before anything is downloaded
         job = _video_job.get()
         if job is not None and job.interaction is not interaction:
             _video_job.set(None)  # left by an earlier command
