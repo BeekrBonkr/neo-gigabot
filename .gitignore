@@ -39,3 +39,6 @@ storage/garden.db-shm
 storage/scam.db
 storage/scam.db-wal
 storage/scam.db-shm
+
+# IDE project files (untracked since audit F-61; history not rewritten)
+.idea/
