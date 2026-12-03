@@ -881,9 +881,8 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
     ) -> None:
         if not await self.bot.image_tools.ensure_command_allowed(interaction, "swirl"):
             return
-        await self.bot.image_tools.note_heavy_command(interaction, "swirl")
-
         await self.bot.image_tools.defer(interaction)
+        await self.bot.image_tools.note_heavy_command(interaction, "swirl")  # after the defer: the reply window is short
         try:
             image_bytes, filename = await self.bot.image_tools.get_source_image(interaction, attachment, message_link)
 
@@ -918,9 +917,8 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
     ) -> None:
         if not await self.bot.image_tools.ensure_command_allowed(interaction, "shake"):
             return
-        await self.bot.image_tools.note_heavy_command(interaction, "shake")
-
         await self.bot.image_tools.defer(interaction)
+        await self.bot.image_tools.note_heavy_command(interaction, "shake")  # after the defer: the reply window is short
         try:
             image_bytes, filename = await self.bot.image_tools.get_source_image(interaction, attachment, message_link)
             output, out_name = await self._run_cpu_bound(lambda: self._shake_bytes(image_bytes, filename, speed))
@@ -975,9 +973,8 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
     ) -> None:
         if not await self.bot.image_tools.ensure_command_allowed(interaction, "deepfry"):
             return
-        await self.bot.image_tools.note_heavy_command(interaction, "deepfry")
-
         await self.bot.image_tools.defer(interaction)
+        await self.bot.image_tools.note_heavy_command(interaction, "deepfry")  # after the defer: the reply window is short
         try:
             image_bytes, filename = await self.bot.image_tools.get_source_image(interaction, attachment, message_link)
 
@@ -1672,9 +1669,8 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
     ) -> None:
         if not await self.bot.image_tools.ensure_command_allowed(interaction, "facebox"):
             return
-        await self.bot.image_tools.note_heavy_command(interaction, "facebox")
-
         await self.bot.image_tools.defer(interaction)
+        await self.bot.image_tools.note_heavy_command(interaction, "facebox")  # after the defer: the reply window is short
         try:
             image_bytes, filename = await self.bot.image_tools.get_source_image(interaction, attachment, message_link)
 
@@ -1734,9 +1730,8 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
     ) -> None:
         if not await self.bot.image_tools.ensure_command_allowed(interaction, "blurfaces"):
             return
-        await self.bot.image_tools.note_heavy_command(interaction, "blurfaces")
-
         await self.bot.image_tools.defer(interaction)
+        await self.bot.image_tools.note_heavy_command(interaction, "blurfaces")  # after the defer: the reply window is short
         chosen_style = style.value if style else "pixelate"
         try:
             image_bytes, filename = await self.bot.image_tools.get_source_image(interaction, attachment, message_link)
@@ -1794,9 +1789,8 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
     ) -> None:
         if not await self.bot.image_tools.ensure_command_allowed(interaction, "facecrop"):
             return
-        await self.bot.image_tools.note_heavy_command(interaction, "facecrop")
-
         await self.bot.image_tools.defer(interaction)
+        await self.bot.image_tools.note_heavy_command(interaction, "facecrop")  # after the defer: the reply window is short
         try:
             image_bytes, filename = await self.bot.image_tools.get_source_image(interaction, attachment, message_link)
 
@@ -1852,9 +1846,8 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
     ) -> None:
         if not await self.bot.image_tools.ensure_command_allowed(interaction, "faceswap"):
             return
-        await self.bot.image_tools.note_heavy_command(interaction, "faceswap")
-
         await self.bot.image_tools.defer(interaction)
+        await self.bot.image_tools.note_heavy_command(interaction, "faceswap")  # after the defer: the reply window is short
         try:
             image_bytes, filename = await self.bot.image_tools.get_source_image(interaction, attachment, message_link)
 
@@ -1893,8 +1886,8 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
         """Run `effect(frame, boxes)` on every face in every frame and send the result."""
         if not await self.bot.image_tools.ensure_command_allowed(interaction, name):
             return
-        await self.bot.image_tools.note_heavy_command(interaction, name)
         await self.bot.image_tools.defer(interaction)
+        await self.bot.image_tools.note_heavy_command(interaction, name)  # after the defer: the reply window is short
         try:
             image_bytes, filename = await self.bot.image_tools.get_source_image(interaction, attachment, message_link)
             data, out_name = await self._run_cpu_bound(
@@ -1964,9 +1957,8 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
     ) -> None:
         if not await self.bot.image_tools.ensure_command_allowed(interaction, "googlyeyes"):
             return
-        await self.bot.image_tools.note_heavy_command(interaction, "googlyeyes")
-
         await self.bot.image_tools.defer(interaction)
+        await self.bot.image_tools.note_heavy_command(interaction, "googlyeyes")  # after the defer: the reply window is short
         try:
             image_bytes, filename = await self.bot.image_tools.get_source_image(interaction, attachment, message_link)
 
@@ -2014,9 +2006,8 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
     ) -> None:
         if not await self.bot.image_tools.ensure_command_allowed(interaction, "contentaware"):
             return
-        await self.bot.image_tools.note_heavy_command(interaction, "contentaware")
-
         await self.bot.image_tools.defer(interaction)
+        await self.bot.image_tools.note_heavy_command(interaction, "contentaware")  # after the defer: the reply window is short
         try:
             image_bytes, filename = await self.bot.image_tools.get_source_image(interaction, attachment, message_link)
 

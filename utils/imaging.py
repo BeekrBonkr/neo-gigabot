@@ -733,8 +733,8 @@ class ImageToolkit:
         work: the place for slow preparation such as `prepare_text`."""
         if not await self.ensure_command_allowed(interaction, command_name):
             return
-        await self.note_heavy_command(interaction, command_name)
         await self.defer(interaction)
+        await self.note_heavy_command(interaction, command_name)  # after the defer: the reply window is short
         try:
             self.claim_user_job(interaction)  # before anything is downloaded
             if before is not None:

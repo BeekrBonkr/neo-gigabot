@@ -504,7 +504,6 @@ def test_tictactoe_greys_out_the_board_during_the_bots_turn(monkeypatch):
     assert sum(not item.disabled for item in view.children) == 7  # open again afterwards
 
 
-@pytest.mark.xfail(strict=True, reason="F-26: /catfact, /fact, /joke, /trivia call a web API before acknowledging")
 def test_catfact_acknowledges_before_calling_the_api():
     fun = Fun.__new__(Fun)
     order: list[str] = []
@@ -527,6 +526,56 @@ def test_catfact_acknowledges_before_calling_the_api():
     interaction.response.defer = defer
     asyncio.run(Fun.catfact.callback(fun, interaction))
     assert order[0] == "defer"
+
+
+@pytest.mark.parametrize("name", ["fact", "joke", "trivia"])
+def test_other_api_commands_acknowledge_before_calling_the_api(name):
+    fun = Fun.__new__(Fun)
+    order: list[str] = []
+
+    async def gate(interaction, command):
+        return True
+
+    async def fetch(url):
+        order.append("fetch")
+        return None  # the API is down: the error is a follow-up
+
+    fun.bot = SimpleNamespace(ensure_command_allowed=gate, embeds=Embeds())
+    fun._fetch_json = fetch
+    interaction = make_interaction(1)
+
+    async def defer(**kw):
+        order.append("defer")
+        interaction.response._done = True
+
+    interaction.response.defer = defer
+    asyncio.run(getattr(Fun, name).callback(fun, interaction))
+    assert order[:2] == ["defer", "fetch"]
+
+
+def test_image_snark_comes_after_the_defer():
+    order: list[str] = []
+    toolkit = ImageToolkit(SimpleNamespace())
+
+    async def allowed(interaction, name):
+        return True
+
+    async def defer(interaction):
+        order.append("defer")
+
+    async def heavy(interaction, name):
+        order.append("snark")
+
+    async def source(*a, **kw):
+        raise ValueError("stop here")
+
+    async def send_error(*a, **kw):
+        order.append("error")
+
+    toolkit.ensure_command_allowed, toolkit.defer, toolkit.note_heavy_command = allowed, defer, heavy
+    toolkit.get_source_image, toolkit.send_error = source, send_error
+    asyncio.run(toolkit.run_image_command(make_interaction(1), "swirl", "Swirled", lambda *a: None))
+    assert order == ["defer", "snark", "error"]
 
 
 def test_trivia_buttons_fit_and_timeout_survives_a_deleted_message():

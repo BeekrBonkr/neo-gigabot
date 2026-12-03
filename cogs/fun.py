@@ -776,6 +776,7 @@ class Fun(commands.Cog):
         if not await self._ensure_fun_command_allowed(interaction, "catfact"):
             return
 
+        await interaction.response.defer(thinking=True)  # the API may take longer than Discord's 3 seconds
         data = await self._fetch_json("https://catfact.ninja/fact")
         fact = data.get("fact") if isinstance(data, dict) else None
         if not fact:
@@ -799,6 +800,7 @@ class Fun(commands.Cog):
         if not await self._ensure_fun_command_allowed(interaction, "fact"):
             return
 
+        await interaction.response.defer(thinking=True)  # the API may take longer than Discord's 3 seconds
         data = await self._fetch_json("https://uselessfacts.jsph.pl/api/v2/facts/random?language=en")
         fact = data.get("text") if isinstance(data, dict) else None
         if not fact:
@@ -822,6 +824,7 @@ class Fun(commands.Cog):
         if not await self._ensure_fun_command_allowed(interaction, "joke"):
             return
 
+        await interaction.response.defer(thinking=True)  # the API may take longer than Discord's 3 seconds
         data = await self._fetch_json("https://official-joke-api.appspot.com/random_joke")
         if not isinstance(data, dict):
             await self.bot.embeds.error_interaction(
@@ -1034,6 +1037,7 @@ class Fun(commands.Cog):
         if not await self._ensure_fun_command_allowed(interaction, "trivia"):
             return
 
+        await interaction.response.defer(thinking=True)  # the API may take longer than Discord's 3 seconds
         data = await self._fetch_json("https://opentdb.com/api.php?amount=1&type=multiple")
         if not isinstance(data, dict) or not data.get("results"):
             await self.bot.embeds.error_interaction(
@@ -1066,8 +1070,7 @@ class Fun(commands.Cog):
             ],
             footer="Pick an answer below. You have 30 seconds.",
         )
-        await interaction.response.send_message(embed=embed, view=view)
-        view.message = await interaction.original_response()
+        view.message = await interaction.followup.send(embed=embed, view=view, wait=True)
 
     @app_commands.command(name="wiki", description="Get a Wikipedia summary for a topic.")
     @app_commands.describe(query="What to look up")
