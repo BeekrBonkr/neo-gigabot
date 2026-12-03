@@ -85,7 +85,9 @@ def editor_problems(guild: Any, member: Any, rule: dict[str, Any]) -> list[str]:
 # Triggers only staff can set off. Any other trigger (a join, a message, a
 # button, a signal) can be caused by anyone, so its automation may not give
 # out roles with moderation permissions: /autorole refused that too (audit F-94).
-STAFF_TRIGGERS = ("case_recorded", "role_added", "role_removed")
+# "Gets a role" and "loses a role" are not here: members cause them themselves
+# through the Verify button, role menus, reaction roles and forms (audit 3 F-113).
+STAFF_TRIGGERS = ("case_recorded",)
 
 
 def elevated_problems(guild: Any, rule: dict[str, Any]) -> list[str]:
@@ -103,6 +105,14 @@ def elevated_problems(guild: Any, rule: dict[str, Any]) -> list[str]:
             if problem not in problems:
                 problems.append(problem)
     return problems
+
+
+def call_problems(guild: Any, caller_editor: Any, target_rule: dict[str, Any], event_type: str) -> list[str]:
+    """Why "Call automation" may not run another automation: whoever saved the
+    caller must be allowed to save what it calls, judged by the event that
+    started the chain, not the called automation's own trigger (audit 3 F-113)."""
+    rule = {**target_rule, "trigger": {**target_rule.get("trigger", {}), "type": event_type}}
+    return editor_problems(guild, caller_editor, rule)
 
 
 def _find_channel(guild: Any, raw: Any) -> Any:

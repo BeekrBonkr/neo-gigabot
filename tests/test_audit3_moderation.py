@@ -59,7 +59,6 @@ def test_new_events_count_as_events_anyone_can_cause(trigger):
     assert any("moderation permissions" in p for p in editor_problems(guild, admin, rule))
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-1: a role_added trigger skips the moderation-role guard, but members set it off themselves")
 def test_a_role_any_member_can_get_cannot_chain_into_a_moderation_role():
     from utils.automations.access import editor_problems
 

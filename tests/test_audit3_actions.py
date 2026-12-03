@@ -58,20 +58,20 @@ def forbidden(code=50013, text="Missing Permissions"):
 
 # ---------- open bugs ----------
 
-@pytest.mark.xfail(strict=True, reason="ACT-1: run_automation lets a join reach a staff-trigger automation that gives a moderation role")
 def test_a_join_can_hand_out_a_moderation_role_through_run_automation(storage):
     bot, guild, channel, mod, sam, low, high = setup_server(storage)
     guild.owner_id = mod.id  # rank is not the question, as in the audit 2 test
     mods = guild.get_role(2)  # Manage Server + Manage Roles
-    grant = model.validate_rule({"trigger": {"type": "role_added", "options": {}}, "steps": [{"type": "add_role", "options": {"role": "2"}}]})
-    assert access.editor_problems(guild, mod, grant) == []  # allowed: role_added is a staff trigger
+    grant = model.validate_rule({"trigger": {"type": "case_recorded", "options": {}}, "steps": [{"type": "add_role", "options": {"role": "2"}}]})
+    assert access.editor_problems(guild, mod, grant) == []  # allowed: only staff record cases
     saved = store.save(storage, guild.id, "Grant", grant, mod.id)
     join = model.validate_rule({"trigger": {"type": "member_join"}, "steps": [{"type": "run_automation", "options": {"automation": str(saved["id"])}}]})
     assert access.editor_problems(guild, mod, join) == []
     store.save(storage, guild.id, "Join", join, mod.id)
     cog = Automations(bot)
-    asyncio.run(cog.engine.process(build_event("member_join", guild, member=sam)))
-    assert mods not in sam.roles  # every newcomer just became a moderator
+    result = asyncio.run(cog.engine.process(build_event("member_join", guild, member=sam)))[0]
+    assert mods not in sam.roles  # a join can't reach the staff-only grant
+    assert "moderation permissions" in result["detail"]["steps"][0]["result"]
 
 
 @pytest.mark.xfail(strict=True, reason="ACT-2: automations relay messages from channels the saver can't see")

@@ -283,6 +283,17 @@ class DiscordExecutor:
         problems = access.editor_problems(guild, editor, rule)
         return f"Not done: {problems[0]}" if problems else None
 
+    def call_problem(self, caller: dict[str, Any], target: dict[str, Any], event: Event) -> str | None:
+        """Call automation runs another automation with its own saver's rights, so
+        whoever saved the caller must be allowed to save what it calls, for the
+        event that started the chain (audit 3 F-113)."""
+        guild = event.objects.get("guild") or self.bot.get_guild(event.guild_id)
+        editor = guild.get_member(int(caller["updated_by"])) if guild else None
+        if guild is None or editor is None:
+            return "the person who last saved it is no longer in the server."
+        problems = access.call_problems(guild, editor, target["rule"], event.type)
+        return problems[0] if problems else None
+
     def info(self, kind: str, value: Any, event: Event) -> dict[str, Any]:
         """What an info node needs from storage: a member's warning count."""
         if kind != "member":

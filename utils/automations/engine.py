@@ -658,6 +658,11 @@ class Engine:
         finder = getattr(self.executor, "wired_problem", None)
         return finder(step, event, automation) if finder else None
 
+    def call_problem(self, caller: dict[str, Any], target: dict[str, Any], event: Event) -> str | None:
+        """Why a Call automation block may not run `target` for `caller`."""
+        finder = getattr(self.executor, "call_problem", None)
+        return finder(caller, target, event) if finder else None
+
     # ---------- the watchdog ----------
 
     @staticmethod
@@ -733,6 +738,10 @@ async def _flow_run(engine: Engine, step, automation, event, results, dry, rest,
     if event.depth + 1 >= model.LIMITS["chain_depth"]:
         results.append({"type": "run_automation", "label": label, "ok": False, "result": f"Stopped: automations started each other {model.LIMITS['chain_depth']} levels deep."})
         raise StepError("depth")
+    problem = engine.call_problem(automation, target, event)
+    if problem:
+        results.append({"type": "run_automation", "label": label, "ok": False, "result": f"Not run: {problem}"})
+        raise StepError("refused")
     child = _child(event, event.type, summary=f"Run by {automation['name']}")
     outcome = await engine.run(target, child)
     results.append({"type": "run_automation", "label": label, "ok": outcome["status"] in ("ok", "skipped", "waiting"),

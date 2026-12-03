@@ -62,13 +62,12 @@ def with_builder(storage):
 
 # ---------- ENG-1: Call automation runs another admin's automation as that admin, skipping its trigger ----------
 
-@pytest.mark.xfail(strict=True, reason="ENG-1: Call automation reaches a staff-trigger automation, so a member-caused event gives an elevated role")
 def test_call_automation_cannot_give_an_elevated_role_from_a_message(storage):
     bot, guild, channel, mod, sam, builder, helper = with_builder(storage)
     cog = Automations(bot)
-    # A moderator's automation: only when someone gets the Low role, give Helpers (allowed: a staff trigger).
+    # A moderator's automation: when a moderation case is recorded, give Helpers (allowed: only staff record cases).
     staff = store.save(storage, guild.id, "Promote", g([{"id": "a", "type": "add_role", "options": {"role": "7"}}], [flow("trigger", "a")],
-                                                        trigger="role_added", options={"roles": ["1"]}), mod.id)
+                                                        trigger="case_recorded"), mod.id)
     assert access.editor_problems(guild, mod, staff["rule"]) == []
     # A builder with only Manage Server: anyone saying !promote calls it.
     caller = g([{"id": "r", "type": "run_automation", "options": {"automation": str(staff["id"])}}], [flow("trigger", "r")],
