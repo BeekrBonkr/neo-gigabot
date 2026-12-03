@@ -55,12 +55,22 @@ def test_a_comment_is_kept_and_never_runs(storage):
     engine = make_engine(storage, executor)
     rule = g([{"id": "n", "type": "comment", "options": {"text": "Greets people; ask Sam before changing"}}, send("s", "hi")], [flow("trigger", "s")])
     cleaned, problems = graph.check(rule)
-    assert problems == [] and cleaned["nodes"][0] == {"id": "n", "type": "comment", "options": {"text": "Greets people; ask Sam before changing"}}
+    assert problems == [] and cleaned["nodes"][0] == {"id": "n", "type": "comment", "options": {
+        "text": "Greets people; ask Sam before changing", "color": "yellow", "w": 280, "h": 200}}
     assert graph.weight(cleaned) == 3 and graph.category_of("comment") == "Control"
     store.save(storage, 1, "Noted", rule, 5)
     asyncio.run(engine.process(event()))
     assert executor.done == [("send_message", "hi")]
     assert model.catalog()["nodes"]["comment"]["kind"] == "note"
+
+
+def test_a_sticky_note_keeps_markdown_size_and_color():
+    text = "# Greeter\n\n  - **ask Sam** first\n" + "x" * 3000
+    rule = g([{"id": "n", "type": "comment", "options": {"text": text, "color": "blue", "w": 500, "h": 320}}, send("s", "hi")], [flow("trigger", "s")])
+    cleaned, problems = graph.check(rule)
+    assert problems == [] and cleaned["nodes"][0]["options"] == {"text": text, "color": "blue", "w": 500, "h": 320}
+    _cleaned, problems = graph.check(g([{"id": "n", "type": "comment", "options": {"color": "red", "w": 5}}, send("s", "hi")], [flow("trigger", "s")]))
+    assert {p["field"] for p in problems if p["node"] == "n"} == {"color", "w"}
 
 
 def test_wait_until_waits_for_the_next_time_the_clock_shows_it(storage):

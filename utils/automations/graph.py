@@ -184,10 +184,16 @@ INFO: dict[str, dict[str, Any]] = {
 }
 OPERATORS.update(INFO)
 
-# Notes: drawn on the canvas for people, never run, no sockets.
+# Notes: sticky notes on the canvas for people, never run, no sockets. The text is
+# Markdown (the editor shows it formatted); w and h are its size in the editor.
+NOTE_COLORS = ("yellow", "pink", "blue", "green", "purple")
 NOTES: dict[str, dict[str, Any]] = {
-    "comment": {"label": "comment", "group": "Notes", "help": "A note for people reading this automation. It never runs.",
-                "fields": [field("text", "Note", "text", max=1000, socket=False)]},
+    "comment": {"label": "sticky note", "group": "Notes",
+                "help": "A sticky note for people reading this automation. Markdown works. It never runs.",
+                "fields": [field("text", "Note", "text", max=4000, socket=False, strip=False),
+                           field("color", "Color", "choice", default="yellow", choices=list(NOTE_COLORS)),
+                           field("w", "Width", "number", default=280, min=160, max=1200, socket=False),
+                           field("h", "Height", "number", default=200, min=100, max=1200, socket=False)]},
 }
 
 # Toolbox category of each group (Scratch's words, owner decision 2026-12-03).
