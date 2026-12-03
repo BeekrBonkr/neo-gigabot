@@ -137,13 +137,21 @@ def test_role_asks_before_changing_every_member(server):
     assert "Done" in said(interaction)
 
 
-@pytest.mark.xfail(strict=True, reason="UX-07: a /poll closes after 5 minutes and its message never says when")
 def test_poll_says_when_it_closes(server):
+    """UX-07 (owner decision): /poll makes a Discord poll, which shows its own
+    closing time and results; it stays open a day unless told otherwise, up to 7 days."""
     interaction = make_interaction(server.guild, server.admin)
     asyncio.run(server.cog.poll.callback(server.cog, interaction, "Pizza?"))
     content, kwargs = interaction.response.sent[0]
-    view, embed = kwargs["view"], kwargs["embed"]
-    assert view.timeout is None or view.timeout >= 3600 or "<t:" in (embed.description or "") + (embed.footer.text or "")
+    poll = kwargs["poll"]
+    assert isinstance(poll, discord.Poll) and poll.question == "Pizza?" and [a.text for a in poll.answers] == ["Yes", "No"]
+    assert poll.duration.total_seconds() == 86400
+    interaction = make_interaction(server.guild, server.admin)
+    asyncio.run(server.cog.poll.callback(server.cog, interaction, "Day?", "Sat", "Sun", duration="1w"))
+    assert interaction.response.sent[0][1]["poll"].duration.days == 7
+    interaction = make_interaction(server.guild, server.admin)
+    asyncio.run(server.cog.poll.callback(server.cog, interaction, "Day?", duration="8d"))
+    assert "Invalid Duration" in said(interaction)
 
 
 @pytest.mark.xfail(strict=True, reason="UX-21: moderation replies such as 'Not Muted' are posted publicly in the channel")

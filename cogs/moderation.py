@@ -108,85 +108,18 @@ class ConfirmView(discord.ui.View):
 
 
 POLL_NUMBER_EMOJIS = ("1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣")
+POLL_MAX_HOURS = 7 * 24
+POLL_DEFAULT = "1d"
 
 
-class PollView(discord.ui.View):
-    """Button-based poll with live tallies - replaces the old bot's
-    thumbsup/thumbsdown reaction poll (no vote count visible without counting
-    reactions, and nothing stopped someone from reacting to both). Supports
-    2-5 custom options; with none given it's a plain 👍/👎 yes-no poll. One
-    vote per person - voting again switches it, voting the same option
-    retracts it."""
-
-    def __init__(
-        self,
-        *,
-        bot: commands.Bot,
-        prompt: str,
-        author: discord.abc.User,
-        options: list[str],
-        emojis: tuple[str, ...],
-        timeout: float = 300.0,
-    ) -> None:
-        super().__init__(timeout=timeout)
-        self.bot = bot
-        self.prompt = prompt
-        self.author = author
-        self.options = options
-        self.emojis = emojis
-        self.votes: dict[int, int] = {}  # voter id -> option index
-        self.message: discord.Message | None = None
-
-        for index in range(len(options)):
-            button = discord.ui.Button(label="0", emoji=emojis[index], style=discord.ButtonStyle.secondary)
-            button.callback = self._make_vote_callback(index)
-            self.add_item(button)
-
-    def _make_vote_callback(self, index: int):
-        async def _on_vote(interaction: discord.Interaction) -> None:
-            if self.votes.get(interaction.user.id) == index:
-                del self.votes[interaction.user.id]
-            else:
-                self.votes[interaction.user.id] = index
-            await self._refresh(interaction)
-
-        return _on_vote
-
-    def _counts(self) -> list[int]:
-        counts = [0] * len(self.options)
-        for option_index in self.votes.values():
-            counts[option_index] += 1
-        return counts
-
-    def build_embed(self, *, closed: bool = False) -> discord.Embed:
-        counts = self._counts()
-        lines = [f"{self.emojis[i]} **{option}** - {counts[i]}" for i, option in enumerate(self.options)]
-        footer = f"{len(self.votes)} vote(s)"
-        if closed:
-            footer += " • Poll closed"
-        return self.bot.embeds.create(
-            title="📊 Poll",
-            description=self.prompt + "\n\n" + "\n".join(lines),
-            color=discord.Color.blurple(),
-            author_name=str(self.author),
-            author_icon_url=self.author.display_avatar.url,
-            footer=footer,
-        )
-
-    async def _refresh(self, interaction: discord.Interaction) -> None:
-        counts = self._counts()
-        for index, item in enumerate(self.children):
-            item.label = str(counts[index])
-        await interaction.response.edit_message(embed=self.build_embed(), view=self)
-
-    async def on_timeout(self) -> None:
-        for item in self.children:
-            item.disabled = True
-        if self.message is not None:
-            try:
-                await self.message.edit(embed=self.build_embed(closed=True), view=self)
-            except discord.HTTPException:
-                pass
+def poll_hours(text: str | None) -> int | None:
+    """Whole hours a poll stays open (Discord counts poll lengths in hours),
+    rounded up: from 1 hour to 7 days. None if `text` isn't a duration in that range."""
+    delta = parse_duration((text or POLL_DEFAULT).strip())
+    if delta is None or delta.total_seconds() <= 0:
+        return None
+    hours = -(-int(delta.total_seconds()) // 3600)
+    return hours if hours <= POLL_MAX_HOURS else None
 
 
 MAX_SLOWMODE_SECONDS = 21600  # Discord's limit: six hours
@@ -1017,7 +950,7 @@ class Moderation(commands.Cog):
         message = f'My nickname is now "{nickname}".' if nickname else "My nickname has been reset."
         await self.bot.embeds.success_interaction(interaction, "Nickname Updated", message, ephemeral=True)
 
-    @app_commands.command(name="poll", description="Create a poll - yes/no by default, or up to 5 custom options.")
+    @app_commands.command(name="poll", description="Create a poll: yes/no by default, or up to 5 options. Discord counts the votes.")
     @app_commands.describe(
         prompt="The poll question",
         option1="First choice (leave all options empty for a yes/no poll)",
@@ -1025,22 +958,32 @@ class Moderation(commands.Cog):
         option3="Third choice",
         option4="Fourth choice",
         option5="Fifth choice",
+        duration="How long it stays open, like 12h, 3d or 1w (up to 7 days, default 1 day)",
     )
     @app_commands.guild_only()
     async def poll(
         self,
         interaction: discord.Interaction,
-        prompt: app_commands.Range[str, 1, 250],
-        option1: app_commands.Range[str, 1, 80] | None = None,
-        option2: app_commands.Range[str, 1, 80] | None = None,
-        option3: app_commands.Range[str, 1, 80] | None = None,
-        option4: app_commands.Range[str, 1, 80] | None = None,
-        option5: app_commands.Range[str, 1, 80] | None = None,
+        prompt: app_commands.Range[str, 1, 300],
+        option1: app_commands.Range[str, 1, 55] | None = None,
+        option2: app_commands.Range[str, 1, 55] | None = None,
+        option3: app_commands.Range[str, 1, 55] | None = None,
+        option4: app_commands.Range[str, 1, 55] | None = None,
+        option5: app_commands.Range[str, 1, 55] | None = None,
+        duration: str | None = None,
     ) -> None:
+        """A Discord poll: votes are counted and shown by Discord itself, and
+        it closes on its own, with the closing time on the poll."""
         custom = [opt.strip() for opt in (option1, option2, option3, option4, option5) if opt and opt.strip()]
         if len(custom) == 1:
             await self.bot.embeds.error_interaction(
                 interaction, "Not Enough Options", "Give at least two options, or none for a yes/no poll.", ephemeral=True
+            )
+            return
+        hours = poll_hours(duration)
+        if hours is None:
+            await self.bot.embeds.error_interaction(
+                interaction, "Invalid Duration", "Give a time like `12h`, `3d` or `1w`, from 1 hour up to 7 days.", ephemeral=True
             )
             return
 
@@ -1048,10 +991,10 @@ class Moderation(commands.Cog):
             options, emojis = custom, POLL_NUMBER_EMOJIS[: len(custom)]
         else:
             options, emojis = ["Yes", "No"], ("👍", "👎")
-
-        view = PollView(bot=self.bot, prompt=prompt, author=interaction.user, options=options, emojis=emojis)
-        await interaction.response.send_message(embed=view.build_embed(), view=view)
-        view.message = await interaction.original_response()
+        poll = discord.Poll(question=prompt, duration=timedelta(hours=hours))
+        for option, emoji in zip(options, emojis):
+            poll.add_answer(text=option, emoji=emoji)
+        await interaction.response.send_message(poll=poll)
 
     # ---------- channel / message cleanup ----------
 
