@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import discord
+
 from utils import site_access
 from utils.numbers import is_digits
 from utils.automations import model
@@ -74,6 +76,30 @@ def editor_problems(guild: Any, member: Any, rule: dict[str, Any]) -> list[str]:
             problems.append(f"{role.name} is at or above the bot's highest role.")
         elif not is_owner and role >= member.top_role:
             problems.append(f"{role.name} is at or above your own highest role.")
+    problems += elevated_problems(guild, rule)
+    return problems
+
+
+# Triggers only staff can set off. Any other trigger (a join, a message, a
+# button, a signal) can be caused by anyone, so its automation may not give
+# out roles with moderation permissions: /autorole refused that too (audit F-94).
+STAFF_TRIGGERS = ("case_recorded", "role_added", "role_removed")
+
+
+def elevated_problems(guild: Any, rule: dict[str, Any]) -> list[str]:
+    if rule.get("trigger", {}).get("type") in STAFF_TRIGGERS:
+        return []
+    elevated = discord.Permissions.elevated().value
+    problems = []
+    for step in model.walk_steps(rule.get("steps", [])):
+        role_id = step.get("options", {}).get("role")
+        if step["type"] != "add_role" or not role_id or not is_digits(str(role_id)):
+            continue
+        role = guild.get_role(int(role_id))
+        if role is not None and role.permissions.value & elevated:
+            problem = f"{role.name} carries moderation permissions, so it can't be given out automatically."
+            if problem not in problems:
+                problems.append(problem)
     return problems
 
 

@@ -199,6 +199,20 @@ def test_running_or_switching_on_needs_the_invokers_own_permissions(storage):
     assert store.get(storage, guild.id, saved["id"])["active"]
 
 
+def test_moderation_roles_only_go_out_from_triggers_only_staff_set_off(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    guild.owner_id = mod.id  # rank is not the question here
+    give_mods = {"type": "add_role", "options": {"role": "2"}}  # Mods: Manage Server and Manage Roles
+    for trigger in ("member_join", "message_sent", "button_pressed", "signal_received"):
+        options = {"signal_received": {"signal": "go"}, "button_pressed": {"label": "Go"}}.get(trigger, {})
+        cleaned = model.validate_rule({"trigger": {"type": trigger, "options": options}, "steps": [give_mods]})
+        assert access.editor_problems(guild, mod, cleaned) == ["Mods carries moderation permissions, so it can't be given out automatically."], trigger
+    staff = model.validate_rule({"trigger": {"type": "role_added", "options": {}}, "steps": [give_mods]})
+    assert access.editor_problems(guild, mod, staff) == []
+    take = model.validate_rule({"trigger": {"type": "member_join"}, "steps": [{"type": "remove_role", "options": {"role": "2"}}]})
+    assert access.editor_problems(guild, mod, take) == []
+
+
 def test_run_automation_cannot_reach_another_servers_automation(storage):
     executor = FakeExecutor()
     engine = make_engine(storage, executor)
