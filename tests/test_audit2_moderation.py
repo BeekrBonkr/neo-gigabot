@@ -65,6 +65,35 @@ def test_member_actions_refuse_a_target_ranked_above_the_moderator(server, comma
     assert list_warnings(server.storage, server.guild.id, server.senior.id) == []
 
 
+def test_ban_and_tempban_reach_someone_who_already_left(server):
+    """UX-03: someone who left has no rank to check; they are banned by ID."""
+    banned = []
+
+    async def guild_ban(user, **kwargs):
+        banned.append(user.id)
+
+    server.guild.ban = guild_ban
+    gone = NS(id=55, mention="<@55>", name="gone", __str__=lambda: "gone")
+
+    async def send(*args, **kwargs):
+        raise discord.Forbidden(NS(status=403, reason="Forbidden"), "no shared server")
+
+    gone.send = send
+    asyncio.run(Moderation.ban.callback(server.cog, make_interaction(server.guild, server.junior), gone))
+    asyncio.run(Moderation.tempban.callback(server.cog, make_interaction(server.guild, server.junior), gone, "1d"))
+    assert banned == [55, 55]
+
+
+def test_warnings_of_someone_who_left_can_be_viewed_and_cleared(server):
+    add_warning(server.storage, server.guild.id, 55, server.senior.id, "spamming")
+    gone = NS(id=55, mention="<@55>", __str__=lambda: "gone")
+    interaction = make_interaction(server.guild, server.junior)
+    asyncio.run(Moderation.warnings_view.callback(server.cog, interaction, gone))
+    assert "spamming" in said(interaction)
+    asyncio.run(Moderation.warnings_clear.callback(server.cog, make_interaction(server.guild, server.junior), gone))
+    assert list_warnings(server.storage, server.guild.id, 55) == []
+
+
 def test_unmute_refuses_a_target_ranked_above_the_moderator(server):
     lifted = []
 

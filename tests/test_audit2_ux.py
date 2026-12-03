@@ -98,7 +98,6 @@ def test_generated_images_carry_alt_text():
 
 # ---------- moderation ----------
 
-@pytest.mark.xfail(strict=True, reason="UX-03: /ban, /tempban and /warnings view|clear take a Member, so someone who left can't be picked")
 def test_ban_and_warnings_accept_someone_who_already_left():
     for name in ("ban", "tempban", "warnings view", "warnings clear"):
         transformer = _by_name(name)._params["user"]._annotation

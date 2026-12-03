@@ -281,6 +281,25 @@ class Moderation(commands.Cog):
         own_top = getattr(interaction.user, "top_role", None)  # a plain User (no roles) outranks nobody
         return own_top is not None and own_top > target.top_role
 
+    def _as_member(self, interaction: discord.Interaction, user: discord.abc.User) -> discord.Member | None:
+        """`user` as a member of this server, or None once they have left."""
+        if isinstance(user, discord.Member):
+            return user
+        return interaction.guild.get_member(user.id)
+
+    async def _refuse_by_rank(self, interaction: discord.Interaction, member: discord.Member | None) -> bool:
+        """Tell the moderator and return True when `member` ranks at or above
+        them or the bot. Someone who already left has no rank to check."""
+        if member is None:
+            return False
+        if member.top_role >= interaction.guild.me.top_role:
+            await self.bot.embeds.error_interaction(interaction, "Not Allowed", "That member's highest role is above (or equal to) mine.", ephemeral=True)
+            return True
+        if not self._invoker_outranks(interaction, member):
+            await self.bot.embeds.error_interaction(interaction, "Not Allowed", "That member's highest role is above (or equal to) yours.", ephemeral=True)
+            return True
+        return False
+
     def _role_problem(self, interaction: discord.Interaction, role: discord.Role, *, automatic: bool = False) -> str | None:
         """Why the invoker may not have the bot hand out (or take away) `role`,
         or None when they may. Discord never lets someone with Manage Roles
@@ -470,6 +489,13 @@ class Moderation(commands.Cog):
         )
         await self.bot.embeds.respond(interaction, embed=embed)
 
+    @staticmethod
+    async def _ban(interaction: discord.Interaction, user: discord.abc.User, member: discord.Member | None, **kwargs) -> None:
+        if member is not None:
+            await member.ban(**kwargs)
+        else:  # already left: ban by ID
+            await interaction.guild.ban(user, **kwargs)
+
     @app_commands.command(name="kick", description="Kick a member from the server.")
     @app_commands.describe(user="Member to kick", reason="Reason (shown to the member and in the audit log)")
     @app_commands.checks.has_permissions(kick_members=True)
@@ -511,9 +537,9 @@ class Moderation(commands.Cog):
             target=user, moderator=interaction.user, reason=reason,
         )
 
-    @app_commands.command(name="ban", description="Ban a member from the server.")
+    @app_commands.command(name="ban", description="Ban a member from the server, or someone who already left.")
     @app_commands.describe(
-        user="Member to ban",
+        user="Member to ban, or a user ID for someone who already left",
         reason="Reason (shown to the member and in the audit log)",
         delete_message_days="Delete this many days of their recent messages (0-7, default 0)",
     )
@@ -524,22 +550,15 @@ class Moderation(commands.Cog):
     async def ban(
         self,
         interaction: discord.Interaction,
-        user: discord.Member,
+        user: discord.User,
         reason: app_commands.Range[str, 1, MAX_REASON_LENGTH] | None = None,
         delete_message_days: app_commands.Range[int, 0, 7] = 0,
     ) -> None:
         if user.id == interaction.user.id:
             await self.bot.embeds.error_interaction(interaction, "Not Allowed", "You can't ban yourself.", ephemeral=True)
             return
-        if user.top_role >= interaction.guild.me.top_role:
-            await self.bot.embeds.error_interaction(
-                interaction, "Not Allowed", "That member's highest role is above (or equal to) mine.", ephemeral=True
-            )
-            return
-        if not self._invoker_outranks(interaction, user):
-            await self.bot.embeds.error_interaction(
-                interaction, "Not Allowed", "That member's highest role is above (or equal to) yours.", ephemeral=True
-            )
+        member = self._as_member(interaction, user)
+        if await self._refuse_by_rank(interaction, member):
             return
 
         notified = await self._try_dm(
@@ -552,7 +571,8 @@ class Moderation(commands.Cog):
         )
 
         try:
-            await user.ban(
+            await self._ban(
+                interaction, user, member,
                 reason=f"By {interaction.user} ({interaction.user.id}): {reason or 'No reason provided.'}",
                 delete_message_seconds=delete_message_days * 86400,
             )
@@ -568,9 +588,9 @@ class Moderation(commands.Cog):
             target=user, moderator=interaction.user, reason=reason,
         )
 
-    @app_commands.command(name="tempban", description="Ban a member and automatically unban them after a duration.")
+    @app_commands.command(name="tempban", description="Ban a member (or someone who left) and automatically unban them after a duration.")
     @app_commands.describe(
-        user="Member to ban",
+        user="Member to ban, or a user ID for someone who already left",
         duration="e.g. 12h, 3d, 1w",
         reason="Reason (shown to the member and in the audit log)",
         delete_message_days="Delete this many days of their recent messages (0-7, default 0)",
@@ -582,7 +602,7 @@ class Moderation(commands.Cog):
     async def tempban(
         self,
         interaction: discord.Interaction,
-        user: discord.Member,
+        user: discord.User,
         duration: str,
         reason: app_commands.Range[str, 1, MAX_REASON_LENGTH] | None = None,
         delete_message_days: app_commands.Range[int, 0, 7] = 0,
@@ -596,15 +616,8 @@ class Moderation(commands.Cog):
         if user.id == interaction.user.id:
             await self.bot.embeds.error_interaction(interaction, "Not Allowed", "You can't ban yourself.", ephemeral=True)
             return
-        if user.top_role >= interaction.guild.me.top_role:
-            await self.bot.embeds.error_interaction(
-                interaction, "Not Allowed", "That member's highest role is above (or equal to) mine.", ephemeral=True
-            )
-            return
-        if not self._invoker_outranks(interaction, user):
-            await self.bot.embeds.error_interaction(
-                interaction, "Not Allowed", "That member's highest role is above (or equal to) yours.", ephemeral=True
-            )
+        member = self._as_member(interaction, user)
+        if await self._refuse_by_rank(interaction, member):
             return
 
         unban_at = discord.utils.utcnow() + delta
@@ -619,7 +632,8 @@ class Moderation(commands.Cog):
         )
 
         try:
-            await user.ban(
+            await self._ban(
+                interaction, user, member,
                 reason=f"Tempban ({duration}) by {interaction.user} ({interaction.user.id}): {reason or 'No reason provided.'}",
                 delete_message_seconds=delete_message_days * 86400,
             )
@@ -893,9 +907,9 @@ class Moderation(commands.Cog):
     )
 
     @warnings_group.command(name="view", description="Show a member's warning history.")
-    @app_commands.describe(user="Member to look up")
+    @app_commands.describe(user="Member to look up, or a user ID for someone who already left")
     @app_commands.checks.has_permissions(moderate_members=True)
-    async def warnings_view(self, interaction: discord.Interaction, user: discord.Member) -> None:
+    async def warnings_view(self, interaction: discord.Interaction, user: discord.User) -> None:
         entries = list_warnings(self.bot.storage_path, interaction.guild.id, user.id)
         if not entries:
             await self.bot.embeds.info_interaction(interaction, "No Warnings", f"{user.mention} has no warnings on record.", ephemeral=True)
@@ -954,13 +968,14 @@ class Moderation(commands.Cog):
             )
 
     @warnings_group.command(name="clear", description="Delete all of a member's warnings.")
-    @app_commands.describe(user="Member whose warnings should be cleared")
+    @app_commands.describe(user="Member whose warnings should be cleared, or a user ID for someone who already left")
     @app_commands.checks.has_permissions(moderate_members=True)
-    async def warnings_clear(self, interaction: discord.Interaction, user: discord.Member) -> None:
+    async def warnings_clear(self, interaction: discord.Interaction, user: discord.User) -> None:
         if user.id == interaction.user.id and interaction.guild.owner_id != interaction.user.id:
             await self.bot.embeds.error_interaction(interaction, "Not Allowed", "You can't clear your own warnings.", ephemeral=True)
             return
-        if not self._invoker_outranks(interaction, user):
+        member = self._as_member(interaction, user)
+        if member is not None and not self._invoker_outranks(interaction, member):
             await self.bot.embeds.error_interaction(interaction, "Not Allowed", "You can't clear the warnings of someone at or above your highest role.", ephemeral=True)
             return
         removed_count = clear_warnings(self.bot.storage_path, interaction.guild.id, user.id)
