@@ -377,6 +377,7 @@ def test_limits_hold_for_hand_written_json_the_editor_never_sends():
     assert "ban_member" not in model.STEPS and not any("ban" in key for key in model.STEPS)
 
 
-@pytest.mark.xfail(strict=True, reason="AUT-8: bot_actions is bool() of whatever arrives, so the string 'false' switches it on")
 def test_bot_actions_false_as_text_stays_off():
     assert model.validate_rule({**rule(), "bot_actions": "false"})["bot_actions"] is False
+    for raw, expected in (("true", False), (1, False), (True, True), (None, False)):
+        assert model.validate_rule({**rule(), "bot_actions": raw})["bot_actions"] is expected, raw

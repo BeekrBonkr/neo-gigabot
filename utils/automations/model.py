@@ -635,7 +635,7 @@ def validate_rule(rule: Any) -> dict[str, Any]:
         "trigger": {"type": trigger_type, "options": trigger_options},
         "match": match, "conditions": conditions, "steps": steps,
         "cooldown": {"scope": scope if seconds else "none", "seconds": seconds},
-        "bot_actions": bool(rule.get("bot_actions", False)),
+        "bot_actions": rule.get("bot_actions") is True,  # only a real true: the text "false" stays off (audit F-108)
     }
     ids = _unique_ids(cleaned)
     layout = _layout(rule.get("layout"), ids)
