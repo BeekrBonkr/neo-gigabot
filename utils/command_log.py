@@ -34,16 +34,16 @@ def log_path_for_date(storage_path: Path, day: date) -> Path:
 def rotate_command_logs(storage_path: Path, *, max_age_days: int = DEFAULT_LOG_RETENTION_DAYS) -> int:
     """Delete daily command logs older than `max_age_days`. Returns how many
     files were removed. Files that don't match the commands-YYYY-MM-DD.log
-    naming are left alone - this only manages what this module wrote."""
+    (or events-YYYY-MM-DD.log, utils/error_alerts.py) naming are left alone - this only manages what this module wrote."""
     cutoff = date.today() - timedelta(days=max_age_days)
     removed = 0
     log_dir = storage_path / LOG_DIR_NAME
     if not log_dir.is_dir():
         return 0
 
-    for path in log_dir.glob("commands-*.log"):
+    for path in [*log_dir.glob("commands-*.log"), *log_dir.glob("events-*.log")]:
         try:
-            file_date = datetime.strptime(path.name, LOG_FILENAME_FORMAT).date()
+            file_date = datetime.strptime(path.name.split("-", 1)[1], "%Y-%m-%d.log").date()
         except ValueError:
             continue
         if file_date < cutoff:

@@ -46,6 +46,7 @@ from utils import forms as forms_store
 from utils import cases as case_store
 from utils import command_dates
 from utils import command_examples
+from utils import error_alerts
 from utils import samples
 from utils import user_app
 from utils import newsletter as newsletter_store
@@ -388,6 +389,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         r.add_post("/v1/actions/avatar", self.h_avatar)
         r.add_post("/v1/actions/restart", self.h_restart)
         r.add_post("/v1/notify", self.h_notify)
+        r.add_post("/v1/errors/take", self.h_errors_take)
         r.add_get("/v1/announce/channel/{channel_id}", self.h_announce_channel)
         r.add_post("/v1/announce", self.h_announce)
         r.add_post("/v1/data/{kind}/delete", self.h_data_delete)
@@ -1382,6 +1384,11 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
 
         asyncio.create_task(_shutdown())
         return web.json_response({"ok": True})
+
+    async def h_errors_take(self, request: web.Request) -> web.Response:
+        """Errors outside slash commands that are due for an owner alert: each
+        kind at most once an hour, with a count (utils/error_alerts.py)."""
+        return web.json_response({"errors": error_alerts.HANDLER.take()})
 
     async def h_notify(self, request: web.Request) -> web.Response:
         """DM the owner an alert embed on the panel's behalf."""
