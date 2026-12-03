@@ -355,7 +355,6 @@ def test_a_large_still_is_shrunk_to_its_share_of_the_budget(monkeypatch):
     assert first.frames[0].width * first.frames[0].height <= 400 * 400
 
 
-@pytest.mark.xfail(strict=True, reason="F-30: quote images are drawn on the event loop")
 def test_quote_image_is_drawn_off_the_event_loop():
     from pathlib import Path
 

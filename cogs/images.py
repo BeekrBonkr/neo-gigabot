@@ -562,53 +562,58 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
         avatar = message.author.display_avatar.replace(size=512)
         avatar_bytes = await avatar.read()
 
-        with Image.open(io.BytesIO(avatar_bytes)) as avatar_image:
-            profile_pic = avatar_image.convert("RGBA").resize((400, 400), Image.LANCZOS)
-
-        vig = None
-        vig_path = self.assets_dir / "vig.png"
-        if vig_path.exists():
-            with Image.open(vig_path) as vig_image:
-                vig = vig_image.convert("RGBA").resize((400, 400), Image.LANCZOS)
-
-        if vig is not None:
-            img = Image.alpha_composite(profile_pic, vig)
-        else:
-            img = profile_pic
-
-        img = img.convert("RGB").filter(ImageFilter.GaussianBlur(radius=5)).convert("RGBA")
-
-        overlay = Image.new("RGBA", img.size, (0, 0, 0, 110))
-        img = Image.alpha_composite(img, overlay)
-
         author = message.author.display_name
-        max_width = int(img.width * 0.9)
 
-        def arrange(quoted: str) -> richtext.Layout:
-            body = richtext.RichText(f'"{quoted}"\n\n- {author}', content.images)
-            return richtext.layout(body, self.QUOTE_FONT, 23, max_width, gap=6)
+        def draw() -> tuple[bytes, str]:
+            # all the Pillow work, in a worker thread: it takes long enough to stall the bot
+            with Image.open(io.BytesIO(avatar_bytes)) as avatar_image:
+                profile_pic = avatar_image.convert("RGBA").resize((400, 400), Image.LANCZOS)
 
-        # Shrink toward a shorter quote until it fits in 11 lines. Cuts by whichever
-        # is bigger of 10 chars or 10% of what's left, so this converges quickly even
-        # from the full QUOTE_MAX_INPUT_LENGTH, and is capped to guarantee it always
-        # terminates rather than looping on a string that can't shrink further.
-        pieces = richtext.clusters(content.text)
-        arranged = arrange(content.text)
-        keep = len(pieces)
-        attempts = 0
-        while len(arranged.lines) > 11 and keep > 20 and attempts < QUOTE_MAX_SHRINK_ATTEMPTS:
-            attempts += 1
-            keep = max(20, keep - max(10, keep // 10))
-            arranged = arrange("".join(pieces[:keep]).rstrip() + "...")
+            vig = None
+            vig_path = self.assets_dir / "vig.png"
+            if vig_path.exists():
+                with Image.open(vig_path) as vig_image:
+                    vig = vig_image.convert("RGBA").resize((400, 400), Image.LANCZOS)
 
-        arranged.draw(
-            img, (img.width - max_width) // 2, img.height // 2 - arranged.height // 2, max_width,
-            fill=(255, 255, 255, 255), shadow=(2, (0, 0, 0, 255)),
-        )
+            if vig is not None:
+                img = Image.alpha_composite(profile_pic, vig)
+            else:
+                img = profile_pic
 
-        output = io.BytesIO()
-        img.save(output, "PNG")
-        return output.getvalue(), "quote.png"
+            img = img.convert("RGB").filter(ImageFilter.GaussianBlur(radius=5)).convert("RGBA")
+
+            overlay = Image.new("RGBA", img.size, (0, 0, 0, 110))
+            img = Image.alpha_composite(img, overlay)
+
+            max_width = int(img.width * 0.9)
+
+            def arrange(quoted: str) -> richtext.Layout:
+                body = richtext.RichText(f'"{quoted}"\n\n- {author}', content.images)
+                return richtext.layout(body, self.QUOTE_FONT, 23, max_width, gap=6)
+
+            # Shrink toward a shorter quote until it fits in 11 lines. Cuts by whichever
+            # is bigger of 10 chars or 10% of what's left, so this converges quickly even
+            # from the full QUOTE_MAX_INPUT_LENGTH, and is capped to guarantee it always
+            # terminates rather than looping on a string that can't shrink further.
+            pieces = richtext.clusters(content.text)
+            arranged = arrange(content.text)
+            keep = len(pieces)
+            attempts = 0
+            while len(arranged.lines) > 11 and keep > 20 and attempts < QUOTE_MAX_SHRINK_ATTEMPTS:
+                attempts += 1
+                keep = max(20, keep - max(10, keep // 10))
+                arranged = arrange("".join(pieces[:keep]).rstrip() + "...")
+
+            arranged.draw(
+                img, (img.width - max_width) // 2, img.height // 2 - arranged.height // 2, max_width,
+                fill=(255, 255, 255, 255), shadow=(2, (0, 0, 0, 255)),
+            )
+
+            output = io.BytesIO()
+            img.save(output, "PNG")
+            return output.getvalue(), "quote.png"
+
+        return await self.bot.image_tools.run_cpu_bound(draw)
 
     # ---------- slash commands ----------
 
