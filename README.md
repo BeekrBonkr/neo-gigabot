@@ -21,16 +21,16 @@ old bot's data (see [Migrating from legacy gigabot](#migrating-from-legacy-gigab
 ### 🎵 Music — `/music …`
 - Playback from YouTube / SoundCloud / Bandcamp / Vimeo (URL-allowlisted) or search:
   `play`, `search`, `join`, `skip`, `seek`, `pause`, `resume`, `stop`, `leave`, `volume`, `nowplaying`
-- Queue management: `queue`, `remove`, `move`, `shuffle`, `loop` (track / queue / off), `resetq`
+- Queue management: `queue`, `remove`, `move`, `shuffle`, `loop` (track / queue / off), `clear`
 - An interactive **remote** (`/music remote`) with buttons for pause/skip/volume — every press
   re-checks that the presser is actually in the voice channel
 - **Playlists** (`/playlist …`): create, add/remove songs, rename, public/private,
   like/unlike, browse other users' profiles, and `/music savenow` to capture the playing track.
   `/playlist` also works as a personal app and in DMs; `/music` only works in a server
-- Optional **autoplay** (`/music autoplay`): when the queue runs out, similar tracks keep playing
+- Optional **autoplay** (`/settings` → Music, or the dashboard): when the queue runs out, similar tracks keep playing
   until `/music stop` or everyone leaves
 - Per-server DJ mode (role-gated playback control), DJ-admin override role, default volume,
-  and queue/track-length caps — all from the dashboard
+  and queue/track-length caps — all from `/settings` → Music or the dashboard
 - Commands that alter live playback require you to be in the bot's voice channel
 
 ### 🖼️ Images — `/image …`, `/filter …`, `/animate …`, `/memegen …`, `/edit …`

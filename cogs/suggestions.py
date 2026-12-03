@@ -109,7 +109,7 @@ class Suggestions(commands.Cog):
 
     @suggestion.command(name="channel", description="Choose the channel suggestions are posted in, or turn them off.")
     @app_commands.describe(channel="Where suggestions go (leave empty to turn suggestions off)")
-    @app_commands.checks.has_permissions(manage_guild=True)
+    @app_commands.checks.has_permissions(manage_messages=True)  # the group's default, so everyone who sees it can use it
     async def set_channel(self, interaction: discord.Interaction, channel: discord.TextChannel | None = None) -> None:
         update_guild_settings(self.bot.storage_path, interaction.guild.id, {"suggestions_channel_id": str(channel.id) if channel else ""})
         if channel is None:

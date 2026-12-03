@@ -676,3 +676,30 @@ def test_reddit_command_refuses_a_bad_name_privately():
     asyncio.run(Fun.reddit_command.callback(fun, make_interaction(1), "r/../../api"))
     asyncio.run(Fun.reddit_command.callback(fun, make_interaction(1), "r/aww"))
     assert flows == ["aww"] and fun.bot.embeds.sent[0][0] == "error"
+
+
+def test_music_admin_settings_live_on_the_settings_page_not_in_music():
+    from cogs.settings import SettingsDashboardView
+
+    names = {command.name for command in Music.__cog_app_commands__}
+    assert not names & {"musicdj", "musicdjrole", "musicdefaultvolume", "autoplay", "resetq"} and "clear" in names
+    view = SettingsDashboardView(SimpleNamespace(storage_path=None), 1, 1, "music")
+    view._build_music_items({"music_autoplay": True})
+    labels = [getattr(item, "label", "") or "" for item in view.children]
+    assert "Autoplay: On" in labels and any(label.startswith("DJ Mode") for label in labels)
+    assert any(label.startswith("Default Volume") for label in labels) and any(label.startswith("DJ Role Name") for label in labels)
+
+
+def test_music_clear_is_for_whoever_may_stop_the_music():
+    cog = music_cog()
+    seen: list[bool] = []
+
+    async def refused(_interaction, *, require_voice=False):
+        seen.append(require_voice)
+        return False, "You need to be in the voice channel."
+
+    cog.ensure_music_allowed = refused
+    member = make_interaction(1, guild=SimpleNamespace(id=9, voice_client=None))
+    member.user.guild_permissions = SimpleNamespace(manage_guild=False)
+    asyncio.run(Music.clear.callback(cog, member))
+    assert seen == [True] and cog.bot.embeds.sent[-1][0] == "error"

@@ -25,7 +25,6 @@ from utils.settings import (
     get_music_max_queue_length,
     get_music_max_track_seconds,
     is_bot_channel,
-    update_guild_settings,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -2046,15 +2045,22 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
 
         await self.bot.embeds.success_interaction(interaction, "Stopped", "Playback stopped and queue cleared.")
 
-    @app_commands.command(name="resetq", description="Force-clear the queue and disconnect. For when things get stuck.")
-    @app_commands.checks.has_permissions(manage_guild=True)
+    @app_commands.command(name="clear", description="Force-clear the queue and disconnect. For when things get stuck.")
     @app_commands.checks.cooldown(1, 10.0)
     @app_commands.guild_only()
-    async def resetq(self, interaction: discord.Interaction) -> None:
+    async def clear(self, interaction: discord.Interaction) -> None:
         guild = interaction.guild
         if guild is None:
             await self.bot.embeds.error_interaction(interaction, "Reset Failed", "This command can only be used in a server.", ephemeral=True)
             return
+        # Whoever may stop the music (in its voice channel, DJ rules applying)
+        # may unstick it; Manage Server works from anywhere.
+        member_permissions = getattr(interaction.user, "guild_permissions", None)
+        if not (member_permissions is not None and member_permissions.manage_guild):
+            allowed, reason = await self.ensure_music_allowed(interaction, require_voice=True)
+            if not allowed:
+                await self.bot.embeds.error_interaction(interaction, "Music Unavailable", reason or "Not allowed.", ephemeral=True)
+                return
 
         state = self.get_state(guild.id)
         state.clear_queue()
@@ -2065,7 +2071,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
             try:
                 await guild.voice_client.disconnect(force=True)
             except Exception:
-                LOGGER.exception("Failed to force-disconnect during /resetq in guild %s", guild.id)
+                LOGGER.exception("Failed to force-disconnect during /music clear in guild %s", guild.id)
 
         await self.bot.embeds.success_interaction(interaction, "Reset", "Music queue cleared and voice connection reset.")
 
@@ -2171,90 +2177,6 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
             interaction,
             "Saved",
             f"Saved `{state.current.title}` to `{updated['display_name']}`.",
-        )
-
-    @app_commands.command(name="musicdj", description="Enable or disable DJ mode.")
-    @app_commands.describe(enabled="Whether DJ mode should be enabled")
-    @app_commands.checks.has_permissions(manage_guild=True)
-    @app_commands.guild_only()
-    async def musicdj(self, interaction: discord.Interaction, enabled: bool) -> None:
-        if interaction.guild is None:
-            await self.bot.embeds.error_interaction(interaction, "Settings Error", "This command can only be used in a server.", ephemeral=True)
-            return
-
-        update_guild_settings(
-            self.bot.storage_path,
-            interaction.guild.id,
-            {"music_dj_enabled": enabled},
-        )
-
-        await self.bot.embeds.success_interaction(
-            interaction,
-            "DJ Mode Updated",
-            f"DJ mode is now {'enabled' if enabled else 'disabled'}.",
-            ephemeral=True,
-        )
-
-    @app_commands.command(name="autoplay", description="Keep playing similar tracks when the queue runs out.")
-    @app_commands.describe(enabled="Whether autoplay should be on in this server")
-    @app_commands.checks.has_permissions(manage_guild=True)
-    @app_commands.guild_only()
-    async def autoplay(self, interaction: discord.Interaction, enabled: bool) -> None:
-        if interaction.guild is None:
-            await self.bot.embeds.error_interaction(interaction, "Settings Error", "This command can only be used in a server.", ephemeral=True)
-            return
-
-        update_guild_settings(self.bot.storage_path, interaction.guild.id, {"music_autoplay": enabled})
-        await self.bot.embeds.success_interaction(
-            interaction,
-            "Autoplay Updated",
-            "Autoplay is on. When the queue runs out I'll keep playing similar tracks until `/music stop` or everyone leaves."
-            if enabled else "Autoplay is off. I'll leave a few minutes after the queue runs out.",
-            ephemeral=True,
-        )
-
-    @app_commands.command(name="musicdjrole", description="Set the role name used for DJ mode.")
-    @app_commands.describe(role_name="Exact server role name")
-    @app_commands.checks.has_permissions(manage_guild=True)
-    @app_commands.guild_only()
-    async def musicdjrole(self, interaction: discord.Interaction, role_name: str) -> None:
-        if interaction.guild is None:
-            await self.bot.embeds.error_interaction(interaction, "Settings Error", "This command can only be used in a server.", ephemeral=True)
-            return
-
-        update_guild_settings(
-            self.bot.storage_path,
-            interaction.guild.id,
-            {"music_dj_role_name": role_name},
-        )
-
-        await self.bot.embeds.success_interaction(
-            interaction,
-            "DJ Role Updated",
-            f"Music DJ role name set to `{role_name}`.",
-            ephemeral=True,
-        )
-
-    @app_commands.command(name="musicdefaultvolume", description="Set the default volume used each time the bot joins voice.")
-    @app_commands.describe(percent="Default volume percentage")
-    @app_commands.checks.has_permissions(manage_guild=True)
-    @app_commands.guild_only()
-    async def musicdefaultvolume(self, interaction: discord.Interaction, percent: app_commands.Range[int, 0, 100]) -> None:
-        if interaction.guild is None:
-            await self.bot.embeds.error_interaction(interaction, "Settings Error", "This command can only be used in a server.", ephemeral=True)
-            return
-
-        update_guild_settings(
-            self.bot.storage_path,
-            interaction.guild.id,
-            {"music_default_volume": int(percent)},
-        )
-
-        await self.bot.embeds.success_interaction(
-            interaction,
-            "Default Volume Updated",
-            f"Default music volume is now `{percent}%` whenever I freshly join a voice channel.",
-            ephemeral=True,
         )
 
     # No local error handler on purpose: a local handler that re-raises would
