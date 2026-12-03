@@ -389,7 +389,8 @@ class DiscordExecutor:
             return f"Would react with {options['emoji']}"
         simple = {"unpin_message": "Would unpin the message", "edit_message": f"Would edit the message to: {text(options.get('content') or '')[:200]}",
                   "remove_reactions": f"Would remove {'the ' + options['emoji'] if options.get('emoji') else 'every'} reaction",
-                  "remove_timeout": f"Would lift {who}'s timeout", "disconnect_voice": f"Would disconnect {who} from voice",
+                  "remove_timeout": f"Would lift {who}'s timeout",
+                  "voice_mute": f"Would set {who} to {'muted' if options.get('mute') else 'unmuted'}, {'deafened' if options.get('deafen') else 'undeafened'}", "disconnect_voice": f"Would disconnect {who} from voice",
                   "move_voice": f"Would move {who} to {channel_name()}", "set_topic": f"Would set the topic of {channel_name()}",
                   "send_to_log": f"Would post in the log channel: {text(options.get('content') or '')[:200]}"}
         if kind in simple:
@@ -602,6 +603,14 @@ class DiscordExecutor:
                 self.remember_own(guild.id, member.id, "case")
                 await member.timeout(None, reason=reason)
                 return f"Lifted {member.display_name}'s timeout"
+            if kind == "voice_mute":
+                if member is None or not hasattr(member, "edit"):
+                    raise StepError("The member is no longer in the server.")
+                if getattr(member, "voice", None) is None or member.voice.channel is None:
+                    return f"{member.display_name} isn't in a voice channel"
+                mute, deafen = bool(options.get("mute")), bool(options.get("deafen"))
+                await member.edit(mute=mute, deafen=deafen, reason=reason)
+                return f"{member.display_name}: {'muted' if mute else 'unmuted'}, {'deafened' if deafen else 'undeafened'}"
             if kind in ("move_voice", "disconnect_voice"):
                 if member is None or not hasattr(member, "move_to"):
                     raise StepError("The member is no longer in the server.")

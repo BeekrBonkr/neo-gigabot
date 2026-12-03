@@ -88,6 +88,17 @@ def test_voice_moves_and_disconnects(storage):
         run_step(storage, {"type": "move_voice", "options": {}}, member_attrs=in_voice)  # the text channel it happened in
 
 
+def test_server_mute_and_deafen(storage):
+    edits = []
+
+    async def edit(**kwargs):
+        edits.append(kwargs)
+
+    result, *_ = run_step(storage, {"type": "voice_mute", "options": {"mute": True, "deafen": False}},
+                          member_attrs={"edit": edit, "voice": NS(channel=NS(id=71))})
+    assert edits == [{"mute": True, "deafen": False, "reason": "Automation: Test"}] and result.endswith("muted, undeafened")
+
+
 def test_post_in_the_log_channel(storage):
     with pytest.raises(StepError, match="no logging channel"):
         run_step(storage, {"type": "send_to_log", "options": {"content": "hi"}})
