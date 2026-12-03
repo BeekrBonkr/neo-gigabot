@@ -38,6 +38,7 @@ SETTINGS_DB_TABLES = (
     "automations",
     "automation_runs",
     "automation_vars",
+    "automation_var_defs",
     "automation_pending",
     "automation_migrations",
     "scheduled_messages",
@@ -92,6 +93,13 @@ def delete_guild_data(storage_path: Path, guild_id: int) -> dict[str, int]:
     removed: dict[str, int] = {}
     with write_transaction(storage_path) as connection:
         present = _existing_tables(connection)
+        if "automation_schedule" in present and "automations" in present:
+            # Keyed by automation, not server: remove before the automations go.
+            count = connection.execute(
+                "DELETE FROM automation_schedule WHERE automation_id IN (SELECT id FROM automations WHERE guild_id = ?)", (guild_id,)
+            ).rowcount
+            if count:
+                removed["automation_schedule"] = count
         for table in SETTINGS_DB_TABLES:
             if table in present:
                 count = connection.execute(f"DELETE FROM {table} WHERE guild_id = ?", (guild_id,)).rowcount  # noqa: S608 - fixed names

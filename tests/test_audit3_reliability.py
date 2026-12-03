@@ -121,7 +121,6 @@ def test_topic_edits_count_against_the_same_limit_as_renames(storage):
 
 # ---------- REL-3: tables added by node editor v2 are left behind when a server is forgotten ----------
 
-@pytest.mark.xfail(strict=True, reason="REL-3: delete_guild_data misses automation_var_defs and automation_schedule")
 def test_forgetting_a_server_removes_its_variables_and_schedule_state(storage):
     from utils import departures
 
