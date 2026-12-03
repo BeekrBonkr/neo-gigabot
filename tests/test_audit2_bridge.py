@@ -329,3 +329,22 @@ def test_streams_of_one_guild_share_the_session_built_each_tick(storage, monkeyp
             assert len(built) == 2 and new_key != key and changed["queue_length"] == 2
 
     asyncio.run(run())
+
+
+def test_the_ban_lookup_for_appeal_forms_is_remembered_for_a_minute():
+    # F-55: each view of an appeal form asks Discord at most once a minute per person.
+    from utils import forms_service
+
+    asked = []
+
+    async def fetch_ban(target):
+        asked.append(target.id)
+        raise discord.NotFound(NS(status=404, reason="Not Found"), "Unknown Ban")
+
+    guild = NS(id=4242, fetch_ban=fetch_ban)
+
+    async def run():
+        return [await forms_service._is_banned(guild, 5) for _ in range(5)]
+
+    forms_service._ban_lookups.pop((4242, 5), None)
+    assert asyncio.run(run()) == [False] * 5 and asked == [5]
