@@ -646,17 +646,31 @@ class Automations(commands.Cog):
 
     async def resume_due(self, now: datetime | None = None) -> int:
         resumed = 0
-        for pending in store.take_due(self.bot.storage_path, now):
-            guild = self.bot.get_guild(pending["guild_id"])
-            automation = store.get(self.bot.storage_path, pending["guild_id"], pending["automation_id"]) if guild else None
-            if guild is None or automation is None:
-                continue  # the server or the automation is gone
-            event = self.restore_event(guild, pending["event"])
-            if not automation["active"] or not module_enabled(self.bot.storage_path, guild.id, MODULE):
-                store.log_run(self.bot.storage_path, automation, "skipped", event.summary, {"error": "It was switched off while it waited, so the rest didn't run."})
+        for pending in store.due_pending(self.bot.storage_path, now):
+            # Each wait leaves the table only as it is handed on, and one that
+            # fails is logged without holding up the rest (audit F-106).
+            if not store.drop_pending(self.bot.storage_path, pending["id"]):
                 continue
-            await self.engine.resume(automation, event, pending["steps"])
-            resumed += 1
+            automation = None
+            try:
+                guild = self.bot.get_guild(pending["guild_id"])
+                automation = store.get(self.bot.storage_path, pending["guild_id"], pending["automation_id"]) if guild else None
+                if guild is None or automation is None:
+                    continue  # the server or the automation is gone
+                event = self.restore_event(guild, pending["event"])
+                if not automation["active"] or not module_enabled(self.bot.storage_path, guild.id, MODULE):
+                    store.log_run(self.bot.storage_path, automation, "skipped", event.summary, {"error": "It was switched off while it waited, so the rest didn't run."})
+                    continue
+                await self.engine.resume(automation, event, pending["steps"])
+                resumed += 1
+            except Exception:  # noqa: BLE001 - one bad wait must not lose the others
+                LOGGER.exception("Resuming wait %s of automation %s failed", pending["id"], pending["automation_id"])
+                if automation is not None:
+                    try:
+                        store.log_run(self.bot.storage_path, automation, "failed", str(pending["event"].get("summary") or "")[:280] + " (after a wait)",
+                                      {"error": "Something went wrong going on after the wait, so the rest didn't run."})
+                    except Exception:  # noqa: BLE001 - the log is a courtesy
+                        LOGGER.exception("Could not log the failed wait %s", pending["id"])
         return resumed
 
     # ---------- turning Discord events into automation events ----------

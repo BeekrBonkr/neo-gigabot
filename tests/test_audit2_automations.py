@@ -310,6 +310,29 @@ def test_a_member_the_automation_kicked_leaves_as_the_bots_own_doing(storage):
     assert [e.by_bot for e in seen] == [True, False]
 
 
+def test_a_wait_that_fails_on_resume_is_logged_and_the_rest_still_run(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    cog = Automations(bot)
+    for name in ("First", "Second"):
+        store.save(storage, guild.id, name, {"trigger": {"type": "member_join"}, "steps": [
+            {"type": "wait", "options": {"seconds": 60}}, send(name, channel="70")]}, mod.id)
+    asyncio.run(cog.engine.process(build_event("member_join", guild, member=sam)))
+    real_restore = cog.restore_event
+
+    def restore(guild, saved):
+        if not getattr(restore, "failed", False):
+            restore.failed = True
+            raise KeyError("a saved event from an older version")
+        return real_restore(guild, saved)
+
+    cog.restore_event = restore
+    later = datetime.now(timezone.utc) + timedelta(minutes=5)
+    assert asyncio.run(cog.resume_due(later)) == 1
+    assert [content for content, _, _ in channel.sent] == ["Second"] and store.take_due(storage, later) == []
+    first = store.find(storage, guild.id, "First")
+    assert store.runs(storage, guild.id, first["id"], 1)[0]["status"] == "failed"
+
+
 def test_a_bot_actions_echo_loop_pauses_itself(storage):
     executor = FakeExecutor()
     engine = make_engine(storage, executor)

@@ -191,7 +191,6 @@ def test_a_typed_newline_cannot_forge_a_second_log_entry():
 
 # ---------- background work ----------
 
-@pytest.mark.xfail(strict=True, reason="REL-4: one failing resumed wait drops every other wait taken in the same batch")
 def test_one_failing_wait_does_not_lose_the_others(storage):
     from cogs.automations import Automations, build_event
     from test_automations_discord import setup_server

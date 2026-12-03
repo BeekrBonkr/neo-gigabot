@@ -337,23 +337,37 @@ def add_pending(storage_path: Path, automation: dict[str, Any], run_at: datetime
     return int(cursor.lastrowid)
 
 
-def take_due(storage_path: Path, now: datetime | None = None) -> list[dict[str, Any]]:
-    """Waits that are over, removed from the table as they are handed out."""
+def due_pending(storage_path: Path, now: datetime | None = None) -> list[dict[str, Any]]:
+    """Waits that are over, oldest first, still in the table: the caller
+    removes each one (drop_pending) as it hands it on, so a failure part way
+    through loses nothing that wasn't handed on yet (audit F-106)."""
     ensure_tables(storage_path)
     with connect(storage_path) as connection:
         rows = connection.execute("SELECT * FROM automation_pending WHERE run_at <= ? ORDER BY run_at LIMIT 200",
                                   (_iso(now or datetime.now(timezone.utc)),)).fetchall()
-        if rows:
-            connection.execute(f"DELETE FROM automation_pending WHERE id IN ({','.join('?' * len(rows))})", [row["id"] for row in rows])
-    due = []
+    due, broken = [], []
     for row in rows:
         entry = dict(row)
         try:
             entry["steps"], entry["event"] = json.loads(entry["steps"]), json.loads(entry["event"])
         except ValueError:
+            broken.append(entry["id"])
             continue
         due.append(entry)
+    for pending_id in broken:
+        drop_pending(storage_path, pending_id)
     return due
+
+
+def drop_pending(storage_path: Path, pending_id: int) -> bool:
+    """Remove one wait. False when it was already gone (someone else took it)."""
+    with connect(storage_path) as connection:
+        return connection.execute("DELETE FROM automation_pending WHERE id = ?", (int(pending_id),)).rowcount > 0
+
+
+def take_due(storage_path: Path, now: datetime | None = None) -> list[dict[str, Any]]:
+    """Waits that are over, removed from the table as they are handed out."""
+    return [entry for entry in due_pending(storage_path, now) if drop_pending(storage_path, entry["id"])]
 
 
 def pending_count(storage_path: Path, guild_id: int) -> dict[int, int]:
