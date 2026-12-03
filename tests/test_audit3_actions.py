@@ -108,7 +108,6 @@ def test_a_wired_channel_that_finds_nothing_acts_on_the_events_channel(storage):
     assert channel.sent == [] and result["status"] == "failed", (channel.sent, result)
 
 
-@pytest.mark.xfail(strict=True, reason="ACT-4: topic edits aren't held to Discord's two per ten minutes, unlike renames")
 def test_topic_edits_are_not_held_to_two_per_ten_minutes(storage):
     bot, guild, channel, mod, sam, low, high = setup_server(storage)
     edits = []

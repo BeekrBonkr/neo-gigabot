@@ -112,7 +112,6 @@ def test_renames_stop_at_two_per_ten_minutes(storage):
     assert len(edits) == 2 and results[2].startswith("Skipped")
 
 
-@pytest.mark.xfail(strict=True, reason="REL-2: set_topic has no 2-per-10-minutes guard, so the third edit waits out Discord's 429")
 def test_topic_edits_count_against_the_same_limit_as_renames(storage):
     cog, event, automation, edits = _topic_setup(storage)
     for n in range(3):
@@ -340,3 +339,16 @@ def test_a_step_error_never_leaks_a_python_exception_for_a_missing_channel(stora
     automation = {"id": 1, "name": "T", "guild_id": guild.id, "updated_by": mod.id, "rule": {}}
     with pytest.raises(StepError, match="doesn't exist any more"):
         asyncio.run(cog.executor.perform({"type": "send_message", "options": {"channel": "71", "content": "x"}}, event, automation, lambda t: t))
+
+
+def test_ticket_status_renames_and_automation_edits_share_one_count(storage):
+    from collections import deque
+
+    from utils import ticket_names
+
+    cog, event, automation, edits = _topic_setup(storage)
+    renamer = ticket_names.Renamer(lambda channel_id: None)
+    renamer.renames[event.objects["channel"].id] = deque([renamer.clock(), renamer.clock()])  # two ticket renames just now
+    cog.bot.get_cog = lambda name: NS(service=NS(renamer=renamer)) if name == "Forms" else None
+    result = asyncio.run(cog.executor.perform({"type": "set_topic", "options": {"topic": "new"}}, event, automation, lambda t: t))
+    assert edits == [] and result.startswith("Skipped")

@@ -244,6 +244,30 @@ class DiscordExecutor:
     def was_own(self, *key: Any) -> bool:
         return self._own.get(key, 0) > time.monotonic()
 
+    def _ticket_renamer(self) -> Any:
+        forms = self.bot.get_cog("Forms") if hasattr(self.bot, "get_cog") else None
+        return getattr(getattr(forms, "service", None), "renamer", None)
+
+    def _channel_edit_allowed(self, channel: Any) -> bool:
+        """Discord allows two name or topic edits per channel per 10 minutes. One
+        count is shared by renames, topic edits and the ticket status renames, so
+        none of them waits out a 429 that holds up the server (audit 3 F-116)."""
+        renamer = self._ticket_renamer()
+        if renamer is not None:
+            return renamer.wait_for(channel.id) <= 0
+        recent = [t for t in self._renames.get(channel.id, []) if time.monotonic() - t < 600]
+        self._renames[channel.id] = recent
+        return len(recent) < 2
+
+    def _count_channel_edit(self, channel: Any) -> None:
+        renamer = self._ticket_renamer()
+        if renamer is not None:
+            from collections import deque
+
+            renamer.renames.setdefault(channel.id, deque()).append(renamer.clock())
+        else:
+            self._renames.setdefault(channel.id, []).append(time.monotonic())
+
     def editor_problem(self, automation: dict[str, Any], event: Event) -> str | None:
         guild = event.objects.get("guild") or self.bot.get_guild(event.guild_id)
         if guild is None:
@@ -696,7 +720,12 @@ class DiscordExecutor:
                 if not hasattr(channel, "topic"):
                     raise StepError("That channel has no topic.")
                 topic = unescaped_text(text)(options.get("topic") or "")[:1024]
+                if (channel.topic or "") == topic:
+                    return f"#{channel.name} already has that topic"
+                if not self._channel_edit_allowed(channel):
+                    return f"Skipped: #{channel.name} had its name or topic changed twice in the last 10 minutes, which is all Discord allows"
                 await channel.edit(topic=topic or None, reason=reason)
+                self._count_channel_edit(channel)
                 return f"Set the topic of #{channel.name}" if topic else f"Cleared the topic of #{channel.name}"
             if kind == "send_to_log":
                 channel_id = get_logging_channel_id(self.bot.storage_path, guild.id)
@@ -737,12 +766,10 @@ class DiscordExecutor:
                     raise StepError("The new name came out empty.")
                 if name == channel.name:
                     return f"#{channel.name} already has that name"
-                recent = [t for t in self._renames.get(channel.id, []) if time.monotonic() - t < 600]
-                if len(recent) >= 2:
-                    self._renames[channel.id] = recent
-                    return f"Skipped: #{channel.name} was renamed twice in the last 10 minutes, which is all Discord allows"
+                if not self._channel_edit_allowed(channel):
+                    return f"Skipped: #{channel.name} had its name or topic changed twice in the last 10 minutes, which is all Discord allows"
                 await channel.edit(name=name, reason=reason)
-                self._renames[channel.id] = [*recent, time.monotonic()]
+                self._count_channel_edit(channel)
                 return f"Renamed the channel to {name}"
             if kind in ("warn_member", "timeout_member", "kick_member"):
                 return await self._moderate(kind, options, event, automation, text)
