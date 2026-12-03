@@ -951,7 +951,9 @@ class Automations(commands.Cog):
             return
         turn_on = not entry["active"]
         if turn_on:
-            problem = access.runtime_problem(self.bot.storage_path, interaction.guild, entry)
+            # Whoever switches it on must be able to do its steps themselves too (audit F-85).
+            problem = access.runtime_problem(self.bot.storage_path, interaction.guild, entry) or next(
+                iter(access.editor_problems(interaction.guild, interaction.user, entry["rule"])), None)
             if problem:
                 await self.bot.embeds.error_interaction(interaction, "Can't Switch On", problem, ephemeral=True)
                 return
@@ -997,7 +999,9 @@ class Automations(commands.Cog):
             return
         event = sample_event(entry, interaction.guild, interaction.user, interaction.channel)
         if for_real:
-            problem = access.runtime_problem(self.bot.storage_path, interaction.guild, entry)
+            # Running it for real needs the invoker's own permissions for its steps too (audit F-85).
+            problem = access.runtime_problem(self.bot.storage_path, interaction.guild, entry) or next(
+                iter(access.editor_problems(interaction.guild, interaction.user, entry["rule"])), None)
             if problem:
                 await self.bot.embeds.error_interaction(interaction, "Can't Run", problem, ephemeral=True)
                 return

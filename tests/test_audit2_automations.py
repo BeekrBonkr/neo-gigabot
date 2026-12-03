@@ -179,6 +179,26 @@ def test_managed_and_default_roles_are_refused_on_save_and_at_run_time(storage):
             asyncio.run(cog.executor.perform(cleaned["steps"][0], e, {"id": 1, "name": "x"}, Text(e, random.Random())))
 
 
+def test_running_or_switching_on_needs_the_invokers_own_permissions(storage):
+    from modfakes import make_interaction, said
+    from test_automations_discord import welcome_rule
+
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    sam.roles.append(Role(5, "Helpers", 2, discord.Permissions(manage_guild=True)))  # may build, but can't give roles
+    cog = Automations(bot)
+    saved = store.save(storage, guild.id, "Welcome", welcome_rule(), mod.id)
+    interaction = make_interaction(guild, sam, channel)
+    asyncio.run(cog.test.callback(cog, interaction, "Welcome", True))
+    assert "Manage Roles" in said(interaction) and low not in sam.roles and channel.sent == []
+    store.set_enabled(storage, guild.id, saved["id"], False)
+    interaction = make_interaction(guild, sam, channel)
+    asyncio.run(cog.toggle.callback(cog, interaction, "Welcome"))
+    assert "Manage Roles" in said(interaction) and not store.get(storage, guild.id, saved["id"])["active"]
+    interaction = make_interaction(guild, mod, channel)  # the one who can still switches it on
+    asyncio.run(cog.toggle.callback(cog, interaction, "Welcome"))
+    assert store.get(storage, guild.id, saved["id"])["active"]
+
+
 def test_run_automation_cannot_reach_another_servers_automation(storage):
     executor = FakeExecutor()
     engine = make_engine(storage, executor)

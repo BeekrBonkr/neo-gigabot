@@ -150,7 +150,8 @@ class AutomationRoutes:
         if action == "toggle":
             turn_on = bool(body.get("enabled", not entry["active"]))
             if turn_on:
-                problem = access.runtime_problem(self.storage, guild, entry)
+                # whoever switches it on must be able to do its steps themselves too (audit F-85)
+                problem = access.runtime_problem(self.storage, guild, entry) or next(iter(access.editor_problems(guild, member, entry["rule"])), None)
                 if problem:
                     raise self.Error(409, problem)
             store.set_enabled(self.storage, guild.id, automation_id, turn_on)
