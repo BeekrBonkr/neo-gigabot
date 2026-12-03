@@ -233,7 +233,7 @@ CONDITIONS: dict[str, dict[str, Any]] = {
                 "fields": [field("days", "On these days", "choices", required=True,
                                  choices=["mon", "tue", "wed", "thu", "fri", "sat", "sun"]),
                            field("timezone", "Time zone", "timezone", default="UTC")]},
-    "variable": {"label": "A stored value", "group": "Values", "needs": None,
+    "variable": {"label": "A variable", "group": "Values", "needs": None,
                  "fields": [field("name", "Name", "name", required=True),
                             field("scope", "Kept", "choice", default="server", choices=list(VARIABLE_SCOPES)),
                             field("compare", "Is", "choice", default="eq", choices=["eq", "ne", "gt", "lt"]),
@@ -691,7 +691,56 @@ def role_ids(rule: dict[str, Any]) -> set[int]:
     return found
 
 
-_TRIGGER_TEXT = {key: spec["label"][0].lower() + spec["label"][1:] for key, spec in TRIGGERS.items()}
+# ---------- Scratch-style names (owner decision 2026-12-03, the list the owner approved) ----------
+# What the editor and the run log show. Each spec keeps its older wording as
+# "phrase", which reads better inside a sentence (summaries: "When a member
+# joins: give the member a role").
+SCRATCH_LABELS: dict[str, str] = {
+    # events
+    "message_sent": "When a message is sent", "message_edited": "When a message is edited", "message_deleted": "When a message is deleted",
+    "reaction_added": "When a reaction is added", "reaction_removed": "When a reaction is removed",
+    "member_join": "When a member joins", "member_leave": "When a member leaves",
+    "role_added": "When a member gets a role", "role_removed": "When a member loses a role",
+    "boost_start": "When a member starts boosting", "boost_stop": "When a member stops boosting",
+    "nickname_changed": "When a member changes nickname",
+    "voice_join": "When a member joins a voice channel", "voice_leave": "When a member leaves a voice channel",
+    "voice_move": "When a member moves voice channel", "case_recorded": "When a moderator acts on a member",
+    "form_submitted": "When a form is sent", "suggestion_posted": "When a suggestion is posted", "button_pressed": "When a button is pressed",
+    "signal_received": "When I receive a broadcast", "command_before": "When a command is about to run", "command_used": "When a command is used",
+    "member_banned": "When a member is banned", "member_unbanned": "When a member is unbanned",
+    "timeout_started": "When a member is timed out", "timeout_ended": "When a member's timeout is lifted",
+    "thread_created": "When a thread is created", "channel_created": "When a channel is created", "channel_deleted": "When a channel is deleted",
+    "schedule": "When the schedule fires",
+    # conditions (yes/no Sensing blocks)
+    "has_role": "member has role?", "lacks_role": "member doesn't have role?", "account_age": "account age?", "member_age": "time in server?",
+    "is_bot": "member is bot?", "is_boosting": "member is boosting?", "in_channel": "in channel?", "not_in_channel": "not in channel?",
+    "message_text": "message text matches?", "message_has": "message has?", "message_length": "message length?",
+    "time_between": "hour of day?", "weekday": "day of week?", "variable": "variable is?", "command_option": "option is?", "chance": "chance?",
+    # blocks
+    "send_message": "Send message", "reply": "Reply to message", "dm_member": "DM member", "react": "Add reaction",
+    "delete_message": "Delete message", "pin_message": "Pin message", "unpin_message": "Unpin message", "edit_message": "Edit sent message",
+    "remove_reactions": "Remove reactions", "create_thread": "Start thread", "publish_message": "Publish message",
+    "add_role": "Add role", "remove_role": "Remove role", "set_nickname": "Set nickname to", "lock": "Lock channel", "unlock": "Unlock channel",
+    "slowmode": "Set slowmode to", "purge": "Purge messages", "rename_channel": "Rename channel to", "warn_member": "Warn member",
+    "remove_timeout": "Lift timeout", "move_voice": "Move to voice channel", "disconnect_voice": "Disconnect from voice",
+    "set_topic": "Set topic to", "send_to_log": "Post in log channel", "timeout_member": "Timeout member for", "kick_member": "Kick member",
+    "if": "If then / else", "wait": "Wait", "wait_until": "Wait until", "run_automation": "Call automation", "fire_signal": "Broadcast",
+    "set_variable": "Set variable to", "change_variable": "Change variable by", "stop": "Stop", "run_command": "Run command",
+    "block_command": "Block the command",
+}
+# Choice values the editor shows with other words.
+CHOICE_LABELS: dict[str, dict[str, str]] = {
+    "scope": {"local": "Local (this run)", "server": "Global", "member": "Per-member"},
+}
+for _table in (TRIGGERS, CONDITIONS, STEPS):
+    for _key, _spec in _table.items():
+        _spec.setdefault("phrase", _spec["label"])
+        _spec["label"] = SCRATCH_LABELS.get(_key, _spec["label"])
+        for _field in _spec["fields"]:
+            if _field["kind"] == "choice" and _field["key"] in CHOICE_LABELS:
+                _field["choice_labels"] = CHOICE_LABELS[_field["key"]]
+
+_TRIGGER_TEXT = {key: spec["phrase"][0].lower() + spec["phrase"][1:] for key, spec in TRIGGERS.items()}
 
 
 def summary(rule: dict[str, Any], names: dict[str, str] | None = None) -> str:
@@ -726,13 +775,13 @@ def summary(rule: dict[str, Any], names: dict[str, str] | None = None) -> str:
     conditions = _feeding_conditions(rule)
     if conditions:
         joiner = " or " if _only_if_gate(rule) == "or" else " and "
-        text += ", if " + joiner.join(CONDITIONS[c["type"]]["label"][0].lower() + CONDITIONS[c["type"]]["label"][1:] for c in conditions[:3])
+        text += ", if " + joiner.join(CONDITIONS[c["type"]]["phrase"][0].lower() + CONDITIONS[c["type"]]["phrase"][1:] for c in conditions[:3])
         if len(conditions) > 3:
             text += f" (+{len(conditions) - 3})"
     order = graph.flow_order(rule)
     parts = []
     for step in order[:4]:
-        label = STEPS.get(step["type"], {}).get("label", step["type"])
+        label = STEPS.get(step["type"], {}).get("phrase", step["type"])
         label = label[0].lower() + label[1:]
         role = step.get("options", {}).get("role")
         channel = step.get("options", {}).get("channel")

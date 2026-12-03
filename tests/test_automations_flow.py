@@ -158,7 +158,7 @@ def test_values_only_one_automation_used_go_when_it_is_deleted(storage):
     assert store.get_values(storage, 1, None)["server"] == {"shared": "1"}
     for n in range(store.MAX_VARIABLE_NAMES - 1):
         store.set_value(storage, 1, None, f"v{n}", "x")
-    with pytest.raises(store.AutomationError, match="different stored values"):
+    with pytest.raises(store.AutomationError, match="different variables"):
         store.set_value(storage, 1, None, "one_more", "x")
     assert keep
 

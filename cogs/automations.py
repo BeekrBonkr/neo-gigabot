@@ -134,7 +134,7 @@ def build_event(kind: str, guild: Any, *, member: Any = None, channel: Any = Non
         objects["role"] = role
     values.update(extra_values or {})
     who = getattr(member, "display_name", None) or getattr(member, "name", None)
-    summary = model.TRIGGERS.get(kind, {}).get("label", kind) + (f": {who}" if who else "")
+    summary = model.TRIGGERS.get(kind, {}).get("phrase", kind) + (f": {who}" if who else "")
     if channel is not None and getattr(channel, "name", None):
         summary += f" in #{channel.name}"
     if role is not None:

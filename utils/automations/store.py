@@ -419,7 +419,7 @@ def set_limit_exempt(storage_path: Path, guild_id: int, automation_id: int, exem
 
 
 def delete(storage_path: Path, guild_id: int, automation_id: int) -> dict[str, Any] | None:
-    """Delete an automation, its log and waits, and the stored values only it used."""
+    """Delete an automation, its log and waits, and the variables only it used."""
     entry = get(storage_path, guild_id, automation_id)
     if entry is None:
         return None
@@ -467,7 +467,7 @@ def set_value(storage_path: Path, guild_id: int, member_id: int | None, name: st
         if not exists:
             names = {r[0] for r in connection.execute("SELECT DISTINCT name FROM automation_vars WHERE guild_id = ?", (int(guild_id),))}
             if name not in names and len(names) >= MAX_VARIABLE_NAMES:
-                raise AutomationError(f"This server already keeps {MAX_VARIABLE_NAMES} different stored values.")
+                raise AutomationError(f"This server already keeps {MAX_VARIABLE_NAMES} different variables.")
             if member and connection.execute("SELECT COUNT(*) FROM automation_vars WHERE guild_id = ? AND member_id != 0",
                                              (int(guild_id),)).fetchone()[0] >= MAX_MEMBER_VALUES:
                 raise AutomationError("This server keeps too many values for members already.")
