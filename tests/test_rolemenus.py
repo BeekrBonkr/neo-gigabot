@@ -225,3 +225,30 @@ def test_an_older_table_without_descriptions_is_upgraded(storage):
                            "created_by INTEGER NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
         connection.execute("INSERT INTO role_menus (guild_id, channel_id, message_id, title, style, mode, role_ids, created_by) VALUES (1, 7, 900, 'Old', 'buttons', 'multiple', '[1]', 9)")
     assert store.get_by_message(storage, 900)["description"] == ""
+
+
+def test_a_menu_is_only_posted_in_a_channel_the_invoker_can_send_in(storage):
+    """F-97: the channel option can't be used to post where the invoker can't."""
+    from modfakes import make_bot, make_interaction, said
+
+    posted = []
+
+    class Channel:
+        id, mention = 8, "<#8>"
+
+        def permissions_for(self, member):
+            return discord.Permissions(view_channel=True, send_messages=member.id == 999)
+
+        async def send(self, **kwargs):
+            posted.append(kwargs)
+            return SimpleNamespace(id=1, jump_url="https://discord.com/channels/1/8/1")
+
+    roles = {1: Role(1)}
+    guild = SimpleNamespace(id=1, owner_id=999, get_role=roles.get, me=SimpleNamespace(top_role=Role(90, position=20)))
+    interaction = make_interaction(guild, SimpleNamespace(id=10, top_role=Role(91, position=5)))
+    cog = RoleMenus(make_bot(storage))
+    asyncio.run(RoleMenus.create.callback(cog, interaction, "<@&1>", channel=Channel()))
+    assert posted == [] and "isn't one" in said(interaction)
+    owner = make_interaction(guild, SimpleNamespace(id=999, top_role=Role(92, position=6)))
+    asyncio.run(RoleMenus.create.callback(cog, owner, "<@&1>", channel=Channel()))
+    assert len(posted) == 1
