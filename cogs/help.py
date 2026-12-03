@@ -297,7 +297,7 @@ class Help(commands.Cog):
         if fresh:
             lines.insert(0, f"{NEW_EMOJI} **{NEW_LABEL}** - {fresh} command(s) added in the last month")
         return self.bot.embeds.create(
-            title="📖 GigaBot Help",
+            title=f"📖 {getattr(getattr(self.bot, 'user', None), 'name', None) or 'Bot'} Help",
             description=(f"{beta_notice(self.bot.config)}\n\n" if beta_notice(self.bot.config) else "")
             + ("Pick a category below to see what you can use in this server.\n\n" if _usable.get() is not None
                else "Pick a category below to see what I can do.\n\n")

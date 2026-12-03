@@ -452,3 +452,12 @@ def test_settings_reset_says_so_and_labels_read_clearly(storage):
         return EffectForm(NS(), NS(), changemymind, [])
 
     assert asyncio.run(form()).title == "Change my mind"
+
+
+def test_help_is_titled_with_the_bots_own_name():
+    """UX-55: the Beta bot's help says Neo-GigabotBeta, the live one Neo-GigaBot."""
+    from cogs.help import Help
+
+    cog = Help.__new__(Help)
+    cog.bot = NS(tree=NS(get_command=lambda name: None), embeds=make_bot(None).embeds, config=None, user=NS(name="Neo-GigabotBeta"))
+    assert cog.build_home_embed().title == "📖 Neo-GigabotBeta Help"
