@@ -30,7 +30,6 @@ def fails_condition_rule():
 
 # ---------- rate limits: counted before conditions ----------
 
-@pytest.mark.xfail(strict=True, reason="AUT-1: runs that fail their conditions count towards runs_per_minute and pause the automation")
 def test_members_can_pause_an_automation_with_messages_that_fail_its_conditions(storage):
     executor = FakeExecutor()
     engine = make_engine(storage, executor)
@@ -41,7 +40,6 @@ def test_members_can_pause_an_automation_with_messages_that_fail_its_conditions(
     assert store.get(storage, 1, saved["id"])["paused_reason"] == ""
 
 
-@pytest.mark.xfail(strict=True, reason="AUT-1: spamming a blocked command pauses the Block automation, then the command runs")
 def test_spamming_a_blocked_command_switches_the_block_off(storage):
     engine = make_engine(storage, FakeExecutor())
     store.save(storage, 1, "No memes", {"trigger": {"type": "command_before", "options": {}},
@@ -56,7 +54,6 @@ def test_spamming_a_blocked_command_switches_the_block_off(storage):
     assert all(r is not None for r in results), f"unblocked after {next(i for i, r in enumerate(results) if r is None)} uses"
 
 
-@pytest.mark.xfail(strict=True, reason="AUT-2: non-matching runs use up the server's hourly budget, so other automations stop")
 def test_non_matching_messages_use_up_the_servers_hourly_runs(storage):
     clock = Clock()
     executor = FakeExecutor()

@@ -986,6 +986,9 @@ class Automations(commands.Cog):
                 return
             await interaction.response.defer(ephemeral=True, thinking=True)
         result = await self.engine.run(entry, event, dry=not for_real)
+        if result is None:
+            await self.bot.embeds.error_interaction(interaction, "Try Again Soon", "You set this automation off often in the last minute. Try again in a minute.", ephemeral=True)
+            return
         lines = [f"{'✅' if c['passed'] else '❌'} {c['label']}: {c['why']}" for c in result["detail"].get("conditions", [])]
         lines += [f"{'▶️' if s.get('ok') else '⚠️'} {_plain(s['result'])[:200]}" for s in result["detail"].get("steps", [])]
         if result["detail"].get("error"):
