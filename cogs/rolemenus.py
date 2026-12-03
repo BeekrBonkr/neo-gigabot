@@ -72,12 +72,12 @@ class RoleMenus(commands.Cog):
 
     @rolemenu.command(name="create", description="Post a message members use to give themselves roles.")
     @app_commands.describe(
-        roles="The roles to offer: mention them, like @Red @Blue @Green",
-        title="Heading of the message",
-        style="Buttons (one per role) or a dropdown",
-        mode="Whether members can hold several of these roles or only one",
-        description="Optional text under the heading",
-        channel="Where to post it (defaults to this channel)",
+        roles="The roles to offer: mention them, like @Red @Blue @Green.",
+        title="Heading of the message.",
+        style="Buttons (one per role) or a dropdown.",
+        mode="Whether members can hold several of these roles or only one.",
+        description="Text under the heading (optional).",
+        channel="Where to post it (defaults to this channel).",
     )
     @app_commands.choices(
         style=[app_commands.Choice(name="Buttons", value="buttons"), app_commands.Choice(name="Dropdown", value="dropdown")],
@@ -154,10 +154,10 @@ class RoleMenus(commands.Cog):
 
     @rolemenu.command(name="edit", description="Change a role menu in place. Leave an option out to keep it as it is.")
     @app_commands.describe(
-        menu_id="The menu's number, shown in /rolemenu list",
-        roles="The full new list of roles: mention them, like @Red @Blue @Green",
-        title="New heading", description="New text under the heading (type none to clear it)",
-        style="Buttons or a dropdown", mode="Whether members can hold several of these roles or only one",
+        menu_id="The menu's number, shown in /rolemenu list.",
+        roles="The full new list of roles: mention them, like @Red @Blue @Green.",
+        title="New heading.", description="New text under the heading (type none to clear it).",
+        style="Buttons or a dropdown.", mode="Whether members can hold several of these roles or only one.",
     )
     @app_commands.choices(
         style=[app_commands.Choice(name="Buttons", value="buttons"), app_commands.Choice(name="Dropdown", value="dropdown")],
@@ -195,7 +195,7 @@ class RoleMenus(commands.Cog):
         await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed(f"Role Menus ({len(menus)})", "\n".join(lines)[:4000]), ephemeral=True)
 
     @rolemenu.command(name="delete", description="Delete a role menu and its message.")
-    @app_commands.describe(menu_id="The menu's number, shown in /rolemenu list")
+    @app_commands.describe(menu_id="The menu's number, shown in /rolemenu list.")
     @server_permissions(manage_roles=True)
     async def delete(self, interaction: discord.Interaction, menu_id: int) -> None:
         menu = store.delete_menu(self.bot.storage_path, interaction.guild.id, menu_id)

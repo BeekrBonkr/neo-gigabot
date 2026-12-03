@@ -916,8 +916,8 @@ class Automations(commands.Cog):
 
     @automation.command(name="new", description="Make an automation from a template. For anything bigger, use the website.")
     @app_commands.describe(
-        template="Which template", name="A name for it (default: the template's)", channel="The channel the template asks for",
-        role="The role the template asks for", text="The word or phrase the template looks for", message="What the bot should say",
+        template="Which template.", name="A name for it (default: the template's).", channel="The channel the template asks for.",
+        role="The role the template asks for.", text="The word or phrase the template looks for.", message="What the bot should say.",
     )
     @app_commands.checks.has_permissions(manage_guild=True)
     async def new(self, interaction: discord.Interaction, template: str, name: str | None = None, channel: discord.TextChannel | None = None,
@@ -964,7 +964,7 @@ class Automations(commands.Cog):
         return [app_commands.Choice(name=f"{t['category']}: {t['name']}"[:100], value=t["key"]) for t in hits][:25]
 
     @automation.command(name="button", description="Post the button of a \"Someone presses a button\" automation in a channel.")
-    @app_commands.describe(name="Which automation", channel="Where to post the button")
+    @app_commands.describe(name="Which automation.", channel="Where to post the button.")
     @app_commands.checks.has_permissions(manage_guild=True)
     async def button(self, interaction: discord.Interaction, name: str, channel: discord.TextChannel) -> None:
         entry = await self._pick(interaction, name)
@@ -983,7 +983,7 @@ class Automations(commands.Cog):
     button.autocomplete("name")(_names)
 
     @automation.command(name="toggle", description="Switch an automation on or off.")
-    @app_commands.describe(name="Which automation")
+    @app_commands.describe(name="Which automation.")
     @app_commands.checks.has_permissions(manage_guild=True)
     async def toggle(self, interaction: discord.Interaction, name: str) -> None:
         entry = await self._pick(interaction, name)
@@ -1005,7 +1005,7 @@ class Automations(commands.Cog):
     toggle.autocomplete("name")(_names)
 
     @automation.command(name="log", description="The last runs of an automation, and what each step did.")
-    @app_commands.describe(name="Which automation")
+    @app_commands.describe(name="Which automation.")
     @app_commands.checks.has_permissions(manage_guild=True)
     async def log(self, interaction: discord.Interaction, name: str) -> None:
         entry = await self._pick(interaction, name)
@@ -1031,7 +1031,7 @@ class Automations(commands.Cog):
     log.autocomplete("name")(_names)
 
     @automation.command(name="test", description="Try an automation on yourself, here. Without for_real it only says what it would do.")
-    @app_commands.describe(name="Which automation", for_real="Actually do the steps, with you as the member (default: no)")
+    @app_commands.describe(name="Which automation.", for_real="Actually do the steps, with you as the member (default: no).")
     @app_commands.checks.has_permissions(manage_guild=True)
     async def test(self, interaction: discord.Interaction, name: str, for_real: bool = False) -> None:
         entry = await self._pick(interaction, name)

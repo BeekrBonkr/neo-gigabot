@@ -334,14 +334,16 @@ def test_lockdown_commands_start_report_and_end_a_lockdown(storage):
     async def reply(interaction, title, text, ephemeral=False):
         replies.append(title)
 
-    embeds = NS(success_interaction=reply, info_interaction=reply, warning_embed=lambda *a: None)
+    embeds = NS(success_interaction=reply, info_interaction=reply, error_interaction=reply, warning_embed=lambda *a: None)
     cog = AntiRaid(NS(storage_path=storage, embeds=embeds))
     interaction = NS(guild=NS(id=1, get_channel=lambda cid: None), user=NS(mention="<@1>"))
-    asyncio.run(AntiRaid.lockdown_on.callback(cog, interaction, 5))
+    asyncio.run(AntiRaid.lockdown_on.callback(cog, interaction, "2d"))   # UX-25: a text duration, up to a day
+    asyncio.run(AntiRaid.lockdown_on.callback(cog, interaction, "5m"))
+    assert 4 * 60 < cog.tracker.remaining(1) <= 5 * 60
     asyncio.run(AntiRaid.lockdown_status.callback(cog, interaction))
     asyncio.run(AntiRaid.lockdown_off.callback(cog, interaction))
     asyncio.run(AntiRaid.lockdown_off.callback(cog, interaction))
-    assert replies == ["Lockdown Started", "Lockdown", "Lockdown Ended", "No Lockdown"]
+    assert replies == ["Invalid Duration", "Lockdown Started", "Lockdown", "Lockdown Ended", "No Lockdown"]
 
 
 def test_a_member_turned_away_by_antiraid_is_not_greeted(storage, monkeypatch):

@@ -33,10 +33,10 @@ LOG_LEVEL_CHOICES = [
 MAX_ERROR_LINES_SHOWN = 15
 
 ACTIVITY_TYPE_CHOICES = [
-    app_commands.Choice(name="playing", value="playing"),
-    app_commands.Choice(name="watching", value="watching"),
-    app_commands.Choice(name="listening", value="listening"),
-    app_commands.Choice(name="competing", value="competing"),
+    app_commands.Choice(name="Playing", value="playing"),
+    app_commands.Choice(name="Watching", value="watching"),
+    app_commands.Choice(name="Listening", value="listening"),
+    app_commands.Choice(name="Competing", value="competing"),
 ]
 ACTIVITY_TYPE_MAP = {
     "playing": discord.ActivityType.playing,
@@ -92,7 +92,7 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
         return True
 
     @app_commands.command(name="reload", description="Reload a cog extension.")
-    @app_commands.describe(extension="Dotted extension path, e.g. cogs.music")
+    @app_commands.describe(extension="Dotted extension path, e.g. cogs.music.")
     async def reload_extension(self, interaction: discord.Interaction, extension: str) -> None:
         try:
             await self.bot.reload_extension(extension)
@@ -133,7 +133,7 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
         await self.bot.embeds.respond(interaction, embed=embed, ephemeral=True)
 
     @app_commands.command(name="avatar", description="Change the bot's global avatar.")
-    @app_commands.describe(attachment="New avatar image", image_url="Or a direct URL to an image")
+    @app_commands.describe(attachment="New avatar image.", image_url="Or a direct URL to an image.")
     async def avatar(
         self,
         interaction: discord.Interaction,
@@ -176,7 +176,7 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
         await interaction.followup.send(embed=self.bot.embeds.success_embed("Avatar Updated", "The bot's avatar has been changed."))
 
     @app_commands.command(name="status", description="Change the bot's status/activity text.")
-    @app_commands.describe(text="Status text to show", activity_type="Playing / Watching / Listening / Competing")
+    @app_commands.describe(text="Status text to show.", activity_type="What the bot is shown doing.")
     @app_commands.choices(activity_type=ACTIVITY_TYPE_CHOICES)
     async def status(
         self,
@@ -192,8 +192,8 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
 
     @app_commands.command(name="migrate", description="Import legacy gigabot data (settings + playlists) into this bot's storage.")
     @app_commands.describe(
-        source_path="Root of the old gigabot install (defaults to a sibling 'gigabot' directory)",
-        dry_run="Preview what would be migrated without writing anything (default: true)",
+        source_path="Root of the old gigabot install (defaults to a sibling 'gigabot' directory).",
+        dry_run="Preview what would be migrated without writing anything (default: true).",
     )
     async def migrate(
         self,
@@ -256,7 +256,7 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
         await interaction.followup.send(embed=embed)
 
     @app_commands.command(name="commandlog", description="Download the command-usage log for a specific day.")
-    @app_commands.describe(day="A date like 2026-07-05, or 'today' / 'yesterday'")
+    @app_commands.describe(day="A date like 2026-07-05, or 'today' / 'yesterday'.")
     async def commandlog(self, interaction: discord.Interaction, day: str = "today") -> None:
         parsed = parse_day(day)
         if parsed is None:
@@ -290,7 +290,7 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
             )
 
     @app_commands.command(name="commandstats", description="Summarize command usage for a specific day.")
-    @app_commands.describe(day="A date like 2026-07-05, or 'today' / 'yesterday'")
+    @app_commands.describe(day="A date like 2026-07-05, or 'today' / 'yesterday'.")
     async def commandstats(self, interaction: discord.Interaction, day: str = "today") -> None:
         parsed = parse_day(day)
         if parsed is None:
@@ -339,7 +339,7 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
         await self.bot.embeds.respond(interaction, embed=embed, ephemeral=True)
 
     @app_commands.command(name="errors", description="Show the failed commands from a specific day's log.")
-    @app_commands.describe(day="A date like 2026-07-05, or 'today' / 'yesterday'")
+    @app_commands.describe(day="A date like 2026-07-05, or 'today' / 'yesterday'.")
     async def errors(self, interaction: discord.Interaction, day: str = "today") -> None:
         parsed = parse_day(day)
         if parsed is None:
@@ -407,7 +407,7 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
             )
 
     @app_commands.command(name="restore", description="Put a snapshot from storage/backups back in place of its database.")
-    @app_commands.describe(snapshot="The snapshot to restore (settings-... or scam-...)")
+    @app_commands.describe(snapshot="The snapshot to restore (settings-... or scam-...).")
     async def restore(self, interaction: discord.Interaction, snapshot: str) -> None:
         await interaction.response.defer(thinking=True, ephemeral=True)
         try:
@@ -431,7 +431,7 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
         return [app_commands.Choice(name=name, value=name) for name in names if current.lower() in name.lower()][:25]
 
     @app_commands.command(name="settings", description="Dump a server's stored settings as JSON.")
-    @app_commands.describe(server_id="The server's ID")
+    @app_commands.describe(server_id="The server's ID.")
     async def settings_dump(self, interaction: discord.Interaction, server_id: str) -> None:
         try:
             guild_id = int(server_id)
@@ -474,7 +474,7 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
         )
 
     @app_commands.command(name="loglevel", description="Change the log level at runtime (resets to .env level on restart).")
-    @app_commands.describe(level="New level for the root logger")
+    @app_commands.describe(level="New level for the root logger.")
     @app_commands.choices(level=LOG_LEVEL_CHOICES)
     async def loglevel(self, interaction: discord.Interaction, level: app_commands.Choice[str]) -> None:
         previous = loglevel.set_level(level.value)
@@ -511,7 +511,7 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
         await self.bot.embeds.respond(interaction, embed=embed, ephemeral=True)
 
     @servers.command(name="info", description="Show details about a specific server by ID.")
-    @app_commands.describe(server_id="The server's ID")
+    @app_commands.describe(server_id="The server's ID.")
     async def servers_info(self, interaction: discord.Interaction, server_id: str) -> None:
         guild = self._resolve_guild(server_id)
         if guild is None:
@@ -534,7 +534,7 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
         await self.bot.embeds.respond(interaction, embed=embed, ephemeral=True)
 
     @servers.command(name="channels", description="List the text channels in a specific server by ID.")
-    @app_commands.describe(server_id="The server's ID")
+    @app_commands.describe(server_id="The server's ID.")
     async def servers_channels(self, interaction: discord.Interaction, server_id: str) -> None:
         guild = self._resolve_guild(server_id)
         if guild is None:
@@ -551,7 +551,7 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
         await self.bot.embeds.respond(interaction, embed=embed, ephemeral=True)
 
     @servers.command(name="invite", description="Generate an invite link for a specific server by ID, if possible.")
-    @app_commands.describe(server_id="The server's ID")
+    @app_commands.describe(server_id="The server's ID.")
     async def servers_invite(self, interaction: discord.Interaction, server_id: str) -> None:
         guild = self._resolve_guild(server_id)
         if guild is None:
@@ -579,7 +579,7 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
         )
 
     @servers.command(name="leave", description="Leave a specific server by ID.")
-    @app_commands.describe(server_id="The server's ID")
+    @app_commands.describe(server_id="The server's ID.")
     async def servers_leave(self, interaction: discord.Interaction, server_id: str) -> None:
         guild = self._resolve_guild(server_id)
         if guild is None:
@@ -615,7 +615,7 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
         await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed("Scam Links", "\n".join(lines)), ephemeral=True)
 
     @scam_group.command(name="check", description="Check whether a link or message would be caught as a scam link.")
-    @app_commands.describe(text="A link, a domain or a whole message")
+    @app_commands.describe(text="A link, a domain or a whole message.")
     async def scamlinks_check(self, interaction: discord.Interaction, text: str) -> None:
         scam_list = scamlinks.load(self.bot.storage_path)
         domains = scamlinks.domains_in(text)
@@ -626,7 +626,7 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
         await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed("Scam Links", "\n".join(lines)), ephemeral=True)
 
     @scam_group.command(name="block", description="Add a domain to the scam list for every server.")
-    @app_commands.describe(domain="The domain, such as example.com (its subdomains are covered too)")
+    @app_commands.describe(domain="The domain, such as example.com (its subdomains are covered too).")
     async def scamlinks_block(self, interaction: discord.Interaction, domain: str) -> None:
         name = await self._scam_domain(interaction, domain)
         if name is None:
@@ -635,7 +635,7 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
         await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed("Scam Links", f"`{name}` is now listed as a scam domain."), ephemeral=True)
 
     @scam_group.command(name="allow", description="Mark a domain as safe, even if the feed lists it.")
-    @app_commands.describe(domain="The domain, such as example.com (its subdomains are covered too)")
+    @app_commands.describe(domain="The domain, such as example.com (its subdomains are covered too).")
     async def scamlinks_allow(self, interaction: discord.Interaction, domain: str) -> None:
         name = await self._scam_domain(interaction, domain)
         if name is None:
@@ -663,8 +663,8 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
     scampost_group = app_commands.Group(name="scamposts", description="The shared list of scam message fingerprints.")
 
     @scampost_group.command(name="list", description="Show scam message fingerprints: waiting for more servers, active, or rejected.")
-    @app_commands.describe(status="Which ones to show (default: pending)")
-    @app_commands.choices(status=[app_commands.Choice(name=name, value=name) for name in scamposts.STATUSES])
+    @app_commands.describe(status="Which ones to show (default: pending).")
+    @app_commands.choices(status=[app_commands.Choice(name=name.capitalize(), value=name) for name in scamposts.STATUSES])
     async def scamposts_list(self, interaction: discord.Interaction, status: app_commands.Choice[str] | None = None) -> None:
         wanted = status.value if status is not None else "pending"
         counts = scamposts.counts(self.bot.storage_path)
@@ -689,12 +689,12 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
         await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed("Scam Messages", f"`{post_id}` {outcome}\n> {sample}"), ephemeral=True)
 
     @scampost_group.command(name="approve", description="Make a fingerprint active now: matching messages are removed in every server using the rule.")
-    @app_commands.describe(number="The number shown by /owner scamposts list")
+    @app_commands.describe(number="The number shown by /owner scamposts list.")
     async def scamposts_approve(self, interaction: discord.Interaction, number: int) -> None:
         await self._decide_scam_post(interaction, number, "active", "is active: matching messages are removed.")
 
     @scampost_group.command(name="reject", description="Mark a fingerprint as not a scam. It stops matching and is never learned again.")
-    @app_commands.describe(number="The number shown by /owner scamposts list")
+    @app_commands.describe(number="The number shown by /owner scamposts list.")
     async def scamposts_reject(self, interaction: discord.Interaction, number: int) -> None:
         await self._decide_scam_post(interaction, number, "rejected", "is rejected and will not be learned again.")
 
@@ -703,7 +703,7 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
     scamflag_group = app_commands.Group(name="scamflags", description="Members that servers' scam rules caught, as shared for moderator alerts.")
 
     @scamflag_group.command(name="show", description="Show what is stored about a user: which servers' scam rules caught them, and when.")
-    @app_commands.describe(user_id="The user's ID")
+    @app_commands.describe(user_id="The user's ID.")
     async def scamflags_show(self, interaction: discord.Interaction, user_id: str) -> None:
         if not user_id.isdigit():
             await self.bot.embeds.error_interaction(interaction, "Not an ID", "Give the user's numeric ID.", ephemeral=True)
@@ -715,7 +715,7 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
         await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed(f"Scam Flags for {user_id}", "\n".join(lines) or "Nothing is stored about this user."), ephemeral=True)
 
     @scamflag_group.command(name="forget", description="Erase everything stored about a user's scam flags.")
-    @app_commands.describe(user_id="The user's ID")
+    @app_commands.describe(user_id="The user's ID.")
     async def scamflags_forget(self, interaction: discord.Interaction, user_id: str) -> None:
         if not user_id.isdigit():
             await self.bot.embeds.error_interaction(interaction, "Not an ID", "Give the user's numeric ID.", ephemeral=True)

@@ -51,11 +51,31 @@ def test_every_command_fits_discords_limits_and_has_a_real_description():
     assert max(children.values()) <= 25, "a group holds at most 25 subcommands"
 
 
-@pytest.mark.xfail(strict=True, reason="UX-25: /say's message option is described as a bare placeholder '…'")
 def test_every_option_has_a_real_description():
     bad = [(c.qualified_name, p.name) for c in _slash() for p in c.parameters
            if not p.description or p.description in PLACEHOLDERS or len(p.description) > 100]
     assert bad == []
+
+
+def test_option_descriptions_and_choice_labels_are_written_the_same_way():
+    """UX-25 (owner decision, text fixes): descriptions are sentence case and
+    end with a period; choice labels start with a capital letter."""
+    descriptions = [(c.qualified_name, p.name, p.description) for c in _slash() for p in c.parameters
+                    if not (p.description[:1].isupper() or p.description[:1].isdigit()) or not p.description.endswith((".", "?", "!"))]
+    assert descriptions == []
+    labels = [(c.qualified_name, p.name, ch.name) for c in _slash() for p in c.parameters for ch in p.choices
+              if not (ch.name[:1].isupper() or not ch.name[:1].isalpha()) and ch.name not in {"iFunny"}]  # a brand keeps its own spelling
+    assert labels == []
+
+
+def test_durations_are_typed_as_text():
+    """UX-25 (owner decision, durations): a length of time is typed like 10m or 2h, never as a number of minutes."""
+    numbers = (discord.AppCommandOptionType.integer, discord.AppCommandOptionType.number)
+    as_numbers = [(c.qualified_name, p.name) for c in _slash() for p in c.parameters
+                  if p.type in numbers and p.name in ("minutes", "hours", "seconds", "duration")]
+    assert as_numbers == []
+    duration = _by_name("lockdown on")._params["duration"]
+    assert duration.type is discord.AppCommandOptionType.string and duration.default == "10m"
 
 
 def test_help_lists_every_top_level_command():

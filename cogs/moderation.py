@@ -40,13 +40,13 @@ MAX_MASS_ACTION_TARGETS = 300
 MAX_REASON_LENGTH = 400
 
 PRUNE_MODE_CHOICES = [
-    app_commands.Choice(name="default", value="default"),
-    app_commands.Choice(name="specific", value="specific"),
-    app_commands.Choice(name="exclude", value="exclude"),
+    app_commands.Choice(name="Only the default roles", value="default"),
+    app_commands.Choice(name="Has the role", value="specific"),
+    app_commands.Choice(name="Lacks the role", value="exclude"),
 ]
 ROLE_ACTION_CHOICES = [
-    app_commands.Choice(name="add", value="add"),
-    app_commands.Choice(name="remove", value="remove"),
+    app_commands.Choice(name="Add", value="add"),
+    app_commands.Choice(name="Remove", value="remove"),
 ]
 
 
@@ -419,6 +419,7 @@ class Moderation(commands.Cog):
     # ---------- basic member actions ----------
 
     @app_commands.command(name="say", description="Send an embed containing your message.")
+    @app_commands.describe(message="What the bot should say.")
     @app_commands.checks.has_permissions(manage_messages=True)
     @app_commands.default_permissions(manage_messages=True)
     @app_commands.guild_only()
@@ -439,7 +440,7 @@ class Moderation(commands.Cog):
             await interaction.guild.ban(user, **kwargs)
 
     @app_commands.command(name="kick", description="Kick a member from the server.")
-    @app_commands.describe(user="Member to kick", reason="Reason (shown to the member and in the audit log)")
+    @app_commands.describe(user="Member to kick.", reason="Reason (shown to the member and in the audit log).")
     @app_commands.checks.has_permissions(kick_members=True)
     @app_commands.default_permissions(kick_members=True)
     @app_commands.checks.bot_has_permissions(kick_members=True)
@@ -481,9 +482,9 @@ class Moderation(commands.Cog):
 
     @app_commands.command(name="ban", description="Ban a member from the server, or someone who already left.")
     @app_commands.describe(
-        user="Member to ban, or a user ID for someone who already left",
-        reason="Reason (shown to the member and in the audit log)",
-        delete_message_days="Delete this many days of their recent messages (0-7, default 0)",
+        user="Member to ban, or a user ID for someone who already left.",
+        reason="Reason (shown to the member and in the audit log).",
+        delete_message_days="Delete this many days of their recent messages (0-7, default 0).",
     )
     @app_commands.checks.has_permissions(ban_members=True)
     @app_commands.default_permissions(ban_members=True)
@@ -532,10 +533,10 @@ class Moderation(commands.Cog):
 
     @app_commands.command(name="tempban", description="Ban a member (or someone who left) and automatically unban them after a duration.")
     @app_commands.describe(
-        user="Member to ban, or a user ID for someone who already left",
-        duration="e.g. 12h, 3d, 1w",
-        reason="Reason (shown to the member and in the audit log)",
-        delete_message_days="Delete this many days of their recent messages (0-7, default 0)",
+        user="Member to ban, or a user ID for someone who already left.",
+        duration="How long the ban lasts, like 12h, 3d or 1w.",
+        reason="Reason (shown to the member and in the audit log).",
+        delete_message_days="Delete this many days of their recent messages (0-7, default 0).",
     )
     @app_commands.checks.has_permissions(ban_members=True)
     @app_commands.default_permissions(ban_members=True)
@@ -600,7 +601,7 @@ class Moderation(commands.Cog):
         )
 
     @app_commands.command(name="unban", description="Unban a user by their ID.")
-    @app_commands.describe(user_id="The banned user's ID", reason="Optional reason")
+    @app_commands.describe(user_id="The banned user's ID.", reason="Reason (optional).")
     @app_commands.checks.has_permissions(ban_members=True)
     @app_commands.default_permissions(ban_members=True)
     @app_commands.checks.bot_has_permissions(ban_members=True)
@@ -636,9 +637,9 @@ class Moderation(commands.Cog):
 
     @app_commands.command(name="softban", description="Kick a member and delete their recent messages (a ban that is lifted right away).")
     @app_commands.describe(
-        user="Member to softban",
-        reason="Reason (shown to the member and in the audit log)",
-        delete_message_days="Delete this many days of their recent messages (1-7, default 1)",
+        user="Member to softban.",
+        reason="Reason (shown to the member and in the audit log).",
+        delete_message_days="Delete this many days of their recent messages (1-7, default 1).",
     )
     @app_commands.checks.has_permissions(ban_members=True)
     @app_commands.default_permissions(ban_members=True)
@@ -704,8 +705,8 @@ class Moderation(commands.Cog):
 
     @app_commands.command(name="slowmode", description="Set how often members can send a message in a channel.")
     @app_commands.describe(
-        delay="Time between messages, like 10s, 2m or 1h. Use 0 or off to turn slowmode off",
-        channel="Channel to change (defaults to the current channel)",
+        delay="Time between messages, like 10s, 2m or 1h. Use 0 or off to turn slowmode off.",
+        channel="Channel to change (defaults to the current channel).",
     )
     @app_commands.checks.has_permissions(manage_channels=True)
     @app_commands.default_permissions(manage_channels=True)
@@ -736,7 +737,7 @@ class Moderation(commands.Cog):
             await self.bot.embeds.success_interaction(interaction, "Slowmode Off", f"Slowmode is off in {target.mention}.")
 
     @app_commands.command(name="mute", description="Temporarily prevent a member from sending messages or speaking.")
-    @app_commands.describe(user="Member to mute", duration="e.g. 10m, 2h, 1d (max 28 days)", reason="Optional reason")
+    @app_commands.describe(user="Member to mute.", duration="How long the mute lasts, like 10m, 2h or 1d (up to 28 days).", reason="Reason (optional).")
     @app_commands.checks.has_permissions(moderate_members=True)
     @app_commands.default_permissions(moderate_members=True)
     @app_commands.checks.bot_has_permissions(moderate_members=True)
@@ -788,7 +789,7 @@ class Moderation(commands.Cog):
         )
 
     @app_commands.command(name="unmute", description="Remove an active mute from a member.")
-    @app_commands.describe(user="Member to unmute", reason="Optional reason")
+    @app_commands.describe(user="Member to unmute.", reason="Reason (optional).")
     @app_commands.checks.has_permissions(moderate_members=True)
     @app_commands.default_permissions(moderate_members=True)
     @app_commands.checks.bot_has_permissions(moderate_members=True)
@@ -814,7 +815,7 @@ class Moderation(commands.Cog):
         )
 
     @app_commands.command(name="warn", description="Issue a warning to a member.")
-    @app_commands.describe(user="Member to warn", reason="Reason for the warning")
+    @app_commands.describe(user="Member to warn.", reason="Reason for the warning.")
     @app_commands.checks.has_permissions(moderate_members=True)
     @app_commands.default_permissions(moderate_members=True)
     @app_commands.guild_only()
@@ -859,7 +860,7 @@ class Moderation(commands.Cog):
     )
 
     @warnings_group.command(name="view", description="Show a member's warning history.")
-    @app_commands.describe(user="Member to look up, or a user ID for someone who already left")
+    @app_commands.describe(user="Member to look up, or a user ID for someone who already left.")
     @app_commands.checks.has_permissions(moderate_members=True)
     async def warnings_view(self, interaction: discord.Interaction, user: discord.User) -> None:
         entries = list_warnings(self.bot.storage_path, interaction.guild.id, user.id)
@@ -884,7 +885,7 @@ class Moderation(commands.Cog):
         await self.bot.embeds.respond(interaction, embed=embed, ephemeral=True)
 
     @warnings_group.command(name="remove", description="Delete a single warning by its ID.")
-    @app_commands.describe(warning_id="The warning's ID (shown as #N in /warnings view)")
+    @app_commands.describe(warning_id="The warning's ID (shown as #N in /warnings view).")
     @app_commands.checks.has_permissions(moderate_members=True)
     async def warnings_remove(self, interaction: discord.Interaction, warning_id: int) -> None:
         # the same rules as /warnings clear, or removing them one ID at a time would get around it
@@ -920,7 +921,7 @@ class Moderation(commands.Cog):
             )
 
     @warnings_group.command(name="clear", description="Delete all of a member's warnings.")
-    @app_commands.describe(user="Member whose warnings should be cleared, or a user ID for someone who already left")
+    @app_commands.describe(user="Member whose warnings should be cleared, or a user ID for someone who already left.")
     @app_commands.checks.has_permissions(moderate_members=True)
     async def warnings_clear(self, interaction: discord.Interaction, user: discord.User) -> None:
         if user.id == interaction.user.id and interaction.guild.owner_id != interaction.user.id:
@@ -968,7 +969,7 @@ class Moderation(commands.Cog):
             return None
 
     @app_commands.command(name="nick", description="Change the bot's nickname in this server.")
-    @app_commands.describe(nickname="New nickname (leave empty to reset)")
+    @app_commands.describe(nickname="New nickname (leave empty to reset).")
     @app_commands.checks.has_permissions(manage_nicknames=True)
     @app_commands.default_permissions(manage_nicknames=True)
     @app_commands.checks.bot_has_permissions(change_nickname=True)
@@ -980,13 +981,13 @@ class Moderation(commands.Cog):
 
     @app_commands.command(name="poll", description="Create a poll: yes/no by default, or up to 5 options. Discord counts the votes.")
     @app_commands.describe(
-        prompt="The poll question",
-        option1="First choice (leave all options empty for a yes/no poll)",
-        option2="Second choice",
-        option3="Third choice",
-        option4="Fourth choice",
-        option5="Fifth choice",
-        duration="How long it stays open, like 12h, 3d or 1w (up to 7 days, default 1 day)",
+        prompt="The poll question.",
+        option1="First choice (leave all options empty for a yes/no poll).",
+        option2="Second choice.",
+        option3="Third choice.",
+        option4="Fourth choice.",
+        option5="Fifth choice.",
+        duration="How long it stays open, like 12h, 3d or 1w (up to 7 days, default 1 day).",
     )
     @app_commands.guild_only()
     async def poll(
@@ -1027,7 +1028,7 @@ class Moderation(commands.Cog):
     # ---------- channel / message cleanup ----------
 
     @app_commands.command(name="purge", description="Bulk-delete recent messages in this channel.")
-    @app_commands.describe(count="How many messages to delete (max 100)")
+    @app_commands.describe(count="How many messages to delete (max 100).")
     @app_commands.checks.has_permissions(manage_messages=True)
     @app_commands.default_permissions(manage_messages=True)
     @app_commands.checks.bot_has_permissions(manage_messages=True)
@@ -1042,7 +1043,7 @@ class Moderation(commands.Cog):
         await interaction.followup.send(embed=self.bot.embeds.success_embed("Purged", f"Deleted {len(deleted)} message(s).{note}"))
 
     @app_commands.command(name="clean", description="Delete this bot's own recent messages in this channel.")
-    @app_commands.describe(count="How many of the bot's messages to look through (max 200)")
+    @app_commands.describe(count="How many of the bot's messages to look through (max 200).")
     @app_commands.checks.has_permissions(manage_messages=True)
     @app_commands.default_permissions(manage_messages=True)
     @app_commands.checks.bot_has_permissions(manage_messages=True)
@@ -1056,7 +1057,7 @@ class Moderation(commands.Cog):
         await interaction.followup.send(embed=self.bot.embeds.success_embed("Cleaned", f"Deleted {len(deleted)} of my own message(s)."))
 
     @app_commands.command(name="lockchannel", description="Prevent @everyone from sending messages in a channel.")
-    @app_commands.describe(channel="Channel to lock (defaults to the current channel)")
+    @app_commands.describe(channel="Channel to lock (defaults to the current channel).")
     @app_commands.checks.has_permissions(manage_channels=True)
     @app_commands.default_permissions(manage_channels=True)
     @app_commands.checks.bot_has_permissions(manage_channels=True, manage_roles=True)
@@ -1084,7 +1085,7 @@ class Moderation(commands.Cog):
         await self.bot.embeds.success_interaction(interaction, "Channel Locked", f"{target.mention} is now locked.")
 
     @app_commands.command(name="unlockchannel", description="Allow @everyone to send messages in a channel again.")
-    @app_commands.describe(channel="Channel to unlock (defaults to the current channel)")
+    @app_commands.describe(channel="Channel to unlock (defaults to the current channel).")
     @app_commands.checks.has_permissions(manage_channels=True)
     @app_commands.default_permissions(manage_channels=True)
     @app_commands.checks.bot_has_permissions(manage_channels=True, manage_roles=True)
@@ -1157,7 +1158,7 @@ class Moderation(commands.Cog):
         return done
 
     @app_commands.command(name="role", description="Add or remove a role for every non-bot member.")
-    @app_commands.describe(action="add or remove", role="The role to apply")
+    @app_commands.describe(action="Add the role to everyone, or remove it from everyone.", role="The role to apply.")
     @app_commands.choices(action=ROLE_ACTION_CHOICES)
     @server_permissions(manage_roles=True)
     @app_commands.default_permissions(manage_roles=True)
@@ -1232,8 +1233,8 @@ class Moderation(commands.Cog):
 
     @app_commands.command(name="prune", description="Mass-kick members matching a role criteria.")
     @app_commands.describe(
-        mode="default = only-default-role members, specific = has this role, exclude = lacks this role",
-        role="Required for 'specific' and 'exclude'",
+        mode="Who to remove: members with only the default roles, members with the role, or members without it.",
+        role="Required for 'specific' and 'exclude'.",
     )
     @app_commands.choices(mode=PRUNE_MODE_CHOICES)
     @app_commands.checks.has_permissions(kick_members=True)

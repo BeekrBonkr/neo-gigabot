@@ -31,7 +31,7 @@ class Tags(commands.Cog):
         self.bot = bot
 
     @app_commands.command(name="tag", description="Post one of this server's saved replies.")
-    @app_commands.describe(name="Which tag to post")
+    @app_commands.describe(name="Which tag to post.")
     @app_commands.autocomplete(name=tag_autocomplete)
     @app_commands.checks.cooldown(2, 5.0)
     @app_commands.guild_only()
@@ -56,7 +56,7 @@ class Tags(commands.Cog):
         await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed(f"Tags ({len(found)}/{store.MAX_TAGS_PER_GUILD})", "\n".join(lines)), ephemeral=True)
 
     @tags.command(name="set", description="Create a tag, or replace the text of an existing one.")
-    @app_commands.describe(name="Short name, like rules or faq", content="What the bot posts for this tag")
+    @app_commands.describe(name="Short name, like rules or faq.", content="What the bot posts for this tag.")
     @app_commands.checks.has_permissions(manage_guild=True)
     async def set_tag(self, interaction: discord.Interaction, name: str, content: app_commands.Range[str, 1, store.MAX_CONTENT_LENGTH]) -> None:
         try:
@@ -69,7 +69,7 @@ class Tags(commands.Cog):
         )
 
     @tags.command(name="delete", description="Delete a tag.")
-    @app_commands.describe(name="The tag to delete")
+    @app_commands.describe(name="The tag to delete.")
     @app_commands.autocomplete(name=tag_autocomplete)
     @app_commands.checks.has_permissions(manage_guild=True)
     async def delete_tag(self, interaction: discord.Interaction, name: str) -> None:
