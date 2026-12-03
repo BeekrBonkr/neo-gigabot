@@ -389,7 +389,6 @@ def test_quote_image_is_drawn_off_the_event_loop():
     assert calls
 
 
-@pytest.mark.xfail(strict=True, reason="F-59: image fetch accepts plain http and follows redirects")
 def test_image_fetch_requires_https_and_no_redirects():
     gets: list[dict] = []
 
@@ -420,6 +419,27 @@ def test_image_fetch_requires_https_and_no_redirects():
     assert gets[-1].get("allow_redirects") is False
     with pytest.raises(ValueError):
         asyncio.run(toolkit.fetch_bytes_from_url("http://cdn.discordapp.com/a.png"))
+
+
+def test_image_fetch_refuses_a_redirect():
+    class Redirect:
+        status = 302
+        content_length = None
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def raise_for_status(self):
+            pass
+
+    toolkit = ImageToolkit(SimpleNamespace(http_session=SimpleNamespace(get=lambda url, **kw: Redirect())))
+    with pytest.raises(ValueError):
+        asyncio.run(toolkit.fetch_bytes_from_url("https://cdn.discordapp.com/a.png"))
+    with pytest.raises(ValueError):
+        asyncio.run(toolkit.fetch_bytes_from_url("https://cdn.discordapp.com:8443/a.png"))
 
 
 def test_image_fetch_refuses_hosts_off_the_discord_allow_list():

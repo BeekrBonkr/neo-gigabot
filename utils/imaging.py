@@ -53,7 +53,15 @@ DISCORD_IMAGE_PROXY_HOST = re.compile(r"images-ext-\d+\.discordapp\.net")
 
 
 def is_discord_image_host(url: str | None) -> bool:
-    host = (urlparse(url or "").hostname or "").lower()
+    """An https link, on the standard port, to Discord's own image hosts."""
+    try:
+        parsed = urlparse(url or "")
+        port = parsed.port
+    except ValueError:
+        return False
+    if parsed.scheme.lower() != "https" or port not in (None, 443):
+        return False
+    host = (parsed.hostname or "").lower()
     return host in ALLOWED_IMAGE_HOSTS or DISCORD_IMAGE_PROXY_HOST.fullmatch(host) is not None
 
 
@@ -922,7 +930,10 @@ class ImageToolkit:
             raise ValueError("I only fetch embedded images hosted on Discord's CDN - upload the image or attach it directly.")
 
         max_bytes = MAX_IMAGE_DOWNLOAD_BYTES
-        async with self.bot.http_session.get(url, timeout=aiohttp.ClientTimeout(total=20)) as response:
+        # No redirects: the host was checked above, and a redirect could lead anywhere.
+        async with self.bot.http_session.get(url, timeout=aiohttp.ClientTimeout(total=20), allow_redirects=False) as response:
+            if 300 <= getattr(response, "status", 200) < 400:
+                raise ValueError("That image link leads somewhere else. Upload the image or attach it directly.")
             response.raise_for_status()
             if response.content_length is not None and response.content_length > max_bytes:
                 raise ValueError(f"That image is too large (max {max_bytes // (1024 * 1024)} MB).")
