@@ -27,6 +27,7 @@ import random
 import re
 import time
 from collections import deque
+from pathlib import Path
 from typing import Any
 
 import discord
@@ -262,6 +263,7 @@ def _asset_url(asset) -> str | None:
 
 
 WEB_PLAYER_OFF = "The web player is turned off for this server."
+HIDDEN_VOICE = "The music is playing in a voice channel you can't see."
 # Live updates: how often a stream looks for changes, how long it may stay
 # quiet, how long one connection lasts (the browser reconnects), and caps.
 STREAM_TICK_SECONDS = 0.5
@@ -274,11 +276,12 @@ PLAYLIST_SEARCH_RESULTS = 30
 
 
 class BridgeError(Exception):
-    def __init__(self, status: int, message: str, *, field: str | None = None) -> None:
+    def __init__(self, status: int, message: str, *, field: str | None = None, conflicts: list[str] | None = None) -> None:
         super().__init__(message)
         self.status = status
         self.message = message
         self.field = field  # what was wrong, for a form the panel can point into
+        self.conflicts = conflicts  # settings changed by someone else since the page was opened (409)
 
 
 class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
@@ -294,6 +297,8 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         self._presence: dict[str, str] | None = None
         # Open live-update streams, per user, so they can be capped and closed on unload.
         self._streams: dict[int, set[asyncio.Task]] = {}
+        # guild ID -> (when, session, its change key): built once per tick for every open stream of that guild (F-54)
+        self._stream_sessions: dict[int, tuple[float, dict[str, Any] | None, str]] = {}
         self.newsletter = NewsletterSender(bot)
 
     # ---------- lifecycle ----------
@@ -416,7 +421,8 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         try:
             return await handler(request)
         except BridgeError as exc:
-            return web.json_response({"error": exc.message, **({"field": exc.field} if exc.field else {})}, status=exc.status)
+            return web.json_response({"error": exc.message, **({"field": exc.field} if exc.field else {}),
+                                      **({"conflicts": exc.conflicts} if exc.conflicts else {})}, status=exc.status)
         except playlist_store.PlaylistError as exc:
             # The store's messages use `backticks` for Discord; plain quotes read better on a web page.
             return web.json_response({"error": str(exc).replace("`", '"')}, status=400)
@@ -426,7 +432,8 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             raise
         except Exception as exc:  # noqa: BLE001 - report, never crash the bot
             log.exception("Panel bridge request failed: %s %s", request.method, request.path)
-            return web.json_response({"error": f"{type(exc).__name__}: {exc}"}, status=500)
+            # the detail stays in the log: the panel shows this text to whoever is using the site
+            return web.json_response({"error": "The bot ran into a problem with that. It has been logged."}, status=500)
 
     # ---------- helpers ----------
 
@@ -516,6 +523,9 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
                     "giphy": bool(getattr(config, "giphy_enabled", False)),
                 },
                 "owner_id": str(config.owner_id),
+                # so a panel can tell it is talking to the bot whose data it reads (F-52)
+                "storage_path": str(Path(bot.storage_path).resolve()),
+                "beta": bool(getattr(config, "beta", False)),
                 "invite_url": self._invite_url(),
                 "support_invite": getattr(config, "support_server_invite", "") or "",
                 "time": time.time(),
@@ -604,11 +614,15 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         body = await self._json(request)
         defaults = get_default_settings(self.storage)
         before = get_guild_settings(self.storage, int(raw))
-        cleaned = sync_command_modules(before, validate_settings(body.get("settings"), defaults))
+        submitted = body.get("settings")
+        if body.get("base") is not None:
+            submitted = self._changes_since(before, submitted, body.get("base"), defaults)
+        cleaned = sync_command_modules(before, validate_settings(submitted, defaults))
         for key in RETIRED_KEYS:
             cleaned[key] = before.get(key, defaults.get(key))
         if cleaned.get("welcome_card_background") == "image" and welcome_card.read_background(self.storage, raw) is None:
             cleaned["welcome_card_background"] = "gradient"  # nothing was uploaded to show
+        self._ids_exist(self.bot.get_guild(int(raw)), before, cleaned)
         if body.get("user_id") is not None:
             self._may_change(int(raw), self._user_id(request, str(body.get("user_id", ""))), before, cleaned)
         # Goes through the bot's own save path so its in-memory cache updates
@@ -616,6 +630,65 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         save_guild_settings(self.storage, int(raw), cleaned)
         log.info("Panel updated settings for guild %s", raw)
         return web.json_response({"before": before, "settings": get_guild_settings(self.storage, int(raw))})
+
+    @staticmethod
+    def _ids_exist(guild: discord.Guild | None, before: dict[str, Any], after: dict[str, Any]) -> None:
+        """A channel or role ID a save adds must be one of this server's (F-67).
+        IDs already stored are left alone, so a deleted channel never blocks a
+        save; a server the bot has left can't be checked and isn't."""
+        if guild is None:
+            return
+        for key in sorted(ID_LIST_KEYS | ID_SCALAR_KEYS | SETTING_IDS | SETTING_ID_LISTS):
+            if key in RETIRED_KEYS:
+                continue
+            if key.endswith(("channel_id", "channel_ids", "channels")):
+                kind, find = "channel", getattr(guild, "get_channel_or_thread", guild.get_channel)
+            elif key.endswith(("role_id", "roles")):
+                kind, find = "role", guild.get_role
+            else:
+                continue  # users need not be members
+            old, new = before.get(key), after.get(key)
+            known = {str(v) for v in (old if isinstance(old, list) else [old]) if v}
+            for item in new if isinstance(new, list) else [new]:
+                if item and str(item) not in known and find(int(item)) is None:
+                    raise BridgeError(400, f"{key}: there is no {kind} with ID {item} in this server.", field=key)
+
+    @staticmethod
+    def _changes_since(current: dict[str, Any], submitted: Any, base: Any, defaults: dict[str, Any]) -> dict[str, Any]:
+        """A save that names the values its page started from (`base`): apply
+        only what it changes, onto the settings as they are now, so a change
+        made elsewhere in the meantime (a Discord command, another admin)
+        survives. A setting this save changes that was also changed since the
+        page was opened is a conflict: nothing is saved (409). Keys without a
+        starting value are written as given."""
+        if not isinstance(submitted, dict) or not isinstance(base, dict):
+            raise SettingsValidationError("Settings must be an object.")
+        unknown = sorted((set(submitted) | set(base)) - set(defaults))
+        if unknown:
+            raise SettingsValidationError(f"Unknown setting(s): {', '.join(unknown)}")
+        # compare in the shapes the bot stores ("123" and 123 are the same ID)
+        wanted = validate_settings({**current, **submitted}, defaults)
+        started = validate_settings({**current, **{k: v for k, v in base.items() if k in submitted}}, defaults)
+
+        def norm(value: Any) -> Any:
+            return [str(v) for v in value] if isinstance(value, list) else value
+
+        result = dict(current)
+        conflicts = []
+        for key, value in submitted.items():
+            if key in base:
+                new, old, now = norm(wanted[key]), norm(started[key]), norm(current.get(key, defaults[key]))
+                if new == old:
+                    continue  # this save leaves it as the page showed it
+                if now != old and now != new:
+                    conflicts.append(key)
+                    continue
+            result[key] = value
+        if conflicts:
+            raise BridgeError(409, f"Someone changed {', '.join(sorted(conflicts))} since this page was opened. "
+                                   "Reload the page to see the current values, then make your change again.",
+                              conflicts=sorted(conflicts))
+        return result
 
     def _may_change(self, guild_id: int, user_id: int, before: dict[str, Any], after: dict[str, Any]) -> None:
         """Refuse a settings save that changes more than this person may. The
@@ -799,11 +872,27 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         voice_client = guild.voice_client
         if voice_client is None or not voice_client.is_connected() or voice_client.channel is None:
             return False, "The bot is not in a voice channel right now."
+        if not self._can_see_voice(guild, user_id):
+            return False, HIDDEN_VOICE
         if member.voice is None or member.voice.channel != voice_client.channel:
             return False, f"Join {voice_client.channel.name} to control the music."
 
         refusal = self._command_refusal(guild, member, command)
         return not refusal, refusal
+
+    @staticmethod
+    def _can_see_voice(guild: discord.Guild, user_id: int) -> bool:
+        """Whether this member can see the voice channel the bot is in (or the
+        bot isn't in one). Someone who can't see it doesn't learn its name,
+        who is listening or what is queued from the website either (F-53)."""
+        channel = getattr(guild.voice_client, "channel", None)
+        if channel is None:
+            return True
+        member = guild.get_member(user_id)
+        if member is None:
+            return False
+        check = getattr(channel, "permissions_for", None)
+        return True if check is None else bool(check(member).view_channel)  # every real channel has permissions_for
 
     def _autoplay_access(self, guild: discord.Guild, user_id: int) -> tuple[bool, str]:
         """Whether this user may switch autoplay from the website: the same
@@ -896,7 +985,8 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             if not access["member"]:
                 continue
             summary = self._guild_summary(guild)
-            session = self._music_session(guild) if self._web_enabled(guild, "web_player_enabled") else None
+            session = (self._music_session(guild) if self._web_enabled(guild, "web_player_enabled") and self._can_see_voice(guild, user_id)
+                       else None)
             summary["voice_active"] = session is not None
             summary.update(
                 {
@@ -950,14 +1040,32 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         access["guild"] = self._guild_summary(guild)
         return web.json_response(access)
 
-    def _music_view(self, guild: discord.Guild, user_id: int) -> dict[str, Any]:
-        """A member's view of this server's player: what the website shows."""
+    def _shared_session(self, guild: discord.Guild) -> tuple[dict[str, Any] | None, str]:
+        """The guild's session and its change key (the session without the
+        position, which always moves), shared by every stream of the guild
+        within one tick instead of rebuilt by each."""
+        now = time.monotonic()
+        cached = self._stream_sessions.get(guild.id)
+        if cached is not None and now - cached[0] < STREAM_TICK_SECONDS * 0.8:
+            return cached[1], cached[2]
+        session = self._music_session(guild)
+        key = json.dumps({**session, "position": None} if session else None, sort_keys=True, default=str)
+        self._stream_sessions[guild.id] = (now, session, key)
+        if len(self._stream_sessions) > 1000:  # forget guilds nobody watches any more
+            self._stream_sessions = {gid: item for gid, item in self._stream_sessions.items() if now - item[0] < 60}
+        return session, key
+
+    _NO_SESSION: Any = object()
+
+    def _music_view(self, guild: discord.Guild, user_id: int, session: Any = _NO_SESSION) -> dict[str, Any]:
+        """A member's view of this server's player: what the website shows.
+        `session` is the guild's session when the caller already has it."""
         if not self._web_enabled(guild, "web_player_enabled"):
             return {"session": None, "can_control": False, "reason": WEB_PLAYER_OFF, "join_channel": None,
                     "queue_limit": self._queue_limit(guild.id), "disabled": True}
         can_control, reason = self._music_access(guild, user_id)
         return {
-            "session": self._music_session(guild),
+            "session": (self._music_session(guild) if session is self._NO_SESSION else session) if self._can_see_voice(guild, user_id) else None,
             "can_control": can_control,
             "can_autoplay": self._autoplay_access(guild, user_id)[0],
             "reason": reason,
@@ -994,13 +1102,19 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         last_key, last_sent, expected = None, 0.0, None
         try:
             while time.monotonic() - started < STREAM_MAX_SECONDS:
+                transport = request.transport
+                if transport is None or transport.is_closing():
+                    break  # the browser went away: free the slot now, not at the next write
                 guild = self.bot.get_guild(guild.id)
                 if guild is None or guild.get_member(user_id) is None:
                     break
-                view = self._music_view(guild, user_id)
+                shared, shared_key = self._shared_session(guild)
+                view = self._music_view(guild, user_id, shared)
                 session = view["session"] or {}
                 position, now = session.get("position"), time.monotonic()
-                key = json.dumps({**view, "session": {**session, "position": None} if session else None}, sort_keys=True, default=str)
+                # only this member's own part is encoded per stream; the session's key is the guild's
+                mine_key = json.dumps({k: v for k, v in view.items() if k != "session"}, sort_keys=True, default=str)
+                key = (shared_key if view["session"] is not None else None, mine_key)
                 jumped = position is not None and expected is not None and abs(position - expected(now)) > 1.5
                 if key != last_key or jumped or now - last_sent >= STREAM_HEARTBEAT_SECONDS:
                     await response.write(b"data: " + json.dumps(view, default=str).encode() + b"\n\n")
@@ -1508,6 +1622,17 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             if not is_digits(value):
                 raise BridgeError(400, f"{name} is required.")
             return int(value)
+
+        if body.get("actor_id") is not None:
+            # The website names who is deleting (the owner panel does not): stored data is for administrators (F-48).
+            guild = self.bot.get_guild(need_int("guild_id"))
+            if guild is None:
+                raise BridgeError(404, "The bot is not in a server with that ID.")
+            standing = self._member_access(guild, self._user_id(request, str(body.get("actor_id", ""))))
+            if not standing["member"]:
+                raise BridgeError(403, "You are not a member of this server.")
+            if not standing["admin"]:
+                raise BridgeError(403, "You need the Administrator permission in this server to delete stored data.")
 
         before: Any
         if kind == "warnings":

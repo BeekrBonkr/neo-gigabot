@@ -69,7 +69,6 @@ def test_one_corrupt_settings_row_does_not_stop_startup(storage):
 
 # ---------- settings.db: lost updates ----------
 
-@pytest.mark.xfail(strict=True, reason="REL-1: a panel settings save writes back a stale full blob and reverts a change made in Discord meanwhile")
 def test_a_panel_save_does_not_revert_a_change_made_in_discord_meanwhile(storage):
     update_guild_settings(storage, GUILD, {})
     bot = NS(storage_path=storage, guilds=[], voice_clients=[], get_guild=lambda _id: None)
@@ -82,9 +81,11 @@ def test_a_panel_save_does_not_revert_a_change_made_in_discord_meanwhile(storage
             page = (await (await client.get(f"/v1/guilds/{GUILD}/settings", headers=AUTH)).json())["settings"]
             # meanwhile a moderator changes something from Discord (/settings, a module command, ...)
             update_guild_settings(storage, GUILD, {"warn_threshold": 3})
-            # the admin saves one unrelated field; the form posts all its (now stale) values
+            # the admin saves one unrelated field; the form posts its (now stale) values with the
+            # values the page started from (F-32), so the bridge applies only what this save changed
+            started = dict(page)
             page["music_default_volume"] = 80
-            response = await client.put(f"/v1/guilds/{GUILD}/settings", headers=AUTH, json={"settings": page})
+            response = await client.put(f"/v1/guilds/{GUILD}/settings", headers=AUTH, json={"settings": page, "base": started})
             assert response.status == 200
 
     asyncio.run(run())

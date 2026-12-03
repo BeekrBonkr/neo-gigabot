@@ -12,6 +12,7 @@ import io
 import json
 import logging
 import re
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,31 @@ SHOWN_ANSWERS = 6  # how many answers an announcement in a channel carries
 
 def days_since(moment: datetime | None) -> int:
     return (datetime.now(timezone.utc) - moment).days if moment else 0
+
+
+BAN_LOOKUP_SECONDS = 60
+_ban_lookups: dict[tuple[int, int], tuple[float, bool]] = {}  # (guild, user) -> (when, banned): one Discord lookup a minute (F-55)
+
+
+async def _is_banned(guild: discord.Guild, user_id: int) -> bool:
+    """Whether this person is banned from the server, from Discord, remembered
+    for a minute: every view of an appeal form asks."""
+    now = time.monotonic()
+    cached = _ban_lookups.get((guild.id, user_id))
+    if cached is not None and now - cached[0] < BAN_LOOKUP_SECONDS:
+        return cached[1]
+    try:
+        await guild.fetch_ban(discord.Object(id=user_id))
+        banned = True
+    except discord.NotFound:
+        banned = False
+    except discord.HTTPException as exc:
+        raise FormError("The bot can't read this server's ban list right now.") from exc
+    if len(_ban_lookups) > 5000:
+        for key in [k for k, (at, _) in _ban_lookups.items() if now - at >= BAN_LOOKUP_SECONDS]:
+            del _ban_lookups[key]
+    _ban_lookups[(guild.id, user_id)] = (now, banned)
+    return banned
 
 
 STAFF_ADD_CAP = 100  # most answering-role members added to one private thread, one API call each
@@ -180,12 +206,8 @@ class FormsService:
         if form["kind"] == forms.APPEAL:
             if form["status"] != forms.OPEN:
                 return False, NOT_AVAILABLE
-            try:
-                await guild.fetch_ban(discord.Object(id=user_id))
-            except discord.NotFound:
+            if not await _is_banned(guild, user_id):
                 return False, NOT_AVAILABLE
-            except discord.HTTPException as exc:
-                raise FormError("The bot can't read this server's ban list right now.") from exc
             return True, ""
         member = guild.get_member(user_id)
         if member is None and (options["audience"] != "anyone" or options["require_role_id"] or options["min_member_days"] or options.get("answered_in") == forms.DISCORD):
@@ -981,6 +1003,7 @@ class FormsService:
                 pass  # already unbanned by hand
             except discord.HTTPException as exc:
                 raise FormError(f"Discord refused the unban: {exc}") from exc
+            _ban_lookups.pop((guild.id, int(waiting["user_id"])), None)
             tempban_store.remove_tempban(self.storage, guild.id, int(waiting["user_id"]))
         decided = forms.decide(self.storage, guild.id, response_id, approved, moderator.id, note)
         if decided is None:

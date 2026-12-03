@@ -11,6 +11,7 @@ from types import SimpleNamespace as NS
 
 import discord
 import pytest
+from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from cogs.panel_bridge import PanelBridge
@@ -160,22 +161,52 @@ def test_role_settings_follow_the_rank_rules_for_every_saver(storage):
     assert get_guild_settings(storage, GUILD)["verify_role_id"] == str(MID.id)
 
 
-@pytest.mark.xfail(strict=True, reason="F-32: settings PUT replaces the whole document; a change made in between is silently reverted")
 def test_a_settings_save_keeps_changes_made_since_the_page_was_loaded(storage):
+    # F-32: the website sends what it changed plus the values its page started from.
     cog = _world(storage)
     loaded = get_guild_settings(storage, GUILD)
     update_guild_settings(storage, GUILD, {"honeypot_enabled": True, "honeypot_channel_id": "123"})  # e.g. /honeypot setup meanwhile
 
     async def body(client):
         return (await client.put(f"/v1/guilds/{GUILD}/settings", headers=AUTH,
-                                 json={"settings": {**loaded, "listen_to_bots": True}, "user_id": str(ADMIN)})).status
+                                 json={"settings": {**loaded, "listen_to_bots": True}, "base": loaded, "user_id": str(ADMIN)})).status
 
     status = _run(cog, body)
     saved = get_guild_settings(storage, GUILD)
-    assert (status, saved["honeypot_enabled"], saved["honeypot_channel_id"]) in ((409, True, "123"), (200, True, "123"))
+    assert (status, saved["honeypot_enabled"], saved["honeypot_channel_id"], saved["listen_to_bots"]) == (200, True, "123", True)
 
 
-@pytest.mark.xfail(strict=True, reason="F-67: channel and role IDs are not checked against the guild when settings are saved")
+def test_a_settings_save_that_changes_a_setting_changed_meanwhile_is_refused(storage):
+    # F-32: both sides changed the same setting: nothing is saved, and the panel learns which one.
+    cog = _world(storage)
+    loaded = get_guild_settings(storage, GUILD)
+    update_guild_settings(storage, GUILD, {"honeypot_channel_id": "123"})
+
+    async def body(client):
+        response = await client.put(f"/v1/guilds/{GUILD}/settings", headers=AUTH, json={
+            "settings": {"honeypot_channel_id": "456", "listen_to_bots": True},
+            "base": {"honeypot_channel_id": loaded["honeypot_channel_id"], "listen_to_bots": loaded["listen_to_bots"]},
+            "user_id": str(ADMIN)})
+        return response.status, await response.json()
+
+    status, answer = _run(cog, body)
+    saved = get_guild_settings(storage, GUILD)
+    assert status == 409 and answer["conflicts"] == ["honeypot_channel_id"]
+    assert (saved["honeypot_channel_id"], saved["listen_to_bots"]) == ("123", loaded["listen_to_bots"])
+
+
+def test_a_settings_save_to_the_value_already_set_meanwhile_is_not_a_conflict(storage):
+    cog = _world(storage)
+    loaded = get_guild_settings(storage, GUILD)
+    update_guild_settings(storage, GUILD, {"honeypot_channel_id": "123"})
+
+    async def body(client):
+        return (await client.put(f"/v1/guilds/{GUILD}/settings", headers=AUTH, json={
+            "settings": {"honeypot_channel_id": "123"}, "base": {"honeypot_channel_id": loaded["honeypot_channel_id"]}})).status
+
+    assert _run(cog, body) == 200
+
+
 def test_settings_refuse_a_channel_that_is_not_in_the_server(storage):
     cog = _world(storage)
 
@@ -185,20 +216,35 @@ def test_settings_refuse_a_channel_that_is_not_in_the_server(storage):
     assert _run(cog, body) == 400
 
 
-@pytest.mark.xfail(strict=True, reason="F-48: stored-data deletes ignore who is acting; the bridge relies on the panel alone")
+def test_settings_accept_the_servers_own_ids_and_keep_stale_ones(storage):
+    # F-67: a role of the server is fine; an ID stored before (a deleted channel) never blocks a save.
+    cog = _world(storage)
+    update_guild_settings(storage, GUILD, {"mod_log_channel_id": "700000000000000001"})
+
+    async def body(client):
+        return [(await _put(client, storage, ADMIN, music_djadmin_role_id=str(LOW.id))).status,
+                (await _put(client, storage, ADMIN, listen_to_bots=True)).status,
+                (await _put(client, storage, ADMIN, automod_exempt_roles=["123456789012345678"])).status]
+
+    assert _run(cog, body) == [200, 200, 400]
+
+
 def test_data_delete_checks_the_acting_user_when_named(storage):
+    # F-48: the website names who is deleting as actor_id (user_id is a record's key for some kinds).
     cog = _world(storage)
     warning_id = add_warning(storage, GUILD, MEMBER, ADMIN, "spam")
 
     async def body(client):
-        return (await client.post("/v1/data/warnings/delete", headers=AUTH,
-                                  json={"guild_id": str(GUILD), "id": str(warning_id), "user_id": str(MEMBER)})).status
+        async def delete(actor):
+            return (await client.post("/v1/data/warnings/delete", headers=AUTH,
+                                      json={"guild_id": str(GUILD), "id": str(warning_id), "actor_id": str(actor)})).status
+        return await delete(MEMBER), await delete(HELPER), await delete(ADMIN)
 
-    status = _run(cog, body)
-    assert status == 403 and list_warnings(storage, GUILD, MEMBER), status
+    refused_member, refused_helper, allowed = _run(cog, body)
+    assert (refused_member, refused_helper, allowed) == (403, 403, 200)
+    assert not list_warnings(storage, GUILD, MEMBER)
 
 
-@pytest.mark.xfail(strict=True, reason="F-53: the web player shows a voice channel the member cannot see")
 def test_music_view_hides_a_channel_the_member_cannot_see(storage):
     make_client, _state, voice = _music_world(storage)
     voice.channel.permissions_for = lambda member: NS(view_channel=member.id != 2, connect=member.id != 2)
@@ -209,3 +255,128 @@ def test_music_view_hides_a_channel_the_member_cannot_see(storage):
 
     view = asyncio.run(run())
     assert view["session"] is None or "Lounge" not in str(view["session"])
+    assert "Lounge" not in str(view)  # nor in the reason (F-53)
+
+
+def test_an_unexpected_error_answers_a_generic_500_and_keeps_the_detail_in_the_log(storage, caplog):
+    # F-102: the panel may show the bridge's error text to a member; the exception belongs in the log.
+    cog = _world(storage)
+
+    def broken(request):
+        raise RuntimeError("database is locked at /home/x/storage/settings.db")
+
+    cog.h_settings_get = broken
+
+    async def body(client):
+        response = await client.get(f"/v1/guilds/{GUILD}/settings", headers=AUTH)
+        return response.status, await response.json()
+
+    status, answer = _run(cog, body)
+    assert status == 500 and "RuntimeError" not in answer["error"] and "/home/" not in answer["error"]
+    assert "database is locked" in caplog.text
+
+
+
+class _LiveLikeServer(TestServer):
+    """The bridge's own runner keeps aiohttp's default: a handler is not cancelled when its client goes away."""
+
+    async def _make_runner(self, handler_cancellation=False, **kwargs):
+        return web.AppRunner(self.app, handler_cancellation=False, **kwargs)
+
+
+def test_a_closed_stream_frees_its_slot_at_once(storage, monkeypatch):
+    # F-46: the loop notices a browser that went away without waiting for the next write.
+    import cogs.panel_bridge as bridge_module
+
+    monkeypatch.setattr(bridge_module, "STREAM_TICK_SECONDS", 0.01)
+    make_client, _state, _voice = _music_world(storage)
+
+    async def run():
+        async with make_client() as first:
+            cog = next(r.handler.__self__ for r in first.server.app.router.routes() if hasattr(r.handler, "__self__"))
+        async with TestClient(_LiveLikeServer(cog.build_app())) as client:
+            response = await client.get("/v1/guilds/77/music/events?user_id=1", headers=AUTH)
+            await asyncio.wait_for(response.content.readline(), timeout=2)
+            assert cog._streams.get(1)
+            response.close()
+            for _ in range(100):  # the heartbeat is 15 s away; the slot must be free well before that
+                if not cog._streams.get(1):
+                    return True
+                await asyncio.sleep(0.01)
+            return False
+
+    assert asyncio.run(run())
+
+
+def test_status_names_the_storage_path_and_the_build(storage):
+    # F-52: a panel compares these with its own BOT_DIR and PANEL_BETA.
+    cog = _world(storage)
+    cog.bot.latency, cog.bot.start_time, cog.bot.users, cog.bot.extensions, cog.bot.activity = 0.05, None, [], {}, None
+    cog.bot.is_ready = lambda: True
+    cog.bot.config = NS(owner_id=OWNER, beta=True, weather_enabled=False, giphy_enabled=False, support_server_invite="")
+    cog.bot.application_id = None
+    cog.bot.user = NS(id=999, display_avatar=None, __str__=None)
+
+    async def body(client):
+        return await (await client.get("/v1/status", headers=AUTH)).json()
+
+    status = _run(cog, body)
+    assert status["storage_path"] == str(storage.resolve()) and status["beta"] is True
+
+
+def test_the_server_list_hides_music_in_a_channel_the_member_cannot_see(storage):
+    make_client, _state, voice = _music_world(storage)
+    voice.channel.permissions_for = lambda member: NS(view_channel=member.id != 2, connect=member.id != 2)
+
+    async def run():
+        async with make_client() as client:
+            hidden = await (await client.get("/v1/users/2/guilds", headers=AUTH)).json()
+            shown = await (await client.get("/v1/users/1/guilds", headers=AUTH)).json()
+            return hidden["guilds"][0], shown["guilds"][0]
+
+    hidden, shown = asyncio.run(run())
+    assert hidden["voice_active"] is False and hidden["voice_channel"] is None and hidden["now_playing"] is None
+    assert shown["voice_channel"] == "Lounge"
+
+
+def test_streams_of_one_guild_share_the_session_built_each_tick(storage, monkeypatch):
+    # F-54: one build per guild per tick, however many players are open.
+    import cogs.panel_bridge as bridge_module
+
+    make_client, state, _voice = _music_world(storage)
+
+    async def run():
+        async with make_client() as client:
+            cog = next(r.handler.__self__ for r in client.server.app.router.routes() if hasattr(r.handler, "__self__"))
+            guild = cog.bot.get_guild(77)
+            built = []
+            original = cog._music_session
+            cog._music_session = lambda g: built.append(g.id) or original(g)
+            first, key = cog._shared_session(guild)
+            again, same_key = cog._shared_session(guild)
+            assert len(built) == 1 and again is first and same_key == key
+            monkeypatch.setattr(bridge_module, "STREAM_TICK_SECONDS", 0)  # the next tick
+            state.queue.popleft()
+            changed, new_key = cog._shared_session(guild)
+            assert len(built) == 2 and new_key != key and changed["queue_length"] == 2
+
+    asyncio.run(run())
+
+
+def test_the_ban_lookup_for_appeal_forms_is_remembered_for_a_minute():
+    # F-55: each view of an appeal form asks Discord at most once a minute per person.
+    from utils import forms_service
+
+    asked = []
+
+    async def fetch_ban(target):
+        asked.append(target.id)
+        raise discord.NotFound(NS(status=404, reason="Not Found"), "Unknown Ban")
+
+    guild = NS(id=4242, fetch_ban=fetch_ban)
+
+    async def run():
+        return [await forms_service._is_banned(guild, 5) for _ in range(5)]
+
+    forms_service._ban_lookups.pop((4242, 5), None)
+    assert asyncio.run(run()) == [False] * 5 and asked == [5]
