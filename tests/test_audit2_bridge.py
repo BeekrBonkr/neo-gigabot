@@ -11,6 +11,7 @@ from types import SimpleNamespace as NS
 
 import discord
 import pytest
+from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from cogs.panel_bridge import PanelBridge
@@ -238,3 +239,35 @@ def test_an_unexpected_error_answers_a_generic_500_and_keeps_the_detail_in_the_l
     status, answer = _run(cog, body)
     assert status == 500 and "RuntimeError" not in answer["error"] and "/home/" not in answer["error"]
     assert "database is locked" in caplog.text
+
+
+
+class _LiveLikeServer(TestServer):
+    """The bridge's own runner keeps aiohttp's default: a handler is not cancelled when its client goes away."""
+
+    async def _make_runner(self, handler_cancellation=False, **kwargs):
+        return web.AppRunner(self.app, handler_cancellation=False, **kwargs)
+
+
+def test_a_closed_stream_frees_its_slot_at_once(storage, monkeypatch):
+    # F-46: the loop notices a browser that went away without waiting for the next write.
+    import cogs.panel_bridge as bridge_module
+
+    monkeypatch.setattr(bridge_module, "STREAM_TICK_SECONDS", 0.01)
+    make_client, _state, _voice = _music_world(storage)
+
+    async def run():
+        async with make_client() as first:
+            cog = next(r.handler.__self__ for r in first.server.app.router.routes() if hasattr(r.handler, "__self__"))
+        async with TestClient(_LiveLikeServer(cog.build_app())) as client:
+            response = await client.get("/v1/guilds/77/music/events?user_id=1", headers=AUTH)
+            await asyncio.wait_for(response.content.readline(), timeout=2)
+            assert cog._streams.get(1)
+            response.close()
+            for _ in range(100):  # the heartbeat is 15 s away; the slot must be free well before that
+                if not cog._streams.get(1):
+                    return True
+                await asyncio.sleep(0.01)
+            return False
+
+    assert asyncio.run(run())

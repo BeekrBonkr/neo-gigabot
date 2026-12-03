@@ -996,6 +996,9 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         last_key, last_sent, expected = None, 0.0, None
         try:
             while time.monotonic() - started < STREAM_MAX_SECONDS:
+                transport = request.transport
+                if transport is None or transport.is_closing():
+                    break  # the browser went away: free the slot now, not at the next write
                 guild = self.bot.get_guild(guild.id)
                 if guild is None or guild.get_member(user_id) is None:
                     break
