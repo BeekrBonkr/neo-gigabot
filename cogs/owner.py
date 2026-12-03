@@ -4,7 +4,6 @@ import asyncio
 import io
 import json
 import logging
-import os
 import platform
 import time
 from datetime import timedelta
@@ -21,6 +20,7 @@ from utils import scamposts
 from utils.db import backup_database, list_snapshots, restore_database
 from utils.migration import default_legacy_path, migrate_all
 from utils.settings import get_guild_settings, guild_settings_exists
+from utils import restart as restarting
 from utils.storage import clear_caches
 
 LOGGER = logging.getLogger(__name__)
@@ -492,17 +492,7 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
             interaction, "Restarting", "Shutting down now - back in a few seconds.", ephemeral=True
         )
         self.bot.logger.info("Restart requested by owner via /owner restart")
-
-        async def _shutdown() -> None:
-            await asyncio.sleep(0.5)  # let the confirmation reach Discord first
-            try:
-                await self.bot.close()  # graceful: voice disconnects, session close
-            finally:
-                # The unit uses Restart=on-failure, so a clean exit(0) would
-                # stay down; exit non-zero to make systemd bring us back.
-                os._exit(1)
-
-        asyncio.create_task(_shutdown())
+        restarting.restart(self.bot)
 
     servers = app_commands.Group(name="servers", description="Inspect or leave servers this bot is in.")
 

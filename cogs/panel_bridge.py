@@ -47,6 +47,7 @@ from utils import cases as case_store
 from utils import command_dates
 from utils import command_examples
 from utils import error_alerts
+from utils import restart
 from utils import samples
 from utils import user_app
 from utils import newsletter as newsletter_store
@@ -1316,7 +1317,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
                 except Exception:  # noqa: BLE001
                     log.exception("Panel bridge self-reload failed")
 
-            asyncio.create_task(_later())
+            restart.keep(_later())
             return web.json_response({"ok": True, "deferred": True})
         try:
             await self.bot.reload_extension(extension)
@@ -1372,17 +1373,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
 
     async def h_restart(self, request: web.Request) -> web.Response:
         log.info("Restart requested by owner via web panel")
-
-        async def _shutdown() -> None:
-            await asyncio.sleep(0.5)  # let the HTTP response go out first
-            try:
-                await self.bot.close()
-            finally:
-                # Same as /owner restart: the unit uses Restart=on-failure, so
-                # exit non-zero to make systemd bring the bot back.
-                os._exit(1)
-
-        asyncio.create_task(_shutdown())
+        restart.restart(self.bot)  # after a moment, so the HTTP response goes out first
         return web.json_response({"ok": True})
 
     async def h_errors_take(self, request: web.Request) -> web.Response:
