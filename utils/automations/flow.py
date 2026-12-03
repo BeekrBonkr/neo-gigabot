@@ -28,6 +28,7 @@ from typing import Any
 
 from utils.automations import graph, model, patterns
 from utils.automations.graph import EVENT_ID, kind_of, spec_of
+from utils.numbers import is_digits
 
 LOGGER = logging.getLogger(__name__)
 _TRUE = ("1", "true", "yes", "on", "y")
@@ -100,7 +101,7 @@ def for_field(spec_field: dict[str, Any], value: Any) -> Any:
         if object_id is not None:
             return str(object_id)
         text = as_text(value).strip("<#@&>")
-        return text if text.isdigit() else ""
+        return text if is_digits(text) else ""  # str.isdigit alone lets a superscript 2 through to int() (audit 3 F-141)
     return as_text(value)[: int(spec_field.get("max", model.LIMITS["text_length"]))]
 
 

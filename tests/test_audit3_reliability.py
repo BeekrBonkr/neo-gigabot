@@ -240,7 +240,6 @@ def test_the_startup_migration_keeps_the_old_rule_and_runs_once(storage):
 
 # ---------- REL-7: wired channel and role values ----------
 
-@pytest.mark.xfail(strict=True, reason="REL-7: for_field lets Unicode digits through to int(), which raises inside the step")
 def test_a_wired_channel_with_unicode_digits_is_refused_as_empty():
     assert flow.for_field({"key": "channel", "kind": "channel"}, "²³") == ""
 
