@@ -2,6 +2,9 @@
 # (join/play/etc.) - without it discord.py logs "voice will NOT be supported" and
 # every voice-dependent command fails.
 discord.py[voice]>=2.4.0
+# A floor of its own: discord.py allows older PyNaCl releases, and 1.5.0 bundles a
+# libsodium with a known advisory (CVE-2025-69277).
+PyNaCl>=1.6
 PyYAML>=6.0.2
 python-dotenv>=1.0.1
 # yt-dlp is a floor, not a pin: YouTube breaks stale releases every few weeks
