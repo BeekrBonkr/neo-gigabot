@@ -277,7 +277,6 @@ def test_liked_playlist_picker_pages_through_every_playlist_and_fits_its_embed()
     assert seen == [str(i) for i in range(60)]
 
 
-@pytest.mark.xfail(strict=True, reason="MED-5: /music remove, move and loop do not require being in the bot's voice channel")
 def test_queue_edits_require_being_in_voice():
     cog = music_cog()
     seen: list[bool] = []
@@ -291,9 +290,10 @@ def test_queue_edits_require_being_in_voice():
     async def go():
         await Music.remove.callback(cog, make_interaction(1), 1)
         await Music.move.callback(cog, make_interaction(1), 1, 2)
+        await Music.loop.callback(cog, make_interaction(1), app_commands.Choice(name="Off", value="off"))
 
     asyncio.run(go())
-    assert seen == [True, True]
+    assert seen == [True, True, True]
 
 
 # ---------- images ----------

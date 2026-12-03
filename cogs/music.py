@@ -1794,7 +1794,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
     @app_commands.checks.cooldown(1, 5.0)
     @app_commands.guild_only()
     async def remove(self, interaction: discord.Interaction, position: app_commands.Range[int, 1, MAX_QUEUE_SIZE]) -> None:
-        allowed, reason = await self.ensure_music_allowed(interaction)
+        allowed, reason = await self.ensure_music_allowed(interaction, require_voice=True)
         if not allowed:
             await self.bot.embeds.error_interaction(interaction, "Music Unavailable", reason or "Not allowed.", ephemeral=True)
             return
@@ -1822,7 +1822,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
         from_position: app_commands.Range[int, 1, MAX_QUEUE_SIZE],
         to_position: app_commands.Range[int, 1, MAX_QUEUE_SIZE],
     ) -> None:
-        allowed, reason = await self.ensure_music_allowed(interaction)
+        allowed, reason = await self.ensure_music_allowed(interaction, require_voice=True)
         if not allowed:
             await self.bot.embeds.error_interaction(interaction, "Music Unavailable", reason or "Not allowed.", ephemeral=True)
             return
@@ -1859,7 +1859,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
     @app_commands.checks.cooldown(1, 5.0)
     @app_commands.guild_only()
     async def loop(self, interaction: discord.Interaction, mode: app_commands.Choice[str]) -> None:
-        allowed, reason = await self.ensure_music_allowed(interaction)
+        allowed, reason = await self.ensure_music_allowed(interaction, require_voice=True)
         if not allowed:
             await self.bot.embeds.error_interaction(interaction, "Music Unavailable", reason or "Not allowed.", ephemeral=True)
             return
