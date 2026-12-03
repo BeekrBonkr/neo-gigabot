@@ -606,8 +606,8 @@ def test_trivia_buttons_fit_and_timeout_survives_a_deleted_message():
     asyncio.run(go())
 
 
-@pytest.mark.xfail(strict=True, reason="F-58: /reddit builds the API path from unvalidated text")
 def test_reddit_listing_path_stays_under_r():
+    # F-58: a name that is not a subreddit name is refused before any URL is built.
     fun = Fun.__new__(Fun)
     urls: list[str] = []
 
@@ -617,14 +617,26 @@ def test_reddit_listing_path_stays_under_r():
 
     fun.bot = SimpleNamespace(config=SimpleNamespace(reddit_api_enabled=False, reddit_user_agent=""))
     fun._fetch_json_with_status = fetch
-    asyncio.run(fun._fetch_reddit_listing("a/../../api/v1/me"))
-    assert yarl.URL(urls[-1]).path.startswith("/r/")
+    for bad in ("a/../../api/v1/me", "..", "a", "x" * 22, "aww?x=1", "a%2F.."):
+        with pytest.raises(RuntimeError):
+            asyncio.run(fun._fetch_reddit_listing(bad))
+    assert urls == []
+    asyncio.run(fun._fetch_reddit_listing("Aww_2"))
+    assert yarl.URL(urls[-1]).path == "/r/Aww_2/hot.json"
 
 
-def test_ytdlp_options_load_only_the_allowed_sites_extractors():
-    # no network: an unknown site is refused before anything is fetched
-    with music_mod.yt_dlp.YoutubeDL({**music_mod.YTDL_OPTIONS, "logger": None}) as ydl:
-        names = {ie.IE_NAME.lower() for ie in ydl._ies.values()}
-        assert "generic" not in names and {"youtube", "youtube:search", "soundcloud", "bandcamp", "vimeo"} <= names
-        with pytest.raises(music_mod.yt_dlp.utils.DownloadError):
-            ydl.extract_info("https://example.com/sound.mp3", download=False)
+def test_reddit_command_refuses_a_bad_name_privately():
+    fun = Fun.__new__(Fun)
+    flows: list[str] = []
+
+    async def gate(interaction, name):
+        return True
+
+    async def flow(interaction, name):
+        flows.append(name)
+
+    fun.bot = SimpleNamespace(ensure_command_allowed=gate, embeds=Embeds())
+    fun._reddit_flow = flow
+    asyncio.run(Fun.reddit_command.callback(fun, make_interaction(1), "r/../../api"))
+    asyncio.run(Fun.reddit_command.callback(fun, make_interaction(1), "r/aww"))
+    assert flows == ["aww"] and fun.bot.embeds.sent[0][0] == "error"

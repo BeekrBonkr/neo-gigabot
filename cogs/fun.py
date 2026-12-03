@@ -4,6 +4,7 @@ import asyncio
 import html
 import logging
 import random
+import re
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -107,6 +108,10 @@ GIPHY_SEARCH_URL: Final[str] = (
 CUTE_GIF_QUERY: Final[str] = "cute animals"
 BEANS_GIF_QUERY: Final[str] = "beans"
 
+# Reddit's own rule for subreddit names. Anything else is refused before a URL
+# is built from it, so a name can't walk out of /r/ (like "a/../../api").
+SUBREDDIT_NAME = re.compile(r"^[A-Za-z0-9_]{2,21}$")
+SUBREDDIT_NAME_HINT = "That isn't a subreddit name. Names are 2 to 21 letters, numbers or underscores, like `aww`."
 SNIPE_MAX_AGE_SECONDS: Final[int] = 5 * 60  # don't resurrect deleted messages after they go stale
 SNIPE_MAX_CONTENT_LENGTH: Final[int] = 1000
 # /snipe keeps only what people deleted themselves. Messages the bot deleted
@@ -637,7 +642,9 @@ class Fun(commands.Cog):
         """The subreddit's hot posts: through the Reddit API when credentials are
         set, otherwise (or if that fails) through the public JSON endpoint, which
         Reddit refuses from many server addresses."""
-        name = quote(subreddit_name)
+        if not SUBREDDIT_NAME.fullmatch(subreddit_name or ""):
+            raise RuntimeError(SUBREDDIT_NAME_HINT)
+        name = subreddit_name
         for attempt in range(2):
             token = await self._reddit_access_token(fresh=attempt == 1)
             if token is None:
@@ -1028,8 +1035,13 @@ class Fun(commands.Cog):
             return
 
         subreddit_name = subreddit.strip().replace(" ", "_")
-        if subreddit_name.lower().startswith("r/"):
+        if subreddit_name.lower().startswith("/r/"):
+            subreddit_name = subreddit_name[3:]
+        elif subreddit_name.lower().startswith("r/"):
             subreddit_name = subreddit_name[2:]
+        if not SUBREDDIT_NAME.fullmatch(subreddit_name):
+            await self.bot.embeds.error_interaction(interaction, "Not A Subreddit", SUBREDDIT_NAME_HINT, ephemeral=True)
+            return
 
         await self._reddit_flow(interaction, subreddit_name)
 
