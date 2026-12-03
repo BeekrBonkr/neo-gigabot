@@ -365,6 +365,20 @@ class EmbedManager:
     async def warning_interaction(self, interaction: discord.Interaction, title: str, description: str, **kwargs: Any) -> discord.Message | None:
         return await self.respond(interaction, embed=self.warning_embed(title, description), **kwargs)
 
+    async def error_after_public_defer(self, interaction: discord.Interaction, title: str, description: str) -> None:
+        """A private error for a command that deferred publicly ("is
+        thinking..."). Discord makes the first follow-up after a defer the
+        deferred reply itself, as public as the defer whatever it asks, so the
+        thinking message is deleted first and the error is sent on its own,
+        seen only by the person."""
+        delete = getattr(interaction, "delete_original_response", None)
+        if delete is not None:
+            try:
+                await delete()
+            except discord.HTTPException:
+                pass
+        await interaction.followup.send(embed=self.error_embed(title, description), ephemeral=True)
+
     async def info_interaction(self, interaction: discord.Interaction, title: str, description: str, **kwargs: Any) -> discord.Message | None:
         return await self.respond(interaction, embed=self.info_embed(title, description), **kwargs)
 

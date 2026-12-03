@@ -852,12 +852,7 @@ class Fun(commands.Cog):
         data = await self._fetch_json("https://catfact.ninja/fact")
         fact = data.get("fact") if isinstance(data, dict) else None
         if not fact:
-            await self.bot.embeds.error_interaction(
-                interaction,
-                "Cat Fact Failed",
-                "I couldn't fetch a cat fact right now.",
-                ephemeral=True,
-            )
+            await self.bot.embeds.error_after_public_defer(interaction, "Cat Fact Failed", "I couldn't fetch a cat fact right now.")
             return
 
         await self.bot.embeds.info_interaction(
@@ -876,12 +871,7 @@ class Fun(commands.Cog):
         data = await self._fetch_json("https://uselessfacts.jsph.pl/api/v2/facts/random?language=en")
         fact = data.get("text") if isinstance(data, dict) else None
         if not fact:
-            await self.bot.embeds.error_interaction(
-                interaction,
-                "Fact Failed",
-                "I couldn't fetch a fact right now.",
-                ephemeral=True,
-            )
+            await self.bot.embeds.error_after_public_defer(interaction, "Fact Failed", "I couldn't fetch a fact right now.")
             return
 
         await self.bot.embeds.info_interaction(
@@ -899,23 +889,13 @@ class Fun(commands.Cog):
         await interaction.response.defer(thinking=True)  # the API may take longer than Discord's 3 seconds
         data = await self._fetch_json("https://official-joke-api.appspot.com/random_joke")
         if not isinstance(data, dict):
-            await self.bot.embeds.error_interaction(
-                interaction,
-                "Joke Failed",
-                "I couldn't fetch a joke right now.",
-                ephemeral=True,
-            )
+            await self.bot.embeds.error_after_public_defer(interaction, "Joke Failed", "I couldn't fetch a joke right now.")
             return
 
         setup = data.get("setup")
         punchline = data.get("punchline")
         if not setup or not punchline:
-            await self.bot.embeds.error_interaction(
-                interaction,
-                "Joke Failed",
-                "I couldn't fetch a joke right now.",
-                ephemeral=True,
-            )
+            await self.bot.embeds.error_after_public_defer(interaction, "Joke Failed", "I couldn't fetch a joke right now.")
             return
 
         await self.bot.embeds.respond(
@@ -1117,12 +1097,7 @@ class Fun(commands.Cog):
         await interaction.response.defer(thinking=True)  # the API may take longer than Discord's 3 seconds
         data = await self._fetch_json("https://opentdb.com/api.php?amount=1&type=multiple")
         if not isinstance(data, dict) or not data.get("results"):
-            await self.bot.embeds.error_interaction(
-                interaction,
-                "Trivia Failed",
-                "I couldn't fetch a trivia question right now.",
-                ephemeral=True,
-            )
+            await self.bot.embeds.error_after_public_defer(interaction, "Trivia Failed", "I couldn't fetch a trivia question right now.")
             return
 
         result = data["results"][0]

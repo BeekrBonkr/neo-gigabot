@@ -735,3 +735,57 @@ def test_playlist_delete_asks_first_and_only_deletes_on_confirm(storage):
         assert store.get_playlist(storage, 1, "mine") is None
 
     asyncio.run(go())
+
+
+def test_an_error_after_a_public_defer_replaces_the_thinking_message_privately():
+    log: list = []
+
+    async def delete():
+        log.append("delete")
+
+    async def followup_send(**kw):
+        log.append(("followup", kw.get("ephemeral")))
+
+    interaction = SimpleNamespace(delete_original_response=delete, followup=SimpleNamespace(send=followup_send))
+    asyncio.run(EmbedManager(None).error_after_public_defer(interaction, "Failed", "Because."))
+    assert log == ["delete", ("followup", True)]
+
+
+def test_image_errors_after_the_public_defer_are_private():
+    log: list = []
+    interaction = make_interaction(1)
+
+    async def delete():
+        log.append("delete")
+
+    interaction.delete_original_response = delete
+    embeds = Embeds()
+    toolkit = ImageToolkit(SimpleNamespace(embeds=embeds))
+
+    async def allowed(interaction, name):
+        return True
+
+    async def source(*a, **kw):
+        raise ValueError("No recent image was found.")
+
+    toolkit.ensure_command_allowed, toolkit.get_source_image = allowed, source
+    asyncio.run(toolkit.run_image_command(interaction, "invert", "Inverted", lambda *a: None))
+    assert log == ["delete"] and interaction.followups[-1]["ephemeral"] is True
+
+
+def test_music_play_errors_are_private():
+    cog = music_cog()
+    log: list = []
+
+    async def fail(*a, **kw):
+        raise RuntimeError("You need to join a voice channel first.")
+
+    cog.resolve_and_queue = fail
+    interaction = make_interaction(1)
+
+    async def delete():
+        log.append("delete")
+
+    interaction.delete_original_response = delete
+    asyncio.run(Music.play.callback(cog, interaction, "song"))
+    assert log == ["delete"] and interaction.followups[-1]["ephemeral"] is True

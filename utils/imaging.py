@@ -290,6 +290,10 @@ def frame_budget(gif: int = MAX_GIF_FRAMES, video: int = VIDEO_MAX_FRAMES) -> in
     return video if _video_job.get() is not None else gif
 
 
+# The interaction (by id()) whose reply this command deferred publicly, so an
+# error can replace the public "thinking" message with a private one.
+_public_thinking: contextvars.ContextVar[int | None] = contextvars.ContextVar("image_public_thinking", default=None)
+
 # Things a command's work wants said in its reply, such as that the clip was
 # cut. A dict the work can write to from its thread; started by defer().
 _run_notes: contextvars.ContextVar[dict | None] = contextvars.ContextVar("image_run_notes", default=None)
@@ -812,6 +816,7 @@ class ImageToolkit:
         _run_notes.set({})
         if not interaction.response.is_done():
             await interaction.response.defer(thinking=True)
+            _public_thinking.set(id(interaction))
 
     async def send_processed_file(
         self,
@@ -880,7 +885,10 @@ class ImageToolkit:
         return "Something went wrong while processing that image."
 
     async def send_error(self, interaction: discord.Interaction, title: str, description: str) -> None:
-        if interaction.response.is_done():
+        if interaction.response.is_done() and _public_thinking.get() == id(interaction):
+            _public_thinking.set(None)
+            await self.bot.embeds.error_after_public_defer(interaction, title, description)
+        elif interaction.response.is_done():
             await interaction.followup.send(embed=self.bot.embeds.error_embed(title, description), ephemeral=True)
         else:
             await self.bot.embeds.error_interaction(interaction, title, description, ephemeral=True)

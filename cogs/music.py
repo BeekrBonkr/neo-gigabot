@@ -1740,9 +1740,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
         try:
             track, started_now = await self.resolve_and_queue(interaction, query, requester=interaction.user)
         except RuntimeError as exc:
-            await interaction.followup.send(
-                embed=self.bot.embeds.error_embed("Could Not Queue Track", str(exc)), ephemeral=True
-            )
+            await self.bot.embeds.error_after_public_defer(interaction, "Could Not Queue Track", str(exc))
             return
 
         description = (
@@ -1777,7 +1775,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
         try:
             results = await self.search_tracks(query)
         except RuntimeError as exc:
-            await interaction.followup.send(embed=self.bot.embeds.error_embed("Search Failed", str(exc)), ephemeral=True)
+            await self.bot.embeds.error_after_public_defer(interaction, "Search Failed", str(exc))
             return
 
         embed = self.bot.embeds.info_embed(
@@ -2605,7 +2603,7 @@ class PlaylistGroup(app_commands.Group):
         try:
             added = await self.cog.connect_and_enqueue(interaction, tracks)
         except RuntimeError as exc:
-            await interaction.followup.send(embed=self.cog.bot.embeds.error_embed("Could Not Queue Playlist", str(exc)), ephemeral=True)
+            await self.cog.bot.embeds.error_after_public_defer(interaction, "Could Not Queue Playlist", str(exc))
             return
 
         await interaction.followup.send(
