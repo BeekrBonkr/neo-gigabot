@@ -502,8 +502,11 @@ def get_values(storage_path: Path, guild_id: int, member_id: int | None) -> dict
     return found
 
 
-def set_value(storage_path: Path, guild_id: int, member_id: int | None, name: str, value: str) -> None:
-    """Store a value. Raises AutomationError past the caps."""
+def set_value(storage_path: Path, guild_id: int, member_id: int | None, name: str, value: str,
+              *, present: Any = None) -> None:
+    """Store a value. Raises AutomationError past the caps. `present(member_id)`
+    says whether someone is still in the server: at the per-member cap, the
+    oldest values of members who left make room (audit 3 F-134)."""
     ensure_tables(storage_path)
     member = int(member_id or 0)
     with connect(storage_path) as connection:
@@ -513,14 +516,30 @@ def set_value(storage_path: Path, guild_id: int, member_id: int | None, name: st
             names = {r[0] for r in connection.execute("SELECT DISTINCT name FROM automation_vars WHERE guild_id = ?", (int(guild_id),))}
             if name not in names and len(names) >= MAX_VARIABLE_NAMES:
                 raise AutomationError(f"This server already keeps {MAX_VARIABLE_NAMES} different variables.")
-            if member and connection.execute("SELECT COUNT(*) FROM automation_vars WHERE guild_id = ? AND member_id != 0",
-                                             (int(guild_id),)).fetchone()[0] >= MAX_MEMBER_VALUES:
-                raise AutomationError("This server keeps too many values for members already.")
+            if member and _member_values(connection, guild_id) >= MAX_MEMBER_VALUES:
+                if present is not None:
+                    _drop_departed_values(connection, guild_id, present)
+                if _member_values(connection, guild_id) >= MAX_MEMBER_VALUES:
+                    raise AutomationError("This server keeps too many values for members already.")
         connection.execute(
             "INSERT INTO automation_vars (guild_id, member_id, name, value, updated_at) VALUES (?, ?, ?, ?, ?)"
             " ON CONFLICT (guild_id, member_id, name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
             (int(guild_id), member, name, str(value)[:200], _iso(datetime.now(timezone.utc))),
         )
+
+
+def _member_values(connection, guild_id: int) -> int:
+    return connection.execute("SELECT COUNT(*) FROM automation_vars WHERE guild_id = ? AND member_id != 0", (int(guild_id),)).fetchone()[0]
+
+
+def _drop_departed_values(connection, guild_id: int, present: Any, batch: int = 1000) -> None:
+    """Forget the oldest per-member values of people no longer in the server,
+    up to `batch` of them, so new members get room."""
+    rows = connection.execute("SELECT member_id, name FROM automation_vars WHERE guild_id = ? AND member_id != 0 ORDER BY updated_at LIMIT ?",
+                              (int(guild_id), batch * 5)).fetchall()
+    gone = [(row[0], row[1]) for row in rows if not present(int(row[0]))][:batch]
+    connection.executemany("DELETE FROM automation_vars WHERE guild_id = ? AND member_id = ? AND name = ?",
+                           [(int(guild_id), member_id, name) for member_id, name in gone])
 
 
 def _clean_variable(name: Any, scope: Any, kind: Any, default: Any) -> tuple[str, str, str, str]:

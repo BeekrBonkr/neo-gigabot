@@ -351,3 +351,14 @@ def test_ticket_status_renames_and_automation_edits_share_one_count(storage):
     cog.bot.get_cog = lambda name: NS(service=NS(renamer=renamer)) if name == "Forms" else None
     result = asyncio.run(cog.executor.perform({"type": "set_topic", "options": {"topic": "new"}}, event, automation, lambda t: t))
     assert edits == [] and result.startswith("Skipped")
+
+
+def test_at_the_cap_the_oldest_values_of_members_who_left_make_room(storage, monkeypatch):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    monkeypatch.setattr(store, "MAX_MEMBER_VALUES", 2)
+    store.set_value(storage, guild.id, 501, "points", "1")  # left the server
+    store.set_value(storage, guild.id, mod.id, "points", "1")  # still here
+    store.set_value(storage, guild.id, sam.id, "points", "1", present=lambda someone: guild.get_member(someone) is not None)
+    with store.connect(storage) as connection:
+        members = {row[0] for row in connection.execute("SELECT member_id FROM automation_vars WHERE guild_id = ?", (guild.id,))}
+    assert members == {mod.id, sam.id}

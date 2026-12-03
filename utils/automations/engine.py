@@ -855,7 +855,9 @@ async def _flow_value(engine: Engine, step, automation, event, results, dry, res
         results.append({"type": step["type"], "label": label, "ok": True, "result": f"Would set {shown}"})
     else:
         try:
-            store.set_value(engine.storage_path, event.guild_id, member_id, name, value)
+            guild = event.objects.get("guild")
+            present = (lambda someone: guild.get_member(someone) is not None) if guild is not None and hasattr(guild, "get_member") else None
+            store.set_value(engine.storage_path, event.guild_id, member_id, name, value, present=present)
         except store.AutomationError as exc:
             results.append({"type": step["type"], "label": label, "ok": False, "result": str(exc)})
             raise StepError(str(exc)) from exc
