@@ -21,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
-from utils.automations import flow, graph, hooks, model, store
+from utils.automations import flow, graph, hooks, model, sensing, store
 from utils.automations.variables import render
 
 LOGGER = logging.getLogger(__name__)
@@ -632,6 +632,20 @@ class Engine:
             return {"content": content, "has_attachment": bool(getattr(value, "attachments", None)), **link_facts(content)}
         finder = getattr(self.executor, "facts_for", None)
         return finder(kind, value) if finder else {}
+
+    def info(self, kind: str, value: Any, event: Event) -> dict[str, Any]:
+        """An info node's outputs: what the object says, plus what the bot adds (warnings)."""
+        found = sensing.info(kind, value, self.now())
+        extra = getattr(self.executor, "info", None)
+        if extra is not None and value is not None:
+            found.update(extra(kind, value, event) or {})
+        return found
+
+    def find(self, kind: str, query: str, event: Event) -> Any:
+        finder = getattr(self.executor, "find", None)
+        if finder is not None:
+            return finder(kind, query, event)
+        return sensing.find(kind, query, event.objects.get("guild"))
 
     def wired_problem(self, step: dict[str, Any], event: Event, automation: dict[str, Any]) -> str | None:
         """Why a block with wired-in values may not run (a role above whoever saved

@@ -147,6 +147,10 @@ class Run:
             elif kind_of(node["type"]) == "reporter":
                 self.cache[key] = None  # a guard; the checker refuses loops
                 value = self._report(node)
+                if isinstance(value, dict) and (spec_of(node["type"]) or {}).get("outputs"):  # an info node: every output at once
+                    for out_port, out_value in value.items():
+                        self.cache[(node_id, out_port)] = out_value
+                    value = value.get(port)
             else:
                 value = self.outputs.get(key)  # None until that block has run
         self.cache[key] = value
@@ -182,6 +186,8 @@ class Run:
         options = self.options(node)
         if node_type == "get_variable":
             return self._variable(options)
+        if node_type in graph.INFO:
+            return self._sense(node, graph.INFO[node_type], options)
         if node_type in graph.OPERATORS:
             return _operate(node_type, options, self, node["id"])
         facts = self.event.facts
@@ -194,6 +200,19 @@ class Run:
         if len(self.checks) < 50:
             self.checks.append(entry)
         return passed
+
+    def _sense(self, node: dict[str, Any], spec: dict[str, Any], options: dict[str, Any]) -> Any:
+        """An info node's outputs (a dict), or what a find node found."""
+        if spec.get("finds"):
+            return self.engine.find(spec["finds"], as_text(options.get("query")), self.event)
+        needs = spec.get("needs")
+        if needs is None:
+            target = self.event.objects.get("guild")
+        elif self.wired(node["id"], graph.TARGETS[needs][0]):
+            target = self.input(node["id"], graph.TARGETS[needs][0])
+        else:
+            target = self.event.objects.get(needs)
+        return self.engine.info(spec["reads"], target, self.event)
 
     def _variable(self, options: dict[str, Any]) -> Any:
         """A variable's value, as its declared type (text when undeclared)."""

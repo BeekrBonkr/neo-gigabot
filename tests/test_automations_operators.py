@@ -100,6 +100,9 @@ def test_every_operator_is_in_the_catalog_under_operators():
         if node_type == "get_variable":
             assert nodes[node_type]["category"] == "Variables"
             continue
+        if node_type in graph.INFO:
+            assert nodes[node_type]["category"] == "Sensing"
+            continue
         assert nodes[node_type]["category"] == "Operators" and nodes[node_type]["help"], node_type
     assert nodes["math"]["outputs"] == [{"port": "out", "type": "number"}] and nodes["join"]["outputs"][0]["type"] == "text"
     assert {i["port"] for i in nodes["math"]["inputs"]} == {"a", "b"}  # the operation is a dropdown, not a socket

@@ -58,7 +58,7 @@ NO_SOCKET = {"embed_color", "match"}
 EVENT_DATA = {"member": "member", "channel": "channel", "message": "message", "role": "role"}
 # A block's or condition's "needs" -> its target input. Unwired, the target is
 # the Event's (the member who set it off, the channel it happened in...).
-TARGETS = {"member": ("@member", "member"), "message": ("@message", "message"), "channel": ("@channel", "channel")}
+TARGETS = {"member": ("@member", "member"), "message": ("@message", "message"), "channel": ("@channel", "channel"), "role": ("@role", "role")}
 # Data a block gives once it has run: port -> (type, the key the executor leaves in event.objects).
 STEP_GIVES = {
     "send_message": {"sent": ("message", "sent")},
@@ -138,6 +138,45 @@ OPERATORS: dict[str, dict[str, Any]] = {
                      "fields": [field("name", "Name", "name", required=True),
                                 field("scope", "Kept", "choice", default="server", choices=list(model.VARIABLE_SCOPES))]},
 }
+
+# ---------- Sensing: info and find ----------
+# An info node reads what Discord knows about its target (the Event's member,
+# channel, message or role unless one is wired in): one typed output each.
+
+
+def _info(label: str, group: str, needs: str | None, help_text: str, outputs: list[tuple[str, str, str]]) -> dict[str, Any]:
+    return {"label": label, "group": group, "needs": needs, "help": help_text, "fields": [], "reads": group.lower(),
+            "outputs": [{"port": port, "type": kind, "label": text} for port, kind, text in outputs]}
+
+
+def _find(kind: str) -> dict[str, Any]:
+    return {"label": f"find {kind}", "group": "Find", "output": kind, "finds": kind,
+            "help": f"The server's {kind} with this mention, ID or name (any case); nothing when there is none.",
+            "fields": [field("query", "Name or ID", "text", max=100)]}
+
+
+INFO: dict[str, dict[str, Any]] = {
+    "member_info": _info("member", "Member", "member", "What Discord knows about a member.", [
+        ("name", "text", "Username"), ("nickname", "text", "Shown name"), ("id", "text", "ID"), ("mention", "text", "Mention"),
+        ("account_days", "number", "Account age (days)"), ("server_days", "number", "Days in the server"), ("is_bot", "boolean", "Is a bot"),
+        ("is_boosting", "boolean", "Is boosting"), ("top_role", "role", "Highest role"), ("role_count", "number", "Roles"),
+        ("timed_out", "boolean", "Is timed out"), ("warnings", "number", "Warnings")]),
+    "channel_info": _info("channel", "Channel", "channel", "What Discord knows about a channel.", [
+        ("name", "text", "Name"), ("id", "text", "ID"), ("mention", "text", "Mention"), ("category", "text", "Category"),
+        ("voice_count", "number", "People in voice"), ("is_thread", "boolean", "Is a thread")]),
+    "message_info": _info("message", "Message", "message", "What Discord knows about a message.", [
+        ("text", "text", "Text"), ("length", "number", "Length"), ("author", "member", "Author"), ("channel", "channel", "Channel"),
+        ("has_attachment", "boolean", "Has an attachment"), ("has_link", "boolean", "Has a link"), ("has_invite", "boolean", "Has an invite"),
+        ("mentions", "number", "Mentions"), ("id", "text", "ID")]),
+    "server_info": _info("server", "Server", None, "What Discord knows about this server.", [
+        ("name", "text", "Name"), ("id", "text", "ID"), ("member_count", "number", "Members"), ("boost_level", "number", "Boost level"),
+        ("boosts", "number", "Boosts")]),
+    "role_info": _info("role", "Role", "role", "What Discord knows about a role.", [
+        ("name", "text", "Name"), ("id", "text", "ID"), ("mention", "text", "Mention"), ("member_count", "number", "Members"),
+        ("color", "text", "Color")]),
+    "find_member": _find("member"), "find_channel": _find("channel"), "find_role": _find("role"),
+}
+OPERATORS.update(INFO)
 
 # Toolbox category of each group (Scratch's words, owner decision 2026-12-03).
 CATEGORY_OF_GROUP = {"Flow": "Control", "Values": "Variables", "Logic": "Operators", "Compare": "Operators", "Math": "Operators",
@@ -225,6 +264,8 @@ def outputs_of(node_type: str) -> list[dict[str, Any]]:
                 found.append({"port": group, "type": EVENT_DATA[group]})
         if "signal" in spec.get("provides", []):
             found.append({"port": "value", "type": "text"})
+    elif kind == "reporter" and spec.get("outputs"):
+        found.extend({"port": o["port"], "type": o["type"], "label": o["label"]} for o in spec["outputs"])
     elif kind == "reporter":
         found.append({"port": "out", "type": spec.get("output", "boolean")})
     else:

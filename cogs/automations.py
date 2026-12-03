@@ -268,6 +268,22 @@ class DiscordExecutor:
         problems = access.editor_problems(guild, editor, rule)
         return f"Not done: {problems[0]}" if problems else None
 
+    def info(self, kind: str, value: Any, event: Event) -> dict[str, Any]:
+        """What an info node needs from storage: a member's warning count."""
+        if kind != "member":
+            return {}
+        from utils.warnings import count_warnings
+
+        try:
+            return {"warnings": float(count_warnings(self.bot.storage_path, event.guild_id, int(value.id)))}
+        except Exception:  # noqa: BLE001 - a missing count is shown as 0
+            return {}
+
+    def find(self, kind: str, query: str, event: Event) -> Any:
+        from utils.automations import sensing
+
+        return sensing.find(kind, query, event.objects.get("guild") or self.bot.get_guild(event.guild_id))
+
     async def paused(self, automation: dict[str, Any], reason: str) -> None:
         guild = self.bot.get_guild(automation["guild_id"])
         if guild is None:
