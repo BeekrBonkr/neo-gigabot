@@ -187,7 +187,7 @@ def test_only_migrated_join_automations_skip_the_rate_limits(storage):
     # (audit F-71): it stops at the server's steps-per-minute limit instead,
     # which the migrated one skips.
     assert sent.count("migrated") == 200 and store.get(storage, 1, migrated["id"])["active"]
-    assert sent.count("built") == model.LIMITS["steps_per_minute_guild"] and store.get(storage, 1, built["id"])["active"]
+    assert sent.count("built") == model.LIMITS["actions_per_minute_guild"] and store.get(storage, 1, built["id"])["active"]
     assert store.get(storage, 1, built["id"])["paused_reason"] == "" and len(engine.limits.guild_runs[1]) == 200
     # Saving it again (as the website or Discord would) keeps the mark.
     resaved = store.save(storage, 1, "Auto roles (from /autorole)", rule("member_join", steps=[send("edited")]), 5, migrated["id"])

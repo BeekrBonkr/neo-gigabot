@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import time
 from typing import Any
 
 from utils.automations import graph, model
@@ -107,6 +108,15 @@ class Run:
         self.cache: dict[tuple[str, str], Any] = {}     # reporter values, for one block
         self.checks: list[dict[str, Any]] = []          # conditions checked for the current block
         self.evaluated = 0                              # nodes worked out, for the watchdog
+        self.counted_evaluations = 0                    # of those, how many the server's minute budget has seen
+        self.actions = 0                                # blocks that acted on Discord
+        self.clock = getattr(getattr(engine, "limits", None), "clock", None) or time.monotonic
+        self.started = self.clock()
+        self.awaited = 0.0                              # time spent waiting on Discord and on chained automations
+
+    def busy(self) -> float:
+        """Seconds this run kept the bot busy: its time so far, less its waits on Discord."""
+        return self.clock() - self.started - self.awaited
 
     # ---------- values ----------
 
@@ -237,14 +247,24 @@ class Run:
             return nxt
         flow_block = engine_module.FLOW_STEPS.get(node_type)
         if flow_block is not None:
-            await flow_block(self.engine, step, self.automation, self.event, self.results, self.dry, None, text)
+            began = self.clock()
+            try:
+                await flow_block(self.engine, step, self.automation, self.event, self.results, self.dry, None, text)
+            finally:
+                self.awaited += self.clock() - began
             return nxt
         if view is not self.event:
             problem = self.engine.wired_problem(step, view, self.automation)
             if problem:
                 self.results.append({"type": node_type, "label": model.STEPS[node_type]["label"], "ok": False, "result": problem[:300]})
                 raise engine_module.StepError(problem)
-        await self.engine.perform_step(step, self.automation, view, self.results, self.dry, text)
+        self.actions += 1
+        self.engine.acted(self, node_type)
+        began = self.clock()
+        try:
+            await self.engine.perform_step(step, self.automation, view, self.results, self.dry, text)
+        finally:
+            self.awaited += self.clock() - began
         for port, (_type, key) in graph.STEP_GIVES.get(node_type, {}).items():
             self.outputs[(node_id, port)] = view.objects.get(key)
         return nxt

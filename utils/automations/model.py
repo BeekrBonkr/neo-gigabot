@@ -30,15 +30,22 @@ from utils.numbers import is_digits
 
 SCHEMA_VERSION = 2
 
-# Limits, in one place so the owner can change them (not yet confirmed by the owner).
+# Limits, in one place so the owner can change them. The per-server count is
+# the owner's (2026-12-03); weights and budgets are the plan's proposed numbers.
 LIMITS: dict[str, int] = {
-    "automations_per_guild": 25,
+    "automations_per_guild": 5,
     "nodes_per_automation": 60,
+    "weight_per_automation": 100,   # node weights (graph.WEIGHTS) added up; publishing is refused over it, drafts may go over
+    "evaluations_per_run": 300,     # blocks run and values worked out in one run; going over pauses the automation
+    "actions_per_run": 25,          # blocks that act on Discord in one run; going over pauses the automation
+    "run_busy_seconds": 5,          # time one run keeps the bot busy (not counting waits on Discord); going over pauses it
+    "evaluations_per_minute_guild": 1500,  # all automations of one server together; going over fails the run
+    "guild_busy_ms_per_minute": 500,  # bot-wide guard: a server over this share of the bot's time has its runs skipped
     "steps_per_automation": 25,     # only for splitting migrated /autorole automations
     "chain_depth": 5,
     "runs_per_minute": 30,          # per automation, for runs the bot caused; going over pauses it (a loop)
     "runs_per_member_minute": 5,    # per automation and member, for runs a member caused; more are dropped quietly
-    "steps_per_minute_guild": 120,  # all automations of one server together
+    "actions_per_minute_guild": 120,  # Discord actions of all automations of one server together
     "runs_per_hour_guild": 500,
     "log_per_automation": 100,
     "name_length": 60,

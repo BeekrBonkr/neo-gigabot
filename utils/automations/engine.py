@@ -52,6 +52,10 @@ class StepError(Exception):
     """A step that could not be done, with a reason fit for the run log."""
 
 
+class Budget(StepError):
+    """A run went over one of its own budgets (the watchdog): the automation is paused."""
+
+
 class Stop(Exception):
     """The rest of the run is skipped (a Stop step)."""
 
@@ -286,6 +290,8 @@ class Limits:
         self.guild_steps: dict[int, deque] = {}
         self.guild_runs: dict[int, deque] = {}
         self.member_runs: dict[tuple, deque] = {}
+        self.guild_evaluations: dict[int, list[float]] = {}
+        self.busy_time: dict[int, list[float]] = {}
 
     @staticmethod
     def cooldown_key(automation: dict[str, Any], facts: dict[str, Any]) -> tuple | None:
@@ -339,12 +345,38 @@ class Limits:
                 self.member_runs = {k: v for k, v in self.member_runs.items() if v and v[-1] > self.clock() - 60}
         return None
 
-    def step_allowed(self, guild_id: int) -> bool:
-        steps = self._count(self.guild_steps, guild_id, 60)
-        if len(steps) >= model.LIMITS["steps_per_minute_guild"]:
+    def action_allowed(self, guild_id: int) -> bool:
+        actions = self._count(self.guild_steps, guild_id, 60)
+        if len(actions) >= model.LIMITS["actions_per_minute_guild"]:
             return False
-        steps.append(self.clock())
+        actions.append(self.clock())
         return True
+
+    def _minute(self, table: dict, key: Any) -> list[float]:
+        """[start, amount] for this key's current minute."""
+        now = self.clock()
+        window = table.get(key)
+        if window is None or now - window[0] >= 60:
+            window = table[key] = [now, 0.0]
+            if len(table) > 5000:
+                for old in [k for k, w in table.items() if now - w[0] >= 60]:
+                    del table[old]
+        return window
+
+    def add_evaluations(self, guild_id: int, amount: int) -> bool:
+        """Count a server's evaluations; False once it is over its minute's budget."""
+        window = self._minute(self.guild_evaluations, guild_id)
+        window[1] += amount
+        return window[1] <= model.LIMITS["evaluations_per_minute_guild"]
+
+    def add_busy(self, guild_id: int, seconds: float) -> None:
+        if seconds > 0:
+            self._minute(self.busy_time, guild_id)[1] += seconds
+
+    def guild_busy(self, guild_id: int) -> bool:
+        """This server's automations had their share of the bot's time this minute."""
+        window = self.busy_time.get(guild_id)
+        return bool(window) and self.clock() - window[0] < 60 and window[1] * 1000 > model.LIMITS["guild_busy_ms_per_minute"]
 
 
 class Text:
@@ -476,6 +508,8 @@ class Engine:
                 return self._log(automation, event, "paused", {"error": problem})
         if limited and member_id is not None and self.limits.member_throttled(automation, member_id):
             return None
+        if limited and not deciding and self.limits.guild_busy(event.guild_id):
+            return self._log(automation, event, "skipped", {"error": "This server's automations used their share of the bot's time this minute."})
         self.load_values(automation, event)
         run = flow.Run(self, automation, event, rule, dry=dry)
         passed, checks = (True, []) if skip_conditions else _only_if(run)
@@ -501,8 +535,16 @@ class Engine:
             status = "waiting"
         except Stop:
             pass
+        except Budget as exc:
+            status = "failed"
+            if not run.dry:
+                status = "paused"
+                await self._pause(run.automation, str(exc))
         except StepError:
             status = "failed"
+        finally:
+            if not run.dry and not unlimited(run.automation, run.event):
+                self.limits.add_busy(run.event.guild_id, run.busy())
         return self._log(run.automation, run.event, status, {**detail, "steps": run.results}, dry=run.dry)
 
     async def resume(self, automation: dict[str, Any], event: Event, saved: Any) -> dict[str, Any]:
@@ -549,9 +591,6 @@ class Engine:
         if dry:
             results.append({"type": step["type"], "label": label, "ok": True, "result": self.executor.describe(step, event, automation, text)})
             return
-        if not unlimited(automation, event) and not self.limits.step_allowed(event.guild_id):
-            results.append({"type": step["type"], "label": label, "ok": False, "result": "This server ran too many automation steps this minute."})
-            raise StepError("rate")
         running = hooks.RUNNING.set(event.depth)  # what the step sets off counts as the bot's own (hooks.py)
         try:
             done = await self.executor.perform(step, event, automation, text)
@@ -588,8 +627,34 @@ class Engine:
         finder = getattr(self.executor, "wired_problem", None)
         return finder(step, event, automation) if finder else None
 
+    # ---------- the watchdog ----------
+
+    @staticmethod
+    def _tripped(run: "flow.Run", message: str, error: type = None) -> None:
+        run.results.append({"type": "watchdog", "label": "Watchdog", "ok": False, "result": message})
+        raise (error or Budget)(message)
+
     def counted(self, run: "flow.Run") -> None:
-        """Called before each block; the watchdog's place (plan step 3)."""
+        """Called before each block: the run's budgets, then the server's."""
+        limit = model.LIMITS["evaluations_per_run"]
+        if run.evaluated > limit:
+            self._tripped(run, f"One run worked out more than {limit} blocks and values. Make the automation smaller.")
+        seconds = model.LIMITS["run_busy_seconds"]
+        if run.busy() > seconds:
+            self._tripped(run, f"One run kept the bot busy for more than {seconds} seconds. Make the automation smaller.")
+        if run.dry or unlimited(run.automation, run.event):
+            return
+        new, run.counted_evaluations = run.evaluated - run.counted_evaluations, run.evaluated
+        if not self.limits.add_evaluations(run.event.guild_id, new):
+            self._tripped(run, "Not done: this server's automations worked out too much this minute.", StepError)
+
+    def acted(self, run: "flow.Run", node_type: str) -> None:
+        """Called before each block that acts on Discord."""
+        limit = model.LIMITS["actions_per_run"]
+        if run.actions > limit:
+            self._tripped(run, f"One run did more than {limit} things on Discord. Make the automation smaller, or split it.")
+        if not run.dry and not unlimited(run.automation, run.event) and not self.limits.action_allowed(run.event.guild_id):
+            self._tripped(run, "Not done: this server's automations did too much on Discord this minute.", StepError)
 
     async def _pause(self, automation: dict[str, Any], reason: str) -> None:
         store.pause(self.storage_path, automation["id"], reason)

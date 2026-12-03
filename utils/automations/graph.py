@@ -191,6 +191,31 @@ def category_of(node_type: str) -> str:
     return CATEGORY_OF_GROUP.get(group, "Sensing" if kind == "reporter" else "Actions")
 
 
+# How heavy each node is (the plan's numbers): an automation's nodes may weigh
+# up to LIMITS["weight_per_automation"] together. Not listed: 1 for values and
+# conditions, 3 for a block that acts on Discord.
+WEIGHTS: dict[str, int] = {
+    "if": 1, "block_command": 1,
+    "wait": 2, "fire_signal": 2, "stop": 2, "set_variable": 2, "change_variable": 2,
+    "run_automation": 5, "run_command": 5, "lock": 5, "unlock": 5, "slowmode": 5, "create_thread": 5,
+    "rename_channel": 8,
+    "purge": 15,
+}
+
+
+def weight_of(node_type: str) -> int:
+    if node_type in TRIGGERS:
+        return 0
+    if node_type in WEIGHTS:
+        return WEIGHTS[node_type]
+    return 3 if kind_of(node_type) == "block" else 1
+
+
+def weight(rule: Any) -> int:
+    """What a rule's nodes weigh together."""
+    return sum(weight_of(n.get("type")) for n in nodes_of(rule))
+
+
 def node_catalog() -> dict[str, dict[str, Any]]:
     """Every node type with its sockets, for the website's editor and toolbox."""
     out = {}
@@ -201,6 +226,7 @@ def node_catalog() -> dict[str, dict[str, Any]]:
             "label": spec["label"], "help": spec.get("help", ""), "fields": spec["fields"],
             "inputs": inputs_of(node_type, {"inputs": GATE_INPUTS}), "outputs": outputs_of(node_type),
             "variadic": bool(spec.get("variadic")),
+            "weight": weight_of(node_type),
         }
     return out
 
@@ -467,6 +493,10 @@ def check(rule: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
             problems.add("Not connected: this value goes nowhere.", node["id"], level="warning")
     if not any(n["id"] in reached for n in blocks):
         problems.add("Add at least one block and wire it to the event.", EVENT_ID, "next")
+    total = sum(weight_of(n["type"]) for n in nodes)
+    if total > LIMITS["weight_per_automation"]:
+        problems.add(f"This automation weighs {total}, and the most is {LIMITS['weight_per_automation']}. "
+                     "Take some blocks out, or split it into two automations.", None, "weight")
 
     # cooldown and the rest, as in version 1
     cooldown = rule.get("cooldown") if isinstance(rule.get("cooldown"), dict) else {}
