@@ -190,13 +190,14 @@ def test_a_forwarded_banned_word_is_caught(storage, monkeypatch):
     assert asyncio.run(cog.check(message)) == "words" and deleted == [True]
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-3: banned words are matched on raw text, so lookalike letters or a zero-width space get past")
 def test_banned_words_survive_lookalike_letters_and_invisible_characters(storage, monkeypatch):
     cog = _automod(storage, monkeypatch)
     update_guild_settings(storage, 1, {"automod_words_action": "delete", "automod_banned_words": "slur"})
     for disguised in ("ѕlur", "s​lur", "ｓｌｕｒ"):   # Cyrillic s, zero-width space, fullwidth
         message, deleted, _ = _msg(storage, disguised)
         assert asyncio.run(cog.check(message)) == "words", disguised
+    message, deleted, _ = _msg(storage, "slurp your soup")       # still whole words only
+    assert asyncio.run(cog.check(message)) is None and deleted == []
 
 
 @pytest.mark.xfail(strict=True, reason="F-22: no on_raw_message_edit, so edits to uncached messages are never checked")

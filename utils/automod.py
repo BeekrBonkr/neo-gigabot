@@ -9,10 +9,12 @@ from __future__ import annotations
 import hashlib
 import re
 import time
+import unicodedata
 from collections import deque
 from typing import Any, Iterable, NamedTuple
 
 from utils.scamlinks import ScamList, domains_in, parse_domain_list
+from utils.scamposts import _LOOKALIKES
 
 INVITE_PATTERN = re.compile(r"(?:discord(?:app)?\.com/invite|discord\.gg|discord\.me|dsc\.gg)/[\w-]+", re.IGNORECASE)
 SPAM_WINDOW_SECONDS = 8.0
@@ -30,9 +32,20 @@ RULE_LABELS = {
 }
 
 
+def fold(text: str) -> str:
+    """Text as the banned-word rule compares it: fullwidth and other
+    compatibility forms made plain (NFKC), invisible format characters such
+    as zero-width spaces taken out, case folded, and letters from other
+    alphabets that look like Latin ones turned into those."""
+    text = unicodedata.normalize("NFKC", text or "")
+    text = "".join(char for char in text if unicodedata.category(char) != "Cf")
+    return text.casefold().translate(_LOOKALIKES)
+
+
 def banned_words(raw: str) -> list[str]:
-    """The banned word list as entered (commas or new lines), lowercased."""
-    return [word for word in (part.strip().lower() for part in re.split(r"[,\n]", raw or "")) if word]
+    """The banned word list as entered (commas or new lines), folded the way
+    messages are (see fold)."""
+    return [word for word in (fold(part.strip()) for part in re.split(r"[,\n]", raw or "")) if word]
 
 
 def word_pattern(words: list[str]) -> re.Pattern[str] | None:
@@ -74,7 +87,7 @@ def content_violation(content: str, mention_count: int, settings: dict[str, Any]
         return "invites"
     if rule_action(settings, "words") != "off":
         pattern = word_pattern(banned_words(str(settings.get("automod_banned_words", ""))))
-        if pattern is not None and pattern.search(content or ""):
+        if pattern is not None and pattern.search(fold(content)):
             return "words"
     if rule_action(settings, "mentions") != "off" and mention_count >= int(settings.get("automod_mention_limit", 6) or 6):
         return "mentions"
