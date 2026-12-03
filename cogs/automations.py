@@ -273,6 +273,22 @@ class DiscordExecutor:
         else:
             self._renames.setdefault(channel.id, []).append(time.monotonic())
 
+    async def restore_message(self, event: Event, channel_id: int | None, message_id: int) -> Any:
+        """A message a run had before its Wait, fetched again; None if it is gone
+        or can't be read (audit 3 F-125)."""
+        guild = event.objects.get("guild") or self.bot.get_guild(event.guild_id)
+        channel = None
+        if channel_id is not None:
+            channel = (guild.get_channel(channel_id) or guild.get_thread(channel_id)) if guild is not None else None
+            if channel is None and hasattr(self.bot, "get_partial_messageable"):
+                channel = self.bot.get_partial_messageable(channel_id)  # a DM the run sent
+        if channel is None or not hasattr(channel, "fetch_message"):
+            return None
+        try:
+            return await channel.fetch_message(message_id)
+        except (discord.HTTPException, ValueError):
+            return None
+
     def editor_problem(self, automation: dict[str, Any], event: Event) -> str | None:
         guild = event.objects.get("guild") or self.bot.get_guild(event.guild_id)
         if guild is None:

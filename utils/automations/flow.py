@@ -390,6 +390,17 @@ class Run:
         return dataclasses.replace(self.event, objects=objects or dict(self.event.objects), facts=facts or self.event.facts,
                                    values={**self.event.values, **values} if values else self.event.values)
 
+    def _saved_outputs(self) -> list[dict[str, Any]]:
+        """The messages earlier blocks gave, as ids, so wires from them still
+        work after a Wait (audit 3 F-125)."""
+        saved = []
+        for (node_id, port), value in self.outputs.items():
+            message_id = getattr(value, "id", None)
+            channel_id = getattr(getattr(value, "channel", None), "id", None)
+            if message_id is not None:
+                saved.append({"node": node_id, "port": port, "message": str(message_id), "channel": str(channel_id or "")})
+        return saved[:20]
+
     async def _wait(self, step: dict[str, Any], nxt: str | None, stack: list[str | None]) -> None:
         from utils.automations import engine as engine_module, store
         from utils.automations.variables import ago
@@ -401,7 +412,7 @@ class Run:
         if nxt is None and not any(stack):
             self.results.append({"type": "wait", "label": "Wait", "ok": True, "result": "Nothing comes after this wait"})
             return
-        resume = {"v": graph.VERSION, "at": nxt, "stack": list(stack)}
+        resume = {"v": graph.VERSION, "at": nxt, "stack": list(stack), "outputs": self._saved_outputs()}
         try:
             store.add_pending(self.engine.storage_path, self.automation, self.engine.now() + engine_module.timedelta(seconds=seconds), resume,
                               engine_module.snapshot(self.event))

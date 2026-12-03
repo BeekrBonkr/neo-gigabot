@@ -129,7 +129,6 @@ class Recorder(FakeExecutor):
         return "ok"
 
 
-@pytest.mark.xfail(strict=True, reason="ENG-4: after a Wait, a wired 'Sent message' (and the Event's message) is gone")
 def test_edit_after_a_wait_still_has_the_sent_message(storage):
     executor = Recorder()
     engine = make_engine(storage, executor)

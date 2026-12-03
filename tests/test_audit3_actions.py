@@ -344,3 +344,19 @@ def test_the_bots_own_nickname_and_role_changes_dont_restart_automations(storage
     before.premium_since = after.premium_since = None
     asyncio.run(cog.on_member_update(before, after))
     assert seen == [("nickname_changed", True)]
+
+
+def test_a_message_from_before_a_wait_is_fetched_again_or_left_empty(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    cog = Automations(bot)
+    event = build_event("member_join", guild, member=sam)
+
+    async def fetch(message_id):
+        if message_id == 5:
+            return NS(id=5, channel=channel)
+        raise discord.NotFound(NS(status=404, reason="Not Found"), "Unknown Message")
+
+    channel.fetch_message = fetch
+    found = asyncio.run(cog.executor.restore_message(event, channel.id, 5))
+    gone = asyncio.run(cog.executor.restore_message(event, channel.id, 6))
+    assert found.id == 5 and gone is None

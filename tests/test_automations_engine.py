@@ -39,6 +39,11 @@ class FakeExecutor:
     def editor_problem(self, automation, event):
         return self.problem
 
+    async def restore_message(self, event, channel_id, message_id):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(id=message_id, channel=SimpleNamespace(id=channel_id) if channel_id else None)
+
     async def paused(self, automation, reason):
         self.pauses.append(reason)
 

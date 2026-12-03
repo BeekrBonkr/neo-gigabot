@@ -590,7 +590,28 @@ class Engine:
         run = flow.Run(self, automation, event, rule, dry=False)
         if at is None and not stack:
             at = run.flow_out.get((graph.EVENT_ID, "next"))
+        await self._restore_messages(run, event, saved.get("outputs") if isinstance(saved, dict) else None)
         return await self._go(run, at, stack, {"resumed": True})
+
+    async def _restore_messages(self, run: "flow.Run", event: Event, outputs: Any) -> None:
+        """Look up again the messages a run had before its Wait: what earlier
+        blocks sent, and the event's own message (audit 3 F-125). One that was
+        deleted meanwhile stays empty, and the block that wants it says so."""
+        restore = getattr(self.executor, "restore_message", None)
+        if restore is None:
+            return
+        for saved in outputs if isinstance(outputs, list) else []:
+            if not isinstance(saved, dict) or not str(saved.get("message", "")).isdigit():
+                continue
+            channel = str(saved.get("channel") or "")
+            message = await restore(event, int(channel) if channel.isdigit() else None, int(saved["message"]))
+            if message is not None:
+                run.outputs[(str(saved.get("node")), str(saved.get("port")))] = message
+        if event.objects.get("message") is None and str(event.objects.get("message_id") or "").isdigit():
+            channel = getattr(event.objects.get("channel"), "id", None)
+            message = await restore(event, channel, int(event.objects["message_id"]))
+            if message is not None:
+                event.objects["message"] = message
 
     def load_values(self, automation: dict[str, Any], event: Event) -> None:
         """Variables, for text ({var.x}, {member.var.x}, {local.x}), conditions
