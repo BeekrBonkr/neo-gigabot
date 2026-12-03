@@ -105,7 +105,9 @@ class NewsletterSender:
         user = self.bot.get_user(user_id) or await self.bot.fetch_user(user_id)
         if user.bot:
             raise ValueError("bot account")
-        await user.send(embed=embed, view=NewsletterView(self.storage))
+        view = NewsletterView(self.storage)
+        view.stop()  # the persistent registration (bot.add_view) answers its buttons; a live copy per message would never be released
+        await user.send(embed=embed, view=view)
 
     async def send_test(self, title: str, body: str, user_id: int) -> None:
         await self._dm(user_id, build_embed(title, body, self._bot_name(), test=True))
@@ -129,6 +131,8 @@ class NewsletterSender:
             return
         embed = build_embed(send["title"], send["body"], self._bot_name())
         pauses = 0
+        if store.settle_interrupted_deliveries(self.storage, send_id):
+            log.warning("Newsletter %s: a DM was in flight when the send stopped; it is not sent again", send_id)
         try:
             for user_id in store.pending_user_ids(self.storage, send_id):
                 if self._cancel:
@@ -139,6 +143,9 @@ class NewsletterSender:
                     store.mark_delivery(self.storage, send_id, user_id, "skipped", "Unsubscribed")
                     continue
                 while True:
+                    # Marked before the DM goes out: if the bot stops before it is marked
+                    # sent, a resume skips it instead of sending it twice (at most one missed).
+                    store.mark_delivery(self.storage, send_id, user_id, "sending")
                     try:
                         await self._dm(user_id, embed)
                         store.mark_delivery(self.storage, send_id, user_id, "sent")
@@ -151,6 +158,7 @@ class NewsletterSender:
                             pauses += 1
                             self.note = f"Discord asked to slow down; paused for {TOO_FAST_PAUSE_SECONDS // 60} minutes"
                             log.warning("Newsletter %s: opening DMs too fast, pausing (%s/%s)", send_id, pauses, TOO_FAST_MAX_PAUSES)
+                            store.mark_delivery(self.storage, send_id, user_id, "pending")  # refused, so not sent: a resume may try it
                             await asyncio.sleep(TOO_FAST_PAUSE_SECONDS)
                             self.note = ""
                             if self._cancel:
@@ -159,6 +167,7 @@ class NewsletterSender:
                         if exc.code == OPENING_DMS_TOO_FAST:
                             # Still refused after several long pauses: stop rather than keep pushing.
                             self.note = "Stopped: Discord kept refusing new DMs. Resume later."
+                            store.mark_delivery(self.storage, send_id, user_id, "pending")
                             store.set_state(self.storage, send_id, "interrupted")
                             return
                         store.mark_delivery(self.storage, send_id, user_id, "failed", f"Discord error {exc.status}")

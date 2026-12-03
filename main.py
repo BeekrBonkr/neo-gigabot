@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import sys
 from pathlib import Path
 
 import aiohttp
@@ -11,7 +12,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from utils import user_app
+from utils import error_alerts, user_app
 from utils.automations import hooks as automation_hooks
 from utils.command_log import record_command
 from utils.config import load_config
@@ -54,6 +55,7 @@ COGS = [
     "cogs.rolemenus",
     "cogs.starboard",
     "cogs.automations",
+    "cogs.upkeep",
     "cogs.owner",
     "cogs.panel_bridge",
 ]
@@ -295,6 +297,14 @@ class GigaBot(commands.Bot):
             self.user.id if self.user else "unknown",
         )
 
+    async def on_error(self, event_method: str, /, *args, **kwargs) -> None:
+        """A listener raised. Logged under its own name, so the owner's panel
+        alert says which one (utils/error_alerts.py), and written to the
+        events log next to the command log."""
+        error = sys.exc_info()[1]
+        logging.getLogger(f"listener.{event_method}").exception("Unhandled error in %s", event_method)
+        error_alerts.record_event_error(self.storage_path, event_method, error)
+
     async def on_app_command_completion(
         self,
         interaction: discord.Interaction,
@@ -376,7 +386,8 @@ class GigaBot(commands.Bot):
         # command log and the logs show the actual exception type (e.g.
         # "ValueError") instead of "CommandInvokeError" for every single bug.
         original = getattr(error, "original", error)
-        self.logger.exception("Unhandled app command error", exc_info=original)
+        # extra: the command log and the panel's error spike rule cover these, not the error alerts
+        self.logger.exception("Unhandled app command error", exc_info=original, extra={"alert": False})
         await record_command(self.storage_path, interaction, command, status="ERROR", error=type(original).__name__)
         await self.embeds.error_interaction(
             interaction,
@@ -392,6 +403,7 @@ async def main() -> None:
         level=getattr(logging, config.log_level.upper(), logging.INFO),
         format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
     )
+    error_alerts.install()
 
     bot = GigaBot()
     async with bot:

@@ -140,7 +140,9 @@ class Verification(commands.Cog):
             return
         embed = self.bot.embeds.info_embed("✅ Verification", str(settings.get("verify_message") or "Press the button below to verify."))
         try:
-            await target.send(embed=embed, view=VerifyView(self))
+            view = VerifyView(self)
+            view.stop()  # the persistent registration (bot.add_view) answers its buttons; a live copy per message would never be released
+            await target.send(embed=embed, view=view)
         except (discord.HTTPException, AttributeError):
             await self.bot.embeds.error_interaction(interaction, "Could Not Post", "I can't send messages in that channel.", ephemeral=True)
             return

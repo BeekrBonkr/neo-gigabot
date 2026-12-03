@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from utils.db import connect
+from utils.db import connect, load_json
 
 MAX_SUGGESTION_LENGTH = 1000
 STATUSES = ("open", "approved", "denied")
@@ -39,7 +39,7 @@ def ensure_table(storage_path: Path) -> None:
 
 def _row(row) -> dict[str, Any]:
     record = dict(row)
-    record["votes"] = {str(k): int(v) for k, v in json.loads(record["votes"]).items()}
+    record["votes"] = {str(k): int(v) for k, v in load_json(record["votes"], {}, what=f"suggestion {record.get('id')} votes").items()}
     return record
 
 

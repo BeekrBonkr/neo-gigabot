@@ -15,8 +15,27 @@ if [ ! -x ".venv/bin/python3" ]; then
     exit 1
 fi
 
+REQUIRED_KEYS=(DISCORD_TOKEN OWNER_ID)
+
 if [ ! -f ".env" ]; then
-    echo "error: .env not found. Copy .env.example to .env and fill in DISCORD_TOKEN." >&2
+    echo "error: .env not found. Copy .env.example to .env and fill in ${REQUIRED_KEYS[*]}." >&2
+    exit 1
+fi
+
+# Every required key must have a real value, from the environment or from .env
+# (empty or still the "your_..." placeholder from .env.example does not count).
+missing=()
+for key in "${REQUIRED_KEYS[@]}"; do
+    value="${!key:-}"
+    if [ -z "$value" ]; then
+        value="$(grep -E "^[[:space:]]*${key}[[:space:]]*=" .env | tail -n 1 | cut -d= -f2- | tr -d "\"' " || true)"
+    fi
+    case "$value" in
+        "" | your_*) missing+=("$key") ;;
+    esac
+done
+if [ "${#missing[@]}" -gt 0 ]; then
+    echo "error: fill in ${missing[*]} in .env (see .env.example for what each one is)." >&2
     exit 1
 fi
 

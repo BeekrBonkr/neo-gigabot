@@ -46,6 +46,9 @@ from utils import forms as forms_store
 from utils import cases as case_store
 from utils import command_dates
 from utils import command_examples
+from utils import error_alerts
+from utils import loglevel
+from utils import restart
 from utils import samples
 from utils import user_app
 from utils import newsletter as newsletter_store
@@ -388,6 +391,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         r.add_post("/v1/actions/avatar", self.h_avatar)
         r.add_post("/v1/actions/restart", self.h_restart)
         r.add_post("/v1/notify", self.h_notify)
+        r.add_post("/v1/errors/take", self.h_errors_take)
         r.add_get("/v1/announce/channel/{channel_id}", self.h_announce_channel)
         r.add_post("/v1/announce", self.h_announce)
         r.add_post("/v1/data/{kind}/delete", self.h_data_delete)
@@ -1351,7 +1355,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
                 except Exception:  # noqa: BLE001
                     log.exception("Panel bridge self-reload failed")
 
-            asyncio.create_task(_later())
+            restart.keep(_later())
             return web.json_response({"ok": True, "deferred": True})
         try:
             await self.bot.reload_extension(extension)
@@ -1372,10 +1376,9 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         level = str(body.get("level", "")).upper()
         if level not in LOG_LEVELS:
             raise BridgeError(400, "Unknown log level.")
-        root = logging.getLogger()
-        previous = logging.getLevelName(root.getEffectiveLevel())
-        root.setLevel(level)
-        return web.json_response({"ok": True, "previous": previous, "level": level})
+        previous = loglevel.set_level(level)
+        reverts = loglevel.DEBUG_MINUTES * 60 if level == "DEBUG" else None
+        return web.json_response({"ok": True, "previous": previous, "level": level, "reverts_in_seconds": reverts})
 
     async def h_presence(self, request: web.Request) -> web.Response:
         body = await self._json(request)
@@ -1407,18 +1410,13 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
 
     async def h_restart(self, request: web.Request) -> web.Response:
         log.info("Restart requested by owner via web panel")
-
-        async def _shutdown() -> None:
-            await asyncio.sleep(0.5)  # let the HTTP response go out first
-            try:
-                await self.bot.close()
-            finally:
-                # Same as /owner restart: the unit uses Restart=on-failure, so
-                # exit non-zero to make systemd bring the bot back.
-                os._exit(1)
-
-        asyncio.create_task(_shutdown())
+        restart.restart(self.bot)  # after a moment, so the HTTP response goes out first
         return web.json_response({"ok": True})
+
+    async def h_errors_take(self, request: web.Request) -> web.Response:
+        """Errors outside slash commands that are due for an owner alert: each
+        kind at most once an hour, with a count (utils/error_alerts.py)."""
+        return web.json_response({"errors": error_alerts.HANDLER.take()})
 
     async def h_notify(self, request: web.Request) -> web.Response:
         """DM the owner an alert embed on the panel's behalf."""

@@ -4,7 +4,6 @@ import asyncio
 import io
 import json
 import logging
-import os
 import platform
 import time
 from datetime import timedelta
@@ -18,9 +17,12 @@ from utils.command_log import log_path_for_date, parse_day, parse_entry, summari
 from utils import scamflags
 from utils import scamlinks
 from utils import scamposts
-from utils.db import backup_database
+from utils.db import backup_database, list_snapshots, restore_database
 from utils.migration import default_legacy_path, migrate_all
 from utils.settings import get_guild_settings, guild_settings_exists
+from utils import loglevel
+from utils import restart as restarting
+from utils.storage import clear_caches
 
 LOGGER = logging.getLogger(__name__)
 
@@ -404,6 +406,30 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
                 )
             )
 
+    @app_commands.command(name="restore", description="Put a snapshot from storage/backups back in place of its database.")
+    @app_commands.describe(snapshot="The snapshot to restore (settings-... or scam-...)")
+    async def restore(self, interaction: discord.Interaction, snapshot: str) -> None:
+        await interaction.response.defer(thinking=True, ephemeral=True)
+        try:
+            safety = await asyncio.to_thread(restore_database, self.bot.storage_path, snapshot)
+        except (ValueError, OSError) as exc:
+            await interaction.followup.send(embed=self.bot.embeds.error_embed("Restore Failed", str(exc)))
+            return
+        clear_caches()  # or the next save in each server writes the old cached values back
+        LOGGER.warning("Owner restored %s (the database before it is saved as %s)", snapshot, safety.name)
+        await interaction.followup.send(
+            embed=self.bot.embeds.success_embed(
+                "Snapshot Restored",
+                f"`{snapshot}` is back in place and the bot now uses it. The database as it was a moment ago "
+                f"is saved as `{safety.name}`, so you can restore that to undo this.",
+            )
+        )
+
+    @restore.autocomplete("snapshot")
+    async def restore_autocomplete(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+        names = [path.name for path in list_snapshots(self.bot.storage_path)]
+        return [app_commands.Choice(name=name, value=name) for name in names if current.lower() in name.lower()][:25]
+
     @app_commands.command(name="settings", description="Dump a server's stored settings as JSON.")
     @app_commands.describe(server_id="The server's ID")
     async def settings_dump(self, interaction: discord.Interaction, server_id: str) -> None:
@@ -451,13 +477,15 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
     @app_commands.describe(level="New level for the root logger")
     @app_commands.choices(level=LOG_LEVEL_CHOICES)
     async def loglevel(self, interaction: discord.Interaction, level: app_commands.Choice[str]) -> None:
-        root = logging.getLogger()
-        previous = logging.getLevelName(root.getEffectiveLevel())
-        root.setLevel(level.value)
+        previous = loglevel.set_level(level.value)
+        debug = (
+            f" DEBUG turns back to INFO after {loglevel.DEBUG_MINUTES} minutes, and Discord's gateway and HTTP logs stay at INFO."
+            if level.value == "DEBUG" else ""
+        )
         await self.bot.embeds.success_interaction(
             interaction,
             "Log Level Changed",
-            f"`{previous}` → `{level.value}`. This resets to the `.env` LOG_LEVEL on restart.",
+            f"`{previous}` → `{level.value}`. This resets to the `.env` LOG_LEVEL on restart.{debug}",
             ephemeral=True,
         )
 
@@ -467,17 +495,7 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
             interaction, "Restarting", "Shutting down now - back in a few seconds.", ephemeral=True
         )
         self.bot.logger.info("Restart requested by owner via /owner restart")
-
-        async def _shutdown() -> None:
-            await asyncio.sleep(0.5)  # let the confirmation reach Discord first
-            try:
-                await self.bot.close()  # graceful: voice disconnects, session close
-            finally:
-                # The unit uses Restart=on-failure, so a clean exit(0) would
-                # stay down; exit non-zero to make systemd bring us back.
-                os._exit(1)
-
-        asyncio.create_task(_shutdown())
+        restarting.restart(self.bot)
 
     servers = app_commands.Group(name="servers", description="Inspect or leave servers this bot is in.")
 

@@ -98,7 +98,9 @@ class Suggestions(commands.Cog):
             return
         suggestion = store.create(self.bot.storage_path, interaction.guild.id, interaction.user.id, idea)
         try:
-            message = await channel.send(embed=build_embed(suggestion, interaction.user), view=SuggestionView(self))
+            view = SuggestionView(self)
+            view.stop()  # the persistent registration (bot.add_view) answers its buttons; a live copy per message would never be released
+            message = await channel.send(embed=build_embed(suggestion, interaction.user), view=view)
         except discord.HTTPException:
             store.delete(self.bot.storage_path, suggestion["id"])
             await self.bot.embeds.error_interaction(interaction, "Could Not Post", f"I can't send messages in {channel.mention}.", ephemeral=True)
@@ -130,7 +132,9 @@ class Suggestions(commands.Cog):
         if channel is not None and suggestion["message_id"]:
             try:
                 message = await channel.fetch_message(suggestion["message_id"])
-                await message.edit(embed=build_embed(suggestion, self.bot.get_user(suggestion["author_id"])), view=SuggestionView(self, closed=True))
+                view = SuggestionView(self, closed=True)
+                view.stop()  # disabled buttons: nothing to answer, so no live copy is kept
+                await message.edit(embed=build_embed(suggestion, self.bot.get_user(suggestion["author_id"])), view=view)
                 updated = True
             except discord.HTTPException:
                 pass

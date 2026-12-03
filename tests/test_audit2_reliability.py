@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -26,7 +27,7 @@ from utils import settings as settings_module
 from utils.command_log import format_entry, parse_entry, record_command, log_path_for_date
 from utils.newsletter_sender import NewsletterSender, NewsletterView
 from utils.settings import clear_settings_caches, get_guild_settings, update_guild_settings
-from utils.storage import ensure_storage_layout
+from utils.storage import clear_caches, ensure_storage_layout
 from utils.ticket_names import Renamer
 
 TOKEN = "t" * 40
@@ -57,7 +58,6 @@ def test_storage_layout_starts_cleanly_and_brings_old_rows_up_to_date(storage):
     assert {"guild_settings", "playlists", "warnings", "reaction_roles", "tempbans", "starboard_posts"} <= tables
 
 
-@pytest.mark.xfail(strict=True, reason="F-33/REL: one corrupt guild_settings row stops the bot from starting (setup_hook)")
 def test_one_corrupt_settings_row_does_not_stop_startup(storage):
     ensure_storage_layout(storage)
     update_guild_settings(storage, 1, {"listen_to_bots": True})
@@ -93,14 +93,15 @@ def test_a_panel_save_does_not_revert_a_change_made_in_discord_meanwhile(storage
     assert saved["warn_threshold"] == 3  # reverted to 0 today
 
 
-@pytest.mark.xfail(strict=True, reason="REL-6: update_guild_settings is an unlocked read-modify-write; concurrent callers lose updates")
 def test_concurrent_updates_from_two_threads_both_land(storage, monkeypatch):
     update_guild_settings(storage, GUILD, {})
-    barrier = threading.Barrier(2, timeout=5)
     original = settings_module.apply_patch
 
     def apply_patch_after_both_have_read(current, patch):
-        barrier.wait()  # both callers have read the blob before either writes it
+        # Without a lock both callers read the blob during this pause, before either
+        # writes it, and one patch is lost. (The audit's version waited on a barrier
+        # for both to have read, which a correct lock can never satisfy.)
+        time.sleep(0.3)
         return original(current, patch)
 
     monkeypatch.setattr(settings_module, "apply_patch", apply_patch_after_both_have_read)
@@ -149,12 +150,14 @@ def test_backup_then_restore_into_a_fresh_install_round_trips(storage, tmp_path)
     assert restored["warn_threshold"] == 3 and restored["bot_channels"] == [111]
 
 
-@pytest.mark.xfail(strict=True, reason="REL-3: a restore while the bot runs is invisible to it and is undone by its cache on the next save")
 def test_a_restore_while_running_is_what_the_bot_then_uses(storage):
     update_guild_settings(storage, GUILD, {"warn_threshold": 3})
     snapshot = db_module.backup_database(storage)
     update_guild_settings(storage, GUILD, {"warn_threshold": 9, "bot_channels": [222]})
-    _restore(snapshot, storage)  # no restore command exists: done by hand while the bot is up
+    # what /owner restore does while the bot is up (F-105): restore, then drop the caches
+    db_module.restore_database(storage, snapshot.name)
+    clear_caches()
+    assert get_guild_settings(storage, GUILD)["warn_threshold"] == 3  # without a clear_settings_caches() of the test's own
     update_guild_settings(storage, GUILD, {"music_default_volume": 70})  # any later save in that server
     clear_settings_caches()
     after = get_guild_settings(storage, GUILD)
@@ -181,7 +184,6 @@ def test_record_command_appends_one_parsable_line_per_command(storage):
     assert entries[0]["options"] == "[text=hello]" and entries[1]["status"] == "ERROR" and entries[1]["guild"] == "DM"
 
 
-@pytest.mark.xfail(strict=True, reason="F-35/REL: a typed option with a newline writes a forged command log entry")
 def test_a_typed_newline_cannot_forge_a_second_log_entry():
     forged = "hi\n2026-12-03 00:00:00 UTC | guild=Big Server (1) channel=#mods (2) | user=owner (1) | command=/ban | status=ERROR | error=Forged"
     line = format_entry(_interaction(text=forged), NS(qualified_name="say"))
@@ -229,7 +231,6 @@ def test_a_restart_marks_a_running_newsletter_interrupted_so_it_can_resume(stora
 
 # ---------- in-memory growth ----------
 
-@pytest.mark.xfail(strict=True, reason="REL-5: every newsletter DM leaves its persistent view in discord.py's view store for the life of the process")
 def test_newsletter_dms_do_not_pile_up_in_the_view_store(storage, monkeypatch):
     monkeypatch.setattr(sender_module, "SECONDS_BETWEEN_DMS", 0)
     view_store = ViewStore(NS())

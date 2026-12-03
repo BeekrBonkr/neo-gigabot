@@ -19,7 +19,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from utils.db import connect, write_transaction
+from utils.db import connect, load_json, write_transaction
 
 MAX_FORMS_PER_GUILD = 20
 MAX_QUESTIONS = 30
@@ -508,8 +508,8 @@ def clean_answers(items: list[dict[str, Any]], answers: Any, names: Names | None
 
 def _form(row) -> dict[str, Any]:
     form = dict(row)
-    form["items"] = json.loads(form["items"])
-    form["options"] = {**DEFAULT_OPTIONS, **json.loads(form["options"])}
+    form["items"] = load_json(form["items"], [], what=f"form {form.get('id')} questions")
+    form["options"] = {**DEFAULT_OPTIONS, **load_json(form["options"], {}, what=f"form {form.get('id')} options")}
     return form
 
 

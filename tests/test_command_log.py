@@ -123,3 +123,36 @@ def test_the_days_summary_groups_personal_app_use(storage: Path) -> None:
         encoding="utf-8",
     )
     assert dict(summarize_log(path).by_guild) == {"Personal app (servers without the bot)": 2, "Personal app (private chats)": 1, "DM": 1}
+
+
+# ---------- F-35: typed values stay on one line, and logs rotate while running ----------
+
+def test_typed_values_cannot_break_a_line_or_fake_a_field() -> None:
+    from types import SimpleNamespace as NS
+
+    from utils.command_log import format_entry, one_line
+
+    assert one_line("a\nb\r\tc") == "a\\nb\\r c"
+    assert one_line("x | status=OK") == "x / status=OK"
+    assert one_line("bell\x07") == "bell\\x07"
+    interaction = NS(guild=None, context=NS(private_channel=False), user=NS(id=1), channel=None, channel_id=None,
+                     namespace=NS(text="hi | status=ERROR | error=Forged"))
+    line = format_entry(interaction, NS(qualified_name="say"), status="INVALID_VALUE", error="bad\nvalue")
+    entry = parse_entry(line)
+    assert "\n" not in line and entry["status"] == "INVALID_VALUE" and entry["error"] == "bad\\nvalue"
+    assert entry["options"] == "[text=hi / status=ERROR / error=Forged]"
+
+
+def test_the_upkeep_cog_rotates_logs_while_the_bot_runs(storage: Path) -> None:
+    import asyncio
+    from types import SimpleNamespace as NS
+
+    from cogs.upkeep import Upkeep
+
+    logs = storage / "logs"
+    logs.mkdir()
+    old = logs / (date.today() - timedelta(days=40)).strftime(LOG_FILENAME_FORMAT)
+    old.write_text("x\n")
+    cog = Upkeep(NS(storage_path=storage, guilds=[]))
+    asyncio.run(cog._rotate_logs.coro(cog))
+    assert not old.exists()
