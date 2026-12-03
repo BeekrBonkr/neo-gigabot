@@ -99,7 +99,6 @@ def test_switching_on_checks_whoever_switches_it_on(storage):
     run(storage, scenario)
 
 
-@pytest.mark.xfail(strict=True, reason="EDT-3: post_button skips the poster's own permission check that toggle has (F-85 class)")
 def test_posting_a_button_checks_whoever_posts_it(storage):
     async def scenario(w, get, post):
         status, reply = await post(user_id=ADMIN, action="save", name="Clean", rule=PURGE_BUTTON, confirmed=True)

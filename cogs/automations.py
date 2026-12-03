@@ -215,6 +215,11 @@ async def post_button(automation: dict[str, Any], guild: Any, channel: Any, edit
         missing = access.missing_in_channel(channel, editor, ("send_messages",))
         if missing:
             raise StepError(f"You need {', '.join(missing)} in #{channel.name} to post the button there.")
+        # Anyone may press it, and it runs with the publisher's rights, so whoever
+        # posts it must be able to do what it does themselves (audit F-85, audit 3 F-117).
+        problems = access.editor_problems(guild, editor, automation["rule"])
+        if problems:
+            raise StepError(f"You can't post this button: {problems[0]}")
     permissions = channel.permissions_for(guild.me) if guild.me else discord.Permissions.none()
     if not (permissions.view_channel and permissions.send_messages):
         raise StepError(f"The bot can't post in #{channel.name}.")
