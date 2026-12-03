@@ -27,6 +27,7 @@ import random
 import re
 import time
 from collections import deque
+from pathlib import Path
 from typing import Any
 
 import discord
@@ -515,6 +516,9 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
                     "giphy": bool(getattr(config, "giphy_enabled", False)),
                 },
                 "owner_id": str(config.owner_id),
+                # so a panel can tell it is talking to the bot whose data it reads (F-52)
+                "storage_path": str(Path(bot.storage_path).resolve()),
+                "beta": bool(getattr(config, "beta", False)),
                 "invite_url": self._invite_url(),
                 "support_invite": getattr(config, "support_server_invite", "") or "",
                 "time": time.time(),

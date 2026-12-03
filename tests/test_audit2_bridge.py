@@ -274,3 +274,19 @@ def test_a_closed_stream_frees_its_slot_at_once(storage, monkeypatch):
             return False
 
     assert asyncio.run(run())
+
+
+def test_status_names_the_storage_path_and_the_build(storage):
+    # F-52: a panel compares these with its own BOT_DIR and PANEL_BETA.
+    cog = _world(storage)
+    cog.bot.latency, cog.bot.start_time, cog.bot.users, cog.bot.extensions, cog.bot.activity = 0.05, None, [], {}, None
+    cog.bot.is_ready = lambda: True
+    cog.bot.config = NS(owner_id=OWNER, beta=True, weather_enabled=False, giphy_enabled=False, support_server_invite="")
+    cog.bot.application_id = None
+    cog.bot.user = NS(id=999, display_avatar=None, __str__=None)
+
+    async def body(client):
+        return await (await client.get("/v1/status", headers=AUTH)).json()
+
+    status = _run(cog, body)
+    assert status["storage_path"] == str(storage.resolve()) and status["beta"] is True
