@@ -38,6 +38,19 @@ CHANNEL_NEEDS: dict[str, dict[str, tuple[str, ...]]] = {
 }
 
 
+# The server's logging channel, for "Post in the log channel". Set by the
+# Automations cog, which knows where the settings live; None in tools without it.
+LOG_CHANNEL_OF: Any = None
+LOG_NEEDS = ("send_messages",)
+
+
+def _log_channel(guild: Any) -> Any:
+    try:
+        return LOG_CHANNEL_OF(guild) if LOG_CHANNEL_OF is not None else None
+    except Exception:  # noqa: BLE001 - a settings read must not break a permission check
+        return None
+
+
 def label(permission: str) -> str:
     return PERMISSION_LABELS.get(permission, permission.replace("_", " ").title())
 
@@ -147,6 +160,14 @@ def channel_problems(guild: Any, member: Any, rule: dict[str, Any]) -> list[str]
                 problems.append(problem)
     for step in model.blocks(rule):
         options = step.get("options", {})
+        if step["type"] == "send_to_log":
+            # the log channel is often staff-only: posting there needs the saver's access too (audit 3 F-123)
+            channel = _log_channel(guild)
+            missing = missing_in_channel(channel, member, LOG_NEEDS) if channel is not None else []
+            if missing:
+                problem = f"You need {', '.join(dict.fromkeys(missing))} in #{getattr(channel, 'name', channel.id)}, the log channel, to post there."
+                if problem not in problems:
+                    problems.append(problem)
         for key, needs in CHANNEL_NEEDS.get(step["type"], {}).items():
             channel = _find_channel(guild, options.get(key))
             if channel is None:
@@ -182,8 +203,10 @@ def bot_problems(guild: Any, rule: dict[str, Any]) -> list[dict[str, Any]]:
         if missing:
             found.append({"level": "warning", "node": node_id, "field": None,
                           "message": f"The bot is missing {', '.join(missing)}, so this block will fail until it has {'it' if len(missing) == 1 else 'them'}."})
-        for key, needs in CHANNEL_NEEDS.get(step["type"], {}).items():
-            channel = _find_channel(guild, options.get(key))
+        targets = [(key, _find_channel(guild, options.get(key)), needs) for key, needs in CHANNEL_NEEDS.get(step["type"], {}).items()]
+        if step["type"] == "send_to_log":
+            targets.append((None, _log_channel(guild), LOG_NEEDS))
+        for key, channel, needs in targets:
             if channel is None:
                 continue
             lacking = missing_in_channel(channel, me, needs)

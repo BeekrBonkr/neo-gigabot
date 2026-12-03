@@ -826,6 +826,7 @@ class Automations(commands.Cog):
         self.executor = DiscordExecutor(bot)
         self.engine = Engine(bot.storage_path, self.executor)
         self._schedule_runs: dict[int, asyncio.Task] = {}  # a server's scheduled runs still going
+        access.LOG_CHANNEL_OF = self._log_channel
 
     async def cog_load(self) -> None:
         command_catalog.bind(self.bot.tree)
@@ -932,6 +933,10 @@ class Automations(commands.Cog):
             return 0
         done, _ = await asyncio.wait(started, timeout=SCHEDULE_WAIT_SECONDS)
         return sum(task.result() for task in done if not task.cancelled() and task.exception() is None)
+
+    def _log_channel(self, guild: Any) -> Any:
+        channel_id = get_logging_channel_id(self.bot.storage_path, guild.id)
+        return guild.get_channel(channel_id) if channel_id else None
 
     def _forget_schedule_run(self, guild_id: int, task: asyncio.Task) -> None:
         if self._schedule_runs.get(guild_id) is task:

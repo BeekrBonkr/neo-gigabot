@@ -161,11 +161,11 @@ def test_a_voice_move_the_automation_made_is_not_marked_as_its_own(storage):
     assert seen == [("voice_move", True)]
 
 
-@pytest.mark.xfail(strict=True, reason="ACT-7: Post in the log channel never checks that the saver may see or post there")
 def test_post_in_the_log_channel_ignores_the_savers_access(storage):
     bot, guild, channel, mod, sam, low, high = setup_server(storage)
     staff = with_private(guild, channel)
     update_guild_settings(storage, guild.id, {"logging_channel_id": staff.id})
+    Automations(bot)  # it tells the permission checks where the log channel is
     rule = model.validate_rule({"trigger": {"type": "message_sent", "options": {}}, "steps": [{"type": "send_to_log", "options": {"content": "x"}}]})
     assert access.editor_problems(guild, mod, rule) != []
 
