@@ -1352,7 +1352,7 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
             avatar = user.display_avatar.replace(size=1024)
             avatar_bytes = await avatar.read()
             filename = f"{user.name}.gif" if avatar.url.lower().endswith(".gif") else f"{user.name}.png"
-            file = discord.File(io.BytesIO(avatar_bytes), filename=filename)
+            file = discord.File(io.BytesIO(avatar_bytes), filename=filename, description=f"{user.display_name}'s profile picture"[:1024])
             embed = self.bot.embeds.info_embed("Profile Picture", f"{user.mention}'s avatar.")
             embed.set_image(url=f"attachment://{filename}")
             await interaction.followup.send(embed=embed, file=file)

@@ -70,7 +70,7 @@ class Welcome(commands.Cog):
                 if embed is not None:
                     kwargs["embed"] = embed
                 if image is not None:  # a File can only be sent once, so each channel gets its own
-                    kwargs["file"] = discord.File(io.BytesIO(image), filename="welcome.png")
+                    kwargs["file"] = discord.File(io.BytesIO(image), filename="welcome.png", description="Welcome card")
                 try:
                     await channel.send(content, allowed_mentions=self._ALLOWED_MENTIONS, delete_after=delete_after, **kwargs)
                 except (discord.Forbidden, discord.HTTPException):

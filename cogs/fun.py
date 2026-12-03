@@ -371,6 +371,7 @@ class SimonView(discord.ui.View):
     """Simon Says memory game. The command coroutine drives rounds via play_round()."""
 
     COLORS: Final[list[str]] = ["🟥", "🟦", "🟨", "🟩"]
+    COLOR_NAMES: Final[list[str]] = ["Red", "Blue", "Yellow", "Green"]
     STYLES: Final[list[discord.ButtonStyle]] = [
         discord.ButtonStyle.danger,
         discord.ButtonStyle.primary,
@@ -393,7 +394,9 @@ class SimonView(discord.ui.View):
         self._round_result: str | None = None
 
         for index, (emoji, style) in enumerate(zip(self.COLORS, self.STYLES)):
-            button: discord.ui.Button[SimonView] = discord.ui.Button(emoji=emoji, style=style, row=index // 2)
+            button: discord.ui.Button[SimonView] = discord.ui.Button(
+                label=self.COLOR_NAMES[index], emoji=emoji, style=style, row=index // 2  # a name too, for screen readers
+            )
             button.callback = self._make_callback(index)
             self.add_item(button)
 

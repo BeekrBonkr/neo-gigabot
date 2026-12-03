@@ -44,11 +44,11 @@ class SuggestionView(discord.ui.View):
             for item in self.children:
                 item.disabled = True
 
-    @discord.ui.button(emoji="👍", style=discord.ButtonStyle.secondary, custom_id=UP_ID)
+    @discord.ui.button(label="Upvote", emoji="👍", style=discord.ButtonStyle.secondary, custom_id=UP_ID)
     async def up(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await self.cog.handle_vote(interaction, 1)
 
-    @discord.ui.button(emoji="👎", style=discord.ButtonStyle.secondary, custom_id=DOWN_ID)
+    @discord.ui.button(label="Downvote", emoji="👎", style=discord.ButtonStyle.secondary, custom_id=DOWN_ID)
     async def down(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await self.cog.handle_vote(interaction, -1)
 

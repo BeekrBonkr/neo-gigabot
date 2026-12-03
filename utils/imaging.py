@@ -829,7 +829,9 @@ class ImageToolkit:
     ) -> None:
         job = _video_job.get()
         data, filename = await self.finish_video(interaction, data, filename)
-        file = discord.File(io.BytesIO(data), filename=filename)
+        # alt text for screen readers: what the command made, in its own words
+        alt_text = f"{title}: {description}" if description else f"{title}: the picture this command made."
+        file = discord.File(io.BytesIO(data), filename=filename, description=alt_text[:1024])
         description = description or f"Generated `{filename}`."
         notes = _run_notes.get() or {}
         cut_at = job.cut_at if job is not None and job.frames is not None else notes.get("cut_at")

@@ -89,7 +89,6 @@ def test_every_error_reply_is_private():
     assert public == []
 
 
-@pytest.mark.xfail(strict=True, reason="UX-43: generated images are sent with no alt text (discord.File description)")
 def test_generated_images_carry_alt_text():
     tree = ast.parse((ROOT / "utils" / "imaging.py").read_text())
     files = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "File"]
@@ -206,3 +205,15 @@ def test_automation_new_warns_when_the_module_is_off(storage):
     text = said(interaction)
     assert "Automation Created" in text
     assert "module" in text.lower() and "off" in text.lower()
+
+
+def test_vote_and_simon_buttons_have_text_labels():
+    from cogs.fun import SimonView
+    from cogs.suggestions import SuggestionView
+
+    async def build():
+        return SuggestionView(None), SimonView(author_id=1)
+
+    votes, simon = asyncio.run(build())
+    for view in (votes, simon):
+        assert all(getattr(item, "label", None) for item in view.children), type(view).__name__
