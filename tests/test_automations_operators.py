@@ -97,7 +97,7 @@ def test_time_operators(storage):
 def test_every_operator_is_in_the_catalog_under_operators():
     nodes = model.catalog()["nodes"]
     for node_type in graph.OPERATORS:
-        if node_type == "get_variable":
+        if node_type in ("get_variable", "number"):
             assert nodes[node_type]["category"] == "Variables"
             continue
         if node_type in graph.INFO:
@@ -106,3 +106,20 @@ def test_every_operator_is_in_the_catalog_under_operators():
         assert nodes[node_type]["category"] == "Operators" and nodes[node_type]["help"], node_type
     assert nodes["math"]["outputs"] == [{"port": "out", "type": "number"}] and nodes["join"]["outputs"][0]["type"] == "text"
     assert {i["port"] for i in nodes["math"]["inputs"]} == {"a", "b"}  # the operation is a dropdown, not a socket
+
+
+def test_number_block_gives_its_number(storage):
+    assert said(storage, "number", {"value": 42}) == "42"
+    assert said(storage, "number", {"value": -7}) == "-7"
+    assert said(storage, "math", {"op": "multiply"}, wires=[("a", "number", {"value": 6}), ("b", "number", {"value": 7})]) == "42"
+
+
+def test_number_block_is_a_value_with_no_inputs():
+    spec = graph.node_catalog()["number"]
+    assert spec["kind"] == "reporter" and spec["category"] == "Variables"
+    assert spec["inputs"] == [] and spec["outputs"] == [{"port": "out", "type": "number"}]
+    rule = {"v": 2, "trigger": {"type": "message_sent", "options": {}},
+            "nodes": [{"id": "n", "type": "number", "options": {"value": "12.5"}}, {"id": "s", "type": "send_message", "options": {"content": "x"}}],
+            "links": [{"from": "trigger", "port": "next", "to": "s", "toPort": "in"}, {"from": "n", "port": "out", "to": "s", "toPort": "content"}]}
+    _cleaned, problems = graph.check(rule)
+    assert any(p["node"] == "n" and "whole number" in p["message"] for p in problems)

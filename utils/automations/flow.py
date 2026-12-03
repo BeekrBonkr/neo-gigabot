@@ -502,6 +502,8 @@ def _operate(node_type: str, options: dict[str, Any], run: "Run", node_id: str =
         values = [as_bool(options.get(f"in{n}")) for n in range(1, graph.shown_inputs(options) + 1)]
         return {"and": all(values), "or": any(values), "nand": not all(values), "nor": not any(values),
                 "xor": sum(values) % 2 == 1, "xnor": sum(values) % 2 == 0}[node_type]
+    if node_type == "number":
+        return float(as_number(options.get("value")))
     if node_type == "compare":
         return _compare(options.get("a"), options.get("op", "eq"), options.get("b"))
     if node_type == "math":
