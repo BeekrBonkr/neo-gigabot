@@ -425,6 +425,27 @@ def test_edit_image_form_rejects_infinity():
 
 # ---------- fun ----------
 
+def test_trivia_tells_long_answers_apart_by_position_not_by_label():
+    # two answers that share their first 80 characters
+    right, wrong = "a" * 90 + "right", "a" * 90 + "wrong"
+    edits: list[dict] = []
+
+    async def go():
+        view = TriviaView(cog=None, author_id=1, correct_answer=right, options=[wrong, right])
+        embed = discord.Embed(title="Trivia")
+
+        async def edit_message(**kw):
+            edits.append(kw)
+
+        press = SimpleNamespace(message=SimpleNamespace(embeds=[embed]), response=SimpleNamespace(edit_message=edit_message))
+        await view.finish(press, 0)
+        return view, embed
+
+    view, embed = asyncio.run(go())
+    assert embed.fields[-1].value.startswith("❌")
+    assert view.children[1].style == discord.ButtonStyle.success
+    assert view.children[0].style == discord.ButtonStyle.danger
+
 @pytest.mark.xfail(strict=True, reason="F-25: tic-tac-toe takes several player moves during the bot's pause")
 def test_tictactoe_ignores_presses_while_the_bot_is_thinking():
     async def go():
@@ -476,7 +497,6 @@ def test_catfact_acknowledges_before_calling_the_api():
     assert order[0] == "defer"
 
 
-@pytest.mark.xfail(strict=True, reason="MED-6: trivia answers over 80 chars make invalid buttons; timeout edit is unguarded")
 def test_trivia_buttons_fit_and_timeout_survives_a_deleted_message():
     async def go():
         long = "a" * 120

@@ -128,9 +128,13 @@ class TriviaView(discord.ui.View):
         self.cog = cog
         self.author_id = author_id
         self.correct_answer = correct_answer
+        self.options = list(options)
+        # answers are told apart by position: a button label is cut to Discord's 80 characters
+        self.correct_index = self.options.index(correct_answer) if correct_answer in self.options else -1
         self.answered = False
+        self.message: discord.Message | None = None
 
-        for index, option in enumerate(options):
+        for index, option in enumerate(self.options):
             self.add_item(TriviaButton(index=index, label=option))
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -144,17 +148,18 @@ class TriviaView(discord.ui.View):
             return False
         return True
 
-    async def finish(self, interaction: discord.Interaction, selected_answer: str | None) -> None:
+    async def finish(self, interaction: discord.Interaction, selected_index: int | None) -> None:
         if self.answered:
             return
 
         self.answered = True
+        selected_answer = self.options[selected_index] if selected_index is not None else None
         for item in self.children:
-            if isinstance(item, discord.ui.Button):
+            if isinstance(item, TriviaButton):
                 item.disabled = True
-                if item.label == self.correct_answer:
+                if item.index == self.correct_index:
                     item.style = discord.ButtonStyle.success
-                elif selected_answer is not None and item.label == selected_answer:
+                elif selected_index is not None and item.index == selected_index:
                     item.style = discord.ButtonStyle.danger
 
         if interaction.message is not None:
@@ -166,7 +171,7 @@ class TriviaView(discord.ui.View):
                         value=f"⏰ Time's up. The correct answer was **{self.correct_answer}**.",
                         inline=False,
                     )
-                elif selected_answer == self.correct_answer:
+                elif selected_index == self.correct_index:
                     embed.add_field(
                         name="Result",
                         value=f"✅ Correct. The answer was **{self.correct_answer}**.",
@@ -189,28 +194,32 @@ class TriviaView(discord.ui.View):
 
         self.answered = True
         for item in self.children:
-            if isinstance(item, discord.ui.Button):
+            if isinstance(item, TriviaButton):
                 item.disabled = True
-                if item.label == self.correct_answer:
+                if item.index == self.correct_index:
                     item.style = discord.ButtonStyle.success
 
-        if hasattr(self, "message") and self.message is not None:
+        if self.message is not None:
             embed = self.message.embeds[0] if self.message.embeds else None
             if embed is not None:
                 embed.add_field(
                     name="Result",
-                    value=f"⏰ Time's up. The correct answer was **{self.correct_answer}**.",
+                    value=f"⏰ Time's up. The correct answer was **{self.correct_answer}**."[:1024],
                     inline=False,
                 )
-            await self.message.edit(embed=embed, view=self)
+            try:
+                await self.message.edit(embed=embed, view=self)
+            except discord.HTTPException:
+                pass  # the question was deleted meanwhile
 
 
 class TriviaButton(discord.ui.Button[TriviaView]):
     def __init__(self, *, index: int, label: str) -> None:
-        super().__init__(label=label, style=discord.ButtonStyle.secondary, row=index // 2)
+        super().__init__(label=label[:80], style=discord.ButtonStyle.secondary, row=index // 2)
+        self.index = index
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        await self.view.finish(interaction, self.label)
+        await self.view.finish(interaction, self.index)
 
 
 class TicTacToeBoardButton(discord.ui.Button["TicTacToeView"]):
