@@ -1398,8 +1398,9 @@ class Automations(commands.Cog):
             return
         event = sample_event(entry, interaction.guild, interaction.user, interaction.channel)
         if for_real:
-            # Running it for real needs the invoker's own permissions for its steps too (audit F-85).
-            problem = access.runtime_problem(self.bot.storage_path, interaction.guild, entry) or next(
+            # Running it for real needs the invoker's own permissions for its steps too (audit F-85),
+            # and only what was published runs for real; a draft can still be tried as a dry run (audit 3 F-129).
+            problem = store.unfinished(entry) or access.runtime_problem(self.bot.storage_path, interaction.guild, entry) or next(
                 iter(access.editor_problems(interaction.guild, interaction.user, entry["rule"])), None)
             if problem:
                 await self.bot.embeds.error_interaction(interaction, "Can't Run", problem, ephemeral=True)

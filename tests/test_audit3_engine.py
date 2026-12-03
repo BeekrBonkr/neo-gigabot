@@ -417,7 +417,6 @@ def test_a_v2_wait_whose_blocks_changed_does_not_run_the_old_ones(storage):
 
 # ---------- ENG-11: /automation test for_real runs a draft that was never published ----------
 
-@pytest.mark.xfail(strict=True, reason="ENG-11: /automation test for_real runs an unpublished, unfinished draft")
 def test_test_for_real_refuses_a_draft_that_was_never_published(storage):
     from modfakes import make_interaction
 
