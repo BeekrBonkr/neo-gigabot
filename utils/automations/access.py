@@ -23,7 +23,8 @@ PERMISSION_LABELS = {
     "manage_messages": "Manage Messages", "manage_nicknames": "Manage Nicknames", "send_messages": "Send Messages",
     "add_reactions": "Add Reactions", "read_message_history": "Read Message History", "moderate_members": "Timeout Members",
     "kick_members": "Kick Members", "ban_members": "Ban Members", "mention_everyone": "Mention @everyone",
-    "view_channel": "View Channel",
+    "view_channel": "View Channel", "connect": "Connect", "move_members": "Move Members", "mute_members": "Mute Members",
+    "deafen_members": "Deafen Members", "create_public_threads": "Create Public Threads", "embed_links": "Embed Links",
 }
 
 # What the person saving needs in a channel a step names (besides seeing it), by step and option (audit F-74).
@@ -141,17 +142,56 @@ def channel_problems(guild: Any, member: Any, rule: dict[str, Any]) -> list[str]
     return problems
 
 
+def bot_needs(step: dict[str, Any]) -> list[str]:
+    """Permissions the bot itself needs for one block."""
+    needs = list(model.STEPS.get(step["type"], {}).get("bot", []))
+    if step.get("options", {}).get("ping_roles"):
+        needs.append("mention_everyone")
+    return needs
+
+
+def bot_problems(guild: Any, rule: dict[str, Any]) -> list[dict[str, Any]]:
+    """What the bot lacks for each block, as editor warnings (level, message,
+    node, field): its server-wide permissions, and what it needs in a channel
+    a block names. A channel the event happens in is only known as it runs."""
+    me = getattr(guild, "me", None)
+    if me is None or me.guild_permissions.administrator:
+        return []
+    found: list[dict[str, Any]] = []
+    for step in model.blocks(rule):
+        node_id, options = step.get("id"), step.get("options", {})
+        missing = [label(p) for p in dict.fromkeys(bot_needs(step)) if not getattr(me.guild_permissions, p, False)]
+        if missing:
+            found.append({"level": "warning", "node": node_id, "field": None,
+                          "message": f"The bot is missing {', '.join(missing)}, so this block will fail until it has {'it' if len(missing) == 1 else 'them'}."})
+        for key, needs in CHANNEL_NEEDS.get(step["type"], {}).items():
+            channel = _find_channel(guild, options.get(key))
+            if channel is None:
+                continue
+            lacking = missing_in_channel(channel, me, needs)
+            lacking = [p for p in lacking if p not in missing]
+            if lacking:
+                found.append({"level": "warning", "node": node_id, "field": key,
+                              "message": f"The bot is missing {', '.join(lacking)} in #{getattr(channel, 'name', channel.id)} (a channel setting), so this block will fail there."})
+    return found
+
+
 def bot_warnings(guild: Any, rule: dict[str, Any]) -> list[str]:
-    """Server-wide permissions the bot lacks for the rule's steps (channel overrides may differ)."""
-    me = guild.me
+    """bot_problems as sentences, each once."""
+    return list(dict.fromkeys(p["message"] for p in bot_problems(guild, rule)))
+
+
+def missing_for_step(guild: Any, step: dict[str, Any], channel: Any) -> list[str]:
+    """Labels of what the bot lacks for a block that Discord just refused,
+    in the channel it acted in when there is one."""
+    me = getattr(guild, "me", None)
     if me is None:
         return []
-    bot_needs, _ = model.permissions_needed(rule)
-    permissions = me.guild_permissions
+    needs = [*bot_needs(step), *CHANNEL_NEEDS.get(step["type"], {}).get("channel", ())]
+    permissions = channel.permissions_for(me) if channel is not None and hasattr(channel, "permissions_for") else me.guild_permissions
     if permissions.administrator:
         return []
-    missing = sorted(p for p in bot_needs if not getattr(permissions, p, False))
-    return ["The bot is missing " + ", ".join(label(p) for p in missing) + ", so some steps will fail until it has them."] if missing else []
+    return [label(p) for p in dict.fromkeys(needs) if not getattr(permissions, p, False)]
 
 
 def runtime_problem(storage_path, guild: Any, automation: dict[str, Any]) -> str | None:

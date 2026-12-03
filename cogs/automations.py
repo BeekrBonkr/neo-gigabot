@@ -229,6 +229,7 @@ class DiscordExecutor:
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         self._renames: dict[int, list[float]] = {}
+        self._told_missing: dict[int, float] = {}  # automation id -> when the log channel last heard it lacks a permission
         self._own: dict[tuple, float] = {}
 
     def remember_own(self, *key: Any) -> None:
@@ -297,6 +298,28 @@ class DiscordExecutor:
         from utils.automations import sensing
 
         return sensing.find(kind, query, event.objects.get("guild") or self.bot.get_guild(event.guild_id))
+
+    async def _tell_missing(self, automation: dict[str, Any], guild: Any, problem: str) -> None:
+        """Once a day per automation, say in the log channel that a block failed
+        for lack of a permission; the run log has every time."""
+        if not automation.get("id"):
+            return  # a dry run or a test
+        now = time.monotonic()
+        if now - self._told_missing.get(automation["id"], -1e9) < 86400:
+            return
+        self._told_missing[automation["id"]] = now
+        channel_id = get_mod_log_channel_id(self.bot.storage_path, guild.id) or get_logging_channel_id(self.bot.storage_path, guild.id)
+        channel = guild.get_channel(channel_id) if channel_id else None
+        if channel is None:
+            return
+        where = site_link(self.bot, "the website", f"/app/{guild.id}/automations/{automation['id']}")
+        text = (f"**{_plain(automation['name'])}** couldn't do a step: {problem}\nGive the bot that permission"
+                + (f", or change the automation on {where}." if where else ", or change the automation.")
+                + " (Said at most once a day; every failure is in its run log.)")
+        try:
+            await channel.send(embed=self.bot.embeds.warning_embed("Automation Needs a Permission", text))
+        except discord.HTTPException:
+            LOGGER.info("Could not post the missing-permission note for automation %s", automation["id"])
 
     async def paused(self, automation: dict[str, Any], reason: str) -> None:
         guild = self.bot.get_guild(automation["guild_id"])
@@ -712,7 +735,17 @@ class DiscordExecutor:
                 removed = await channel.purge(limit=int(options["count"]), check=lambda m: not m.pinned, reason=reason)
                 return f"Cleared {len(removed)} messages in #{channel.name}"
         except discord.Forbidden as exc:
-            raise StepError("The bot is missing a permission for this step.") from exc
+            channel = None
+            try:
+                channel = self._channel(step, event)
+            except StepError:
+                pass
+            missing = access.missing_for_step(guild, step, channel)
+            where = f" in #{channel.name}" if missing and channel is not None and getattr(channel, "name", None) else ""
+            problem = (f"The bot is missing {', '.join(missing)}{where} for this step." if missing
+                       else "Discord refused: the bot is missing a permission for this step, or the target is above its highest role.")
+            await self._tell_missing(automation, guild, problem)
+            raise StepError(problem) from exc
         except discord.HTTPException as exc:
             raise StepError(f"Discord refused: {exc.text or exc.status}"[:300]) from exc
         raise StepError("This step isn't supported yet.")
