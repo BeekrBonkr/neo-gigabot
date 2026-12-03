@@ -138,7 +138,7 @@ TRIGGERS: dict[str, dict[str, Any]] = {
                    "fields": [field("channel", "Only into this voice channel (optional)", "channel")]},
     "case_recorded": {"label": "A moderator acts on a member", "group": "Bot features", "provides": ["member", "case"],
                       "fields": [field("action", "Only this action", "choice", default="any", choices=["any", "warn", "mute", "kick", "ban", "unban"],
-                                       help="Warnings, timeouts, kicks and bans from commands, automod and the warning limits. Actions the bot or an automation takes don't count unless \"Also for the bot's own actions\" is on.")]},
+                                       help="Warnings, timeouts, kicks and bans from commands, automod and the warning limits. Actions the bot or an automation takes don't count unless \"Also run for messages and changes made by bots\" is on.")]},
     "form_submitted": {"label": "Someone sends a form", "group": "Bot features", "provides": ["member", "form"],
                        "fields": [field("form", "Only this form (its title, optional)", "text", max=100,
                                         help="For anonymous forms there is no member, so member steps are skipped.")]},
