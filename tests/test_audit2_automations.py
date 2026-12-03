@@ -377,6 +377,27 @@ def test_limits_hold_for_hand_written_json_the_editor_never_sends():
     assert "ban_member" not in model.STEPS and not any("ban" in key for key in model.STEPS)
 
 
+def test_a_save_over_someone_elses_newer_save_is_refused(storage):
+    saved = store.save(storage, 1, "Shared", rule(steps=[send("first")]), 5)
+    opened = saved["updated_at"]
+    store.save(storage, 1, "Shared", rule(steps=[send("theirs")]), 6, saved["id"], expected_updated_at=opened)
+    with store.connect(storage) as connection:  # their save landed in a later second
+        connection.execute("UPDATE automations SET updated_at = '2099-01-01 00:00:00' WHERE id = ?", (saved["id"],))
+    with pytest.raises(store.AutomationConflict, match="Someone else changed this automation"):
+        store.save(storage, 1, "Shared", rule(steps=[send("mine")]), 5, saved["id"], expected_updated_at=opened)
+    assert store.get(storage, 1, saved["id"])["rule"]["steps"][0]["options"]["content"] == "theirs"
+    store.save(storage, 1, "Shared", rule(steps=[send("mine")]), 5, saved["id"])  # Discord saves without a version still work
+
+
+def test_one_name_per_server_even_past_the_check(storage):
+    store.save(storage, 1, "Welcome", rule(), 5)
+    with pytest.raises(store.AutomationError, match="already an automation called"):
+        store.save(storage, 1, "welcome", rule(), 5)
+    with store.connect(storage) as connection, pytest.raises(sqlite3.IntegrityError):
+        connection.execute("INSERT INTO automations (guild_id, name, rule, created_by, updated_by) VALUES (1, 'WELCOME', '{}', 5, 5)")
+    assert store.save(storage, 2, "Welcome", rule(), 5)["name"] == "Welcome"  # another server may use it
+
+
 def test_bot_actions_false_as_text_stays_off():
     assert model.validate_rule({**rule(), "bot_actions": "false"})["bot_actions"] is False
     for raw, expected in (("true", False), (1, False), (True, True), (None, False)):

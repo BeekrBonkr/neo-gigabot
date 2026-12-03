@@ -225,3 +225,20 @@ def test_commands_through_the_bridge(storage):
         assert status == 200
 
     run(storage, scenario)
+
+
+def test_a_save_from_an_older_page_gets_409(storage):
+    async def scenario(w, get, post):
+        status, reply = await post(user_id=MANAGER, action="save", name="Welcome", rule=WELCOME)
+        automation_id = reply["id"]
+        status, found = await get(f"/v1/guilds/{GUILD}/automations/{automation_id}", user_id=MANAGER)
+        opened = found["automation"]["updated_at"]
+        status, reply = await post(user_id=MANAGER, action="save", id=automation_id, name="Welcome", rule=WELCOME, updated_at=opened)
+        assert status == 200
+        with store.connect(w.storage) as connection:  # someone else saved it a moment later
+            connection.execute("UPDATE automations SET updated_at = '2099-01-01 00:00:00' WHERE id = ?", (automation_id,))
+        status, reply = await post(user_id=MANAGER, action="save", id=automation_id, name="Mine", rule=WELCOME, updated_at=opened)
+        assert status == 409 and "Someone else changed this automation" in reply["error"]
+        assert store.get(w.storage, GUILD, automation_id)["name"] == "Welcome"
+
+    run(storage, scenario)

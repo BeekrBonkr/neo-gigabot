@@ -8,12 +8,16 @@ whenever something is saved, switched or paused.
 from __future__ import annotations
 
 import json
+import logging
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from utils.automations import model
-from utils.db import connect
+from utils.db import connect, write_transaction
+
+LOGGER = logging.getLogger(__name__)
 
 CREATE_SQL = """
 CREATE TABLE IF NOT EXISTS automations (
@@ -79,6 +83,10 @@ class AutomationError(ValueError):
     """Raised with a message that is safe to show."""
 
 
+class AutomationConflict(AutomationError):
+    """Someone else saved the automation since this person opened it (audit F-109)."""
+
+
 def clear_cache() -> None:
     _ready.clear()
     _index.clear()
@@ -97,6 +105,10 @@ def ensure_tables(storage_path: Path) -> None:
         columns = {row[1] for row in connection.execute("PRAGMA table_info(automations)")}
         if "limit_exempt" not in columns:  # tables made before the column existed
             connection.execute("ALTER TABLE automations ADD COLUMN limit_exempt INTEGER NOT NULL DEFAULT 0")
+        try:  # one name per server, also when two saves race (audit F-109)
+            connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS automations_guild_name ON automations (guild_id, name COLLATE NOCASE)")
+        except sqlite3.IntegrityError:
+            LOGGER.warning("Two automations in one server share a name, so the unique name index was not made; save() still refuses new clashes")
     _ready.add(key)
 
 
@@ -178,16 +190,32 @@ def clean_name(name: Any) -> str:
 
 
 def save(storage_path: Path, guild_id: int, name: Any, rule: Any, user_id: int, automation_id: int | None = None,
-         *, enabled: bool | None = None, bypass_limit: bool = False, limit_exempt: bool = False) -> dict[str, Any]:
+         *, enabled: bool | None = None, bypass_limit: bool = False, limit_exempt: bool = False,
+         expected_updated_at: str | None = None) -> dict[str, Any]:
     """Create (no automation_id) or replace one. Validates the rule; raises
     model.RuleError or AutomationError. Permission checks are the caller's
     (utils/automations/access.py), since they need the live server.
+    `expected_updated_at` is the updated_at the editor opened: if it has
+    changed since, AutomationConflict is raised and nothing is saved.
     `bypass_limit` and `limit_exempt` are for migrations only."""
     name = clean_name(name)
     cleaned = model.validate_rule(rule)
     ensure_tables(storage_path)
     now = _iso(datetime.now(timezone.utc))
-    with connect(storage_path) as connection:
+    try:
+        automation_id = _save_locked(storage_path, guild_id, name, cleaned, user_id, automation_id, now,
+                                     enabled=enabled, bypass_limit=bypass_limit, limit_exempt=limit_exempt, expected_updated_at=expected_updated_at)
+    except sqlite3.IntegrityError:
+        raise AutomationError(f"There is already an automation called \"{name}\".") from None
+    _drop_index(storage_path)
+    return get(storage_path, guild_id, automation_id)
+
+
+def _save_locked(storage_path: Path, guild_id: int, name: str, cleaned: dict[str, Any], user_id: int, automation_id: int | None, now: str,
+                 *, enabled: bool | None, bypass_limit: bool, limit_exempt: bool, expected_updated_at: str | None) -> int:
+    """The checks and the write in one locked transaction, so two saves at
+    once can't both pass the name and count checks (audit F-109)."""
+    with write_transaction(storage_path) as connection:
         clash = connection.execute(
             "SELECT id FROM automations WHERE guild_id = ? AND name = ? COLLATE NOCASE AND id != ?",
             (int(guild_id), name, int(automation_id or 0)),
@@ -207,9 +235,11 @@ def save(storage_path: Path, guild_id: int, name: Any, rule: Any, user_id: int, 
             )
             automation_id = int(cursor.lastrowid)
         else:
-            row = connection.execute("SELECT id, rule FROM automations WHERE id = ? AND guild_id = ?", (int(automation_id), int(guild_id))).fetchone()
+            row = connection.execute("SELECT id, rule, updated_at FROM automations WHERE id = ? AND guild_id = ?", (int(automation_id), int(guild_id))).fetchone()
             if row is None:
                 raise AutomationError("That automation no longer exists.")
+            if expected_updated_at is not None and str(expected_updated_at) != row["updated_at"]:
+                raise AutomationConflict("Someone else changed this automation since you opened it. Reload the page to see their version, then make your changes again.")
             if row["rule"] != json.dumps(cleaned):
                 # Runs waiting on the old steps don't go on with them (audit F-82).
                 connection.execute("DELETE FROM automation_pending WHERE automation_id = ?", (int(automation_id),))
@@ -219,8 +249,7 @@ def save(storage_path: Path, guild_id: int, name: Any, rule: Any, user_id: int, 
                 + (", enabled = ?" if enabled is not None else "") + " WHERE id = ?",
                 (name, json.dumps(cleaned), model.SCHEMA_VERSION, int(user_id), now, *((int(bool(enabled)),) if enabled is not None else ()), int(automation_id)),
             )
-    _drop_index(storage_path)
-    return get(storage_path, guild_id, automation_id)
+    return int(automation_id)
 
 
 def variable_names(rule: dict[str, Any]) -> set[str]:
