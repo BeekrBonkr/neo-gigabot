@@ -209,7 +209,6 @@ def test_media_links_must_be_https_on_the_standard_port():
         assert not allowed(url), url
 
 
-@pytest.mark.xfail(strict=True, reason="F-29: /music search puts the 300-char query in a 256-char embed title")
 def test_music_search_title_fits_discords_limit():
     cog = music_cog()
 
@@ -231,7 +230,6 @@ def test_music_search_title_fits_discords_limit():
     assert len(embed.title) <= 256
 
 
-@pytest.mark.xfail(strict=True, reason="F-29: /music playlist add echoes every failed query in full, overflowing 4096")
 def test_playlist_add_failure_summary_fits_discords_limit(storage):
     store.create_playlist(storage, 1, "mine")
     cog = music_cog(storage)
@@ -301,6 +299,22 @@ def test_queue_edits_require_being_in_voice():
 
     asyncio.run(go())
     assert seen == [True, True, True]
+
+
+def test_every_embed_is_cut_to_discords_limits():
+    from utils.embeds import fit_embed
+
+    manager = EmbedManager(None)
+    embed = manager.create(
+        title="t" * 300, description="d" * 5000, footer="f" * 3000, author_name="a" * 300,
+        fields=[manager.field("n" * 300, "v" * 2000) for _ in range(30)],
+    )
+    assert len(embed.title) <= 256 and len(embed.description) <= 4096 and len(embed.footer.text) <= 2048
+    assert len(embed.author.name) <= 256 and 1 <= len(embed.fields) <= 25
+    assert all(len(f.name) <= 256 and len(f.value) <= 1024 for f in embed.fields)
+    assert len(embed) <= 6000
+    handmade = fit_embed(discord.Embed(title="x" * 400, description="y" * 4000))
+    assert len(handmade.title) == 256 and handmade.title.endswith("…")
 
 
 # ---------- images ----------
