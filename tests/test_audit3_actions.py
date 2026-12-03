@@ -123,7 +123,6 @@ def test_topic_edits_are_not_held_to_two_per_ten_minutes(storage):
     assert len(edits) == 2  # a third edit waits out Discord's 10-minute bucket and holds up the server's automations
 
 
-@pytest.mark.xfail(strict=True, reason="ACT-5: a member's closed DMs are reported to the mod-log as a missing bot permission")
 def test_closed_dms_are_reported_as_a_missing_permission(storage):
     bot, guild, channel, mod, sam, low, high = setup_server(storage)
     update_guild_settings(storage, guild.id, {"logging_channel_id": channel.id})

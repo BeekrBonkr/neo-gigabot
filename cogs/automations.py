@@ -819,6 +819,13 @@ class DiscordExecutor:
                 removed = await channel.purge(limit=int(options["count"]), check=lambda m: not m.pinned, reason=reason)
                 return f"Cleared {len(removed)} messages in #{channel.name}"
         except discord.Forbidden as exc:
+            # Some refusals are about the member, not the bot: no permission would help,
+            # so the mod log isn't told to give one (audit 3 UX-58).
+            code = getattr(exc, "code", 0)
+            if code == 50007 or kind == "dm_member":  # a DM needs no bot permission: they closed their DMs
+                raise StepError("Their DMs are closed, so the message wasn't sent.") from exc
+            if code == 90001:
+                raise StepError("That member has blocked the bot, so it couldn't react.") from exc
             channel = None
             try:
                 channel = self._channel(step, event)
@@ -826,8 +833,8 @@ class DiscordExecutor:
                 pass
             missing = access.missing_for_step(guild, step, channel)
             where = f" in #{channel.name}" if missing and channel is not None and getattr(channel, "name", None) else ""
-            problem = (f"The bot is missing {', '.join(missing)}{where} for this step." if missing
-                       else "Discord refused: the bot is missing a permission for this step, or the target is above its highest role.")
+            problem = (f"The bot is missing {', '.join(missing)}{where} for this block." if missing
+                       else "Discord refused: the bot is missing a permission for this block, or the target is above its highest role.")
             await self._tell_missing(automation, guild, problem)
             raise StepError(problem) from exc
         except discord.HTTPException as exc:

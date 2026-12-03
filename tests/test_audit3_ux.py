@@ -30,7 +30,6 @@ def refused(message="Missing Permissions"):
 
 # ---------- new findings ----------
 
-@pytest.mark.xfail(strict=True, reason="UXR-2: a DM to someone with DMs closed is reported as a missing bot permission, and the mod log is told so")
 def test_a_closed_dm_is_not_reported_as_a_missing_permission(storage):
     bot, guild, channel, mod, sam, low, high = setup_server(storage)
     update_guild_settings(storage, guild.id, {"logging_channel_id": channel.id})
