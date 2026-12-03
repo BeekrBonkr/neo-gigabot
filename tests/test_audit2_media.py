@@ -248,7 +248,6 @@ def test_playlist_add_failure_summary_fits_discords_limit(storage):
     assert len(embed.description) <= 4096
 
 
-@pytest.mark.xfail(strict=True, reason="MED-4: /music playlist liked builds a dropdown with more than 25 options")
 def test_liked_playlist_picker_stays_within_25_options():
     async def go():
         entries = [(i, {"display_name": f"p{i}", "name": f"p{i}", "songs": []}) for i in range(30)]
@@ -257,6 +256,25 @@ def test_liked_playlist_picker_stays_within_25_options():
 
     select = asyncio.run(go())
     assert len(select.options) <= 25
+
+
+def test_liked_playlist_picker_pages_through_every_playlist_and_fits_its_embed():
+    async def go():
+        entries = [(i, {"display_name": f"p{i}", "name": f"p{i}", "songs": []}) for i in range(60)]
+        lines = [f"**p{i}** " + "x" * 400 for i in range(60)]
+        view = PlaylistPickerView(cog=music_cog(), viewer_id=1, entries=entries, lines=lines, title="Liked")
+        seen = [option.value for option in view.select.options]
+        assert len(view.build_embed().description) <= 4096
+        interaction = make_interaction(1)
+        await view._next(interaction)
+        seen += [option.value for option in view.select.options]
+        await view._next(interaction)
+        seen += [option.value for option in view.select.options]
+        assert view.next_button.disabled and not view.previous_button.disabled
+        return seen
+
+    seen = asyncio.run(go())
+    assert seen == [str(i) for i in range(60)]
 
 
 @pytest.mark.xfail(strict=True, reason="MED-5: /music remove, move and loop do not require being in the bot's voice channel")

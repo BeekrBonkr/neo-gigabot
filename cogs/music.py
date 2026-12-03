@@ -2245,8 +2245,13 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
     # transformer errors, and unexpected failures for every command here.
 
 
+# A select menu holds at most 25 options, so a longer list of playlists is paged.
+PICKER_PAGE_SIZE = 25
+
+
 class PlaylistPickerView(discord.ui.View):
-    """Select menu used by /playlist profile and /playlist liked to open one playlist."""
+    """Select menu used by /playlist profile and /playlist liked to open one
+    playlist, 25 to a page with Previous and Next once there are more."""
 
     def __init__(
         self,
@@ -2254,27 +2259,72 @@ class PlaylistPickerView(discord.ui.View):
         cog: "Music",
         viewer_id: int,
         entries: list[tuple[int, dict[str, Any]]],
+        lines: list[str] | None = None,
+        title: str = "Playlists",
         timeout: float = 60.0,
     ) -> None:
         super().__init__(timeout=timeout)
         self.cog = cog
         self.viewer_id = viewer_id
         self.entries = entries
+        self.lines = lines if lines is not None else [f"**{playlist['display_name']}**" for _, playlist in entries]
+        self.title = title
+        self.page = 0
         self.message: discord.Message | None = None
 
-        select = discord.ui.Select(
-            placeholder="Open a playlist...",
-            options=[
-                discord.SelectOption(
-                    label=playlist["display_name"][:100],
-                    description=f"{len(playlist['songs'])} song(s)"[:100],
-                    value=str(index),
-                )
-                for index, (_, playlist) in enumerate(entries)
-            ],
-        )
-        select.callback = self._on_select
-        self.add_item(select)
+        self.select = discord.ui.Select(placeholder="Open a playlist...")
+        self.select.callback = self._on_select
+        self.add_item(self.select)
+        self.previous_button: discord.ui.Button | None = None
+        self.next_button: discord.ui.Button | None = None
+        if len(entries) > PICKER_PAGE_SIZE:
+            self.previous_button = discord.ui.Button(label="Previous", style=discord.ButtonStyle.secondary)
+            self.next_button = discord.ui.Button(label="Next", style=discord.ButtonStyle.secondary)
+            self.previous_button.callback = self._previous
+            self.next_button.callback = self._next
+            self.add_item(self.previous_button)
+            self.add_item(self.next_button)
+        self._fill()
+
+    @property
+    def max_page(self) -> int:
+        return max(0, (len(self.entries) - 1) // PICKER_PAGE_SIZE)
+
+    def _page_range(self) -> range:
+        start = self.page * PICKER_PAGE_SIZE
+        return range(start, min(start + PICKER_PAGE_SIZE, len(self.entries)))
+
+    def _fill(self) -> None:
+        self.select.options = [
+            discord.SelectOption(
+                label=self.entries[index][1]["display_name"][:100],
+                description=f"{len(self.entries[index][1]['songs'])} song(s)"[:100],
+                value=str(index),
+            )
+            for index in self._page_range()
+        ]
+        if self.previous_button is not None and self.next_button is not None:
+            self.previous_button.disabled = self.page <= 0
+            self.next_button.disabled = self.page >= self.max_page
+
+    def build_embed(self) -> discord.Embed:
+        """The current page's lines, cut to fit an embed."""
+        shown = [self.lines[index][:150] for index in self._page_range()]
+        embed = self.cog.bot.embeds.info_embed(self.title[:256], "\n".join(shown)[:4096])
+        if self.max_page:
+            embed.set_footer(text=f"Page {self.page + 1} of {self.max_page + 1} ({len(self.entries)} playlists)")
+        return embed
+
+    async def _turn(self, interaction: discord.Interaction, step: int) -> None:
+        self.page = max(0, min(self.max_page, self.page + step))
+        self._fill()
+        await interaction.response.edit_message(embed=self.build_embed(), view=self)
+
+    async def _previous(self, interaction: discord.Interaction) -> None:
+        await self._turn(interaction, -1)
+
+    async def _next(self, interaction: discord.Interaction) -> None:
+        await self._turn(interaction, 1)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.viewer_id:
@@ -2283,11 +2333,10 @@ class PlaylistPickerView(discord.ui.View):
         return True
 
     async def _on_select(self, interaction: discord.Interaction) -> None:
-        for item in self.children:
-            if isinstance(item, discord.ui.Select):
-                index = int(item.values[0])
-                break
-        else:
+        if not self.select.values:
+            return
+        index = int(self.select.values[0])
+        if not 0 <= index < len(self.entries):
             return
 
         owner_id, playlist = self.entries[index]
@@ -2597,10 +2646,11 @@ class PlaylistGroup(app_commands.Group):
             marker = "🔒" if playlist["status"] == "private" else "🌐"
             lines.append(f"{marker} **{playlist['display_name']}** — {len(playlist['songs'])} song(s), ❤️ {len(playlist['likes'])}")
 
-        embed = self.cog.bot.embeds.info_embed(f"{target.display_name}'s Playlists", "\n".join(lines))
         entries = [(target.id, playlist) for playlist in visible]
-        view = PlaylistPickerView(cog=self.cog, viewer_id=interaction.user.id, entries=entries)
-        await interaction.response.send_message(embed=embed, view=view)
+        view = PlaylistPickerView(
+            cog=self.cog, viewer_id=interaction.user.id, entries=entries, lines=lines, title=f"{target.display_name}'s Playlists"
+        )
+        await interaction.response.send_message(embed=view.build_embed(), view=view)
         view.message = await interaction.original_response()
 
     @app_commands.command(name="like", description="Like a public playlist.")
@@ -2655,10 +2705,11 @@ class PlaylistGroup(app_commands.Group):
             return
 
         lines = [f"**{p['display_name']}** (owner <@{p['owner_id']}>) — {len(p['songs'])} song(s)" for p in liked_playlists]
-        embed = self.cog.bot.embeds.info_embed("Playlists You've Liked", "\n".join(lines))
         entries = [(p["owner_id"], p) for p in liked_playlists]
-        view = PlaylistPickerView(cog=self.cog, viewer_id=interaction.user.id, entries=entries)
-        await interaction.response.send_message(embed=embed, view=view)
+        view = PlaylistPickerView(
+            cog=self.cog, viewer_id=interaction.user.id, entries=entries, lines=lines, title="Playlists You've Liked"
+        )
+        await interaction.response.send_message(embed=view.build_embed(), view=view)
         view.message = await interaction.original_response()
 
     # No on_error override here on purpose: discord.py runs the tree-level
