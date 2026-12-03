@@ -26,6 +26,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from utils.automations import patterns
 from utils.numbers import is_digits
 
 SCHEMA_VERSION = 2
@@ -527,8 +528,8 @@ def _check_text_match(options: dict[str, Any], where: str) -> None:
         if len(text) > MAX_REGEX_LENGTH:
             raise RuleError(f"A pattern can be up to {MAX_REGEX_LENGTH} characters.", where=where)
         try:
-            re.compile(text)
-        except re.error as exc:
+            patterns.check(text)
+        except patterns.PatternError as exc:
             raise RuleError(f"That pattern doesn't work: {exc}.", where=where) from None
 
 

@@ -21,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
-from utils.automations import flow, graph, hooks, model, sensing, store
+from utils.automations import flow, graph, hooks, model, patterns, sensing, store
 from utils.automations.variables import render
 
 LOGGER = logging.getLogger(__name__)
@@ -80,10 +80,7 @@ def text_matches(mode: str, pattern: str, content: str) -> bool:
         return True
     content = content or ""
     if mode == "regex":
-        try:
-            return re.search(pattern, content[:4000], re.IGNORECASE) is not None
-        except re.error:
-            return False
+        return patterns.search(pattern, content)
     low, needle = content.lower(), pattern.lower()
     if mode == "exact":
         return low.strip() == needle.strip()

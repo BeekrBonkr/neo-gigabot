@@ -26,7 +26,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
-from utils.automations import graph, model
+from utils.automations import graph, model, patterns
 from utils.automations.graph import EVENT_ID, kind_of, spec_of
 
 LOGGER = logging.getLogger(__name__)
@@ -485,10 +485,7 @@ def _operate(node_type: str, options: dict[str, Any], run: "Run", node_id: str =
         if op == "regex":
             # a typed pattern was checked when saving; a wired one is matched as plain text (no slow patterns from members)
             regex = pattern if not run.wired(node_id, "pattern") else re.escape(pattern)
-            try:
-                return re.search(regex, text, re.IGNORECASE) is not None
-            except re.error:
-                return False
+            return patterns.search(regex, text)
         folded, wanted = text.casefold(), pattern.casefold()
         return {"contains": wanted in folded, "starts": folded.startswith(wanted), "ends": folded.endswith(wanted)}[op]
     if node_type == "text_replace":

@@ -82,13 +82,25 @@ def test_call_automation_cannot_give_an_elevated_role_from_a_message(storage):
 
 # ---------- ENG-2: a typed regular expression can freeze the whole bot ----------
 
-@pytest.mark.xfail(strict=True, reason="ENG-2: a catastrophic-backtracking pattern is accepted when saving")
-def test_a_slow_typed_pattern_is_refused_when_saving():
+def test_a_slow_typed_pattern_cannot_freeze_the_bot():
+    import time
+    from utils.automations import engine as engine_module, patterns
+    # patterns that backtrack exponentially in Python's re are fine to save: RE2 matches in linear time
     for rule in (g([send("s", "hi")], [flow("trigger", "s")], options={"match": "regex", "text": "(a+)+$"}),
                  g([{"id": "c", "type": "message_text", "options": {"match": "regex", "text": "(x|x)*y"}}, send("s", "hi")],
                    [data("c", "out", "trigger", "only_if"), flow("trigger", "s")])):
-        errors = [p for p in graph.check(rule)[1] if p["level"] == "error"]
-        assert errors, "saved a pattern that backtracks exponentially on member text"
+        assert not [p for p in graph.check(rule)[1] if p["level"] == "error"]
+    started = time.monotonic()
+    assert not engine_module.text_matches("regex", "(a+)+$", "a" * 3000 + "!")
+    assert not patterns.search("(x|x)*y", "x" * 5000)
+    assert time.monotonic() - started < 0.5
+    assert engine_module.text_matches("regex", "h.llo", "HELLO there")
+
+
+def test_a_pattern_re2_cannot_run_is_refused_when_saving():
+    rule = g([send("s", "hi")], [flow("trigger", "s")], options={"match": "regex", "text": "(?<=a)b"})
+    errors = [p for p in graph.check(rule)[1] if p["level"] == "error"]
+    assert errors and "pattern" in errors[0]["message"].lower()
 
 
 # ---------- ENG-3 (F-72 changed): failed Only if runs still use up the server's minute budget ----------
