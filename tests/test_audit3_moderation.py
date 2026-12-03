@@ -318,7 +318,6 @@ def test_a_reaction_role_that_later_gained_moderation_permissions_is_not_given(s
 
 # ---------------------------------------------------------------- tickets (F-76 follow-up)
 
-@pytest.mark.xfail(strict=True, reason="MOD-4: answers sent at the same moment each pass the open-ticket limit")
 def test_ticket_answers_sent_at_once_still_open_one_ticket(storage):
     from test_audit2_forms import make_ticket_form, service_for, ticket_world
     from test_forms_bridge import GUILD, ROBIN, run

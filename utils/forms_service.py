@@ -8,11 +8,13 @@ same wherever it is filled in.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import json
 import logging
 import re
 import time
+import weakref
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -77,6 +79,20 @@ def in_background(work: Any) -> asyncio.Task[Any]:
     _background.add(task)
     task.add_done_callback(_background.discard)
     return task
+
+
+# One lock per (form, person): answers sent at the same moment are taken one
+# after another, so each sees the tickets the others opened (the open-ticket
+# limit and one-response forms can't be beaten by sending twice at once).
+_ANSWER_LOCKS: "weakref.WeakValueDictionary[tuple[int, int], asyncio.Lock]" = weakref.WeakValueDictionary()
+
+
+def _answer_lock(form_id: int, user_id: int) -> asyncio.Lock:
+    key = (int(form_id), int(user_id))
+    lock = _ANSWER_LOCKS.get(key)
+    if lock is None:
+        lock = _ANSWER_LOCKS[key] = asyncio.Lock()
+    return lock
 
 
 async def settle() -> None:
@@ -267,21 +283,22 @@ class FormsService:
             if not forms.edit_response(self.storage, form, response_id, user_id, cleaned):
                 raise FormError("That response can't be changed any more.")
             return {"response_id": response_id, "edited": True, "notified": False}
-        if not test:
-            allowed, why = forms.can_respond(form, forms.responses_of(self.storage, form["id"], user_id), forms.count_responses(self.storage, form["id"]),
-                                             withdrawn=forms.withdrawn_at(self.storage, form["id"], user_id))
-            if not allowed:
-                raise FormError(why)
-            too_many = await self.too_many_tickets(guild, form, user_id)
-            if too_many:
-                raise FormError(too_many)
-        new_id = forms.submit(self.storage, form, user_id, user_name, cleaned, test=test)
-        response = forms.get_response(self.storage, guild.id, new_id)
-        notified = await self.announce(guild, form, response)
-        failed: list[str] = []
-        if not test:
-            failed = await self.run_actions(guild, form, response, "submit")
-            hooks.form_submitted(self.bot, guild, form, user_id)
+        async with (contextlib.nullcontext() if test else _answer_lock(form["id"], user_id)):  # check, submit and open as one step
+            if not test:
+                allowed, why = forms.can_respond(form, forms.responses_of(self.storage, form["id"], user_id), forms.count_responses(self.storage, form["id"]),
+                                                 withdrawn=forms.withdrawn_at(self.storage, form["id"], user_id))
+                if not allowed:
+                    raise FormError(why)
+                too_many = await self.too_many_tickets(guild, form, user_id)
+                if too_many:
+                    raise FormError(too_many)
+            new_id = forms.submit(self.storage, form, user_id, user_name, cleaned, test=test)
+            response = forms.get_response(self.storage, guild.id, new_id)
+            notified = await self.announce(guild, form, response)
+            failed: list[str] = []
+            if not test:
+                failed = await self.run_actions(guild, form, response, "submit")
+                hooks.form_submitted(self.bot, guild, form, user_id)
         ticket_failed = any(entry.split(":", 1)[0] in forms.TICKET_ACTIONS for entry in failed)
         if ticket_failed:
             await self._report_failed_ticket(guild, form, response, failed)
