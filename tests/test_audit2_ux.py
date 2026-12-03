@@ -123,12 +123,18 @@ def server(storage, monkeypatch):
     return NS(cog=moderation.Moderation(make_bot(storage)), guild=guild, admin=admin, plain=plain, other=other)
 
 
-@pytest.mark.xfail(strict=True, reason="UX-06: /role strips or adds a role server-wide on the first call, with no confirmation")
 def test_role_asks_before_changing_every_member(server):
     interaction = make_interaction(server.guild, server.admin)
     asyncio.run(server.cog.role.callback(server.cog, interaction, app_commands.Choice(name="remove", value="remove"), TARGET))
     assert TARGET in server.plain.roles and TARGET in server.other.roles  # nothing changed yet
     assert interaction.response.sent and interaction.response.sent[0][1].get("view") is not None
+
+    view = interaction.response.sent[0][1]["view"]
+    assert "**2** member(s)" in said(interaction)
+    press = make_interaction(server.guild, server.admin)
+    asyncio.run(view.children[0].callback(press))          # Confirm
+    assert TARGET not in server.plain.roles and TARGET not in server.other.roles
+    assert "Done" in said(interaction)
 
 
 @pytest.mark.xfail(strict=True, reason="UX-07: a /poll closes after 5 minutes and its message never says when")

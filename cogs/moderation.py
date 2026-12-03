@@ -53,13 +53,17 @@ ROLE_ACTION_CHOICES = [
 class ConfirmView(discord.ui.View):
     """Generic Confirm/Cancel view for destructive actions - replaces the old
     bot's "type yes to confirm" plain-message prompts, which don't map to
-    slash commands well."""
+    slash commands well.
 
-    def __init__(self, *, author_id: int, timeout: float = 30.0) -> None:
+    Either await `wait()` and read `value`, or pass `on_confirm` (and
+    `on_cancel`, also run on timeout) so the command can return at once."""
+
+    def __init__(self, *, author_id: int, timeout: float = 30.0, on_confirm=None, on_cancel=None) -> None:
         super().__init__(timeout=timeout)
         self.author_id = author_id
         self.value: bool | None = None
         self.message: discord.Message | None = None
+        self.confirmed_action, self.cancelled_action = on_confirm, on_cancel
 
         confirm_button = discord.ui.Button(label="Confirm", style=discord.ButtonStyle.danger)
         confirm_button.callback = self._on_confirm
@@ -80,6 +84,9 @@ class ConfirmView(discord.ui.View):
             item.disabled = True
         await interaction.response.edit_message(view=self)
         self.stop()
+        action = self.confirmed_action if value else self.cancelled_action
+        if action is not None:
+            await action()
 
     async def _on_confirm(self, interaction: discord.Interaction) -> None:
         await self._finish(interaction, True)
@@ -96,6 +103,8 @@ class ConfirmView(discord.ui.View):
                 await self.message.edit(view=self)
             except discord.HTTPException:
                 pass
+        if self.cancelled_action is not None:
+            await self.cancelled_action()
 
 
 POLL_NUMBER_EMOJIS = ("1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣")
@@ -1195,22 +1204,40 @@ class Moderation(commands.Cog):
         if not targets:
             await self.bot.embeds.info_interaction(interaction, "Nothing To Do", "No members matched.", ephemeral=True)
             return
-        description = f"{'Adding' if adding else 'Removing'} {role.mention} for {min(len(targets), MAX_MASS_ACTION_TARGETS)} member(s)."
-        if len(targets) > MAX_MASS_ACTION_TARGETS:
-            description += (
-                f"\n⚠️ {len(targets)} members match, only the first {MAX_MASS_ACTION_TARGETS}"
-                " will be processed in this run. Re-run to continue."
-            )
-
-        await interaction.response.send_message(embed=self.bot.embeds.info_embed("Starting...", description))
+        count = min(len(targets), MAX_MASS_ACTION_TARGETS)
+        capped_note = (
+            f"\n⚠️ {len(targets)} members match, only the first {MAX_MASS_ACTION_TARGETS} will be processed in this run. Re-run to continue."
+            if len(targets) > MAX_MASS_ACTION_TARGETS else ""
+        )
+        description = f"{'Adding' if adding else 'Removing'} {role.mention} for {count} member(s).{capped_note}"
 
         reason = f"Mass role {'add' if adding else 'remove'} by {interaction.user}"
         action_fn = (lambda m: m.add_roles(role, reason=reason)) if adding else (lambda m: m.remove_roles(role, reason=reason))
-        done = await self._mass_apply(interaction, targets, action_fn, verb="Updating roles")
 
-        await interaction.edit_original_response(
-            embed=self.bot.embeds.success_embed("Done", f"{'Added' if adding else 'Removed'} {role.mention} for {done} member(s).")
+        async def run() -> None:
+            await interaction.edit_original_response(embed=self.bot.embeds.info_embed("Starting...", description), view=None)
+            done = await self._mass_apply(interaction, targets, action_fn, verb="Updating roles")
+            await interaction.edit_original_response(
+                embed=self.bot.embeds.success_embed("Done", f"{'Added' if adding else 'Removed'} {role.mention} for {done} member(s).")
+            )
+
+        async def cancelled() -> None:
+            try:
+                await interaction.edit_original_response(embed=self.bot.embeds.info_embed("Cancelled", "No roles were changed."), view=None)
+            except discord.HTTPException:
+                pass
+
+        view = ConfirmView(author_id=interaction.user.id, timeout=60.0, on_confirm=run, on_cancel=cancelled)
+        await interaction.response.send_message(
+            embed=self.bot.embeds.warning_embed(
+                "Confirm Role Change",
+                f"This will {'give' if adding else 'take'} {role.mention} {'to' if adding else 'from'} **{count}** member(s).{capped_note}"
+                "\n\nPress Confirm to start.",
+            ),
+            view=view,
+            ephemeral=True,
         )
+        view.message = await interaction.original_response()
 
     @app_commands.command(name="autorole", description="Auto roles moved to Automations: this shows where yours went.")
     @app_commands.default_permissions(manage_roles=True)
