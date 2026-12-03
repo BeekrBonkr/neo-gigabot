@@ -154,6 +154,8 @@ class Run:
             elif kind_of(node["type"]) == "reporter":
                 self.cache[key] = None  # a guard; the checker refuses loops
                 value = self._report(node)
+                # each value counts on the watchdog, so one block's inputs can't keep the bot busy (audit 3 F-128)
+                self.engine.watch_busy(self)
                 if isinstance(value, dict) and (spec_of(node["type"]) or {}).get("outputs"):  # an info node: every output at once
                     for out_port, out_value in value.items():
                         self.cache[(node_id, out_port)] = out_value

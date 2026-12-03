@@ -256,6 +256,9 @@ class _Checker:
     def facts_for(self, kind: str, value: Any) -> dict[str, Any]:
         return {}
 
+    def watch_busy(self, run: Any) -> None:
+        pass
+
 
 def conditions_pass(rule: dict[str, Any], facts: dict[str, Any], now: datetime, rng: random.Random) -> tuple[bool, list[dict[str, Any]]]:
     """Whether a rule's Only if passes for these facts, and the conditions checked
@@ -522,7 +525,15 @@ class Engine:
             return self._log(automation, event, "skipped", {"error": "This server's automations checked their Only if too many times this minute."})
         self.load_values(automation, event)
         run = flow.Run(self, automation, event, rule, dry=dry)
-        passed, checks = (True, []) if skip_conditions else _only_if(run)
+        try:
+            passed, checks = (True, []) if skip_conditions else _only_if(run)
+        except Budget as exc:  # its Only if alone went over the watchdog (audit 3 F-128)
+            if limited:
+                self.limits.add_busy(event.guild_id, run.busy())
+            if not dry:
+                await self._pause(automation, str(exc))
+                return self._log(automation, event, "paused", {"error": str(exc), "steps": run.results})
+            return self._log(automation, event, "failed", {"error": str(exc), "steps": run.results}, dry=dry)
         if not passed:
             if limited:  # working out "Only if" took time too (review 2026-12-03)
                 self.limits.add_busy(event.guild_id, run.busy())
@@ -705,6 +716,12 @@ class Engine:
     def _tripped(run: "flow.Run", message: str, error: type = None) -> None:
         run.results.append({"type": "watchdog", "label": "Watchdog", "ok": False, "result": message})
         raise (error or Budget)(message)
+
+    def watch_busy(self, run: "flow.Run") -> None:
+        """Called after each value is worked out: the run's time budget."""
+        seconds = model.LIMITS["run_busy_seconds"]
+        if run.busy() > seconds:
+            self._tripped(run, f"One run kept the bot busy for more than {seconds} seconds. Make the automation smaller.")
 
     def counted(self, run: "flow.Run") -> None:
         """Called before each block: the run's budgets, then the server's."""

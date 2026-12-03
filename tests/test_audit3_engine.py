@@ -212,7 +212,6 @@ class SlowMembers:
         return iter([])
 
 
-@pytest.mark.xfail(strict=True, reason="ENG-9: run_busy_seconds is only checked between blocks, so one block's values can stall the bot")
 def test_the_watchdog_stops_a_block_whose_values_take_too_long(storage):
     clock = Clock()
     executor = FakeExecutor()

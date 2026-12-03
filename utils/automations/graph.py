@@ -310,6 +310,7 @@ WEIGHTS: dict[str, int] = {
     "wait": 2, "wait_until": 2, "fire_signal": 2, "stop": 2, "set_variable": 2, "change_variable": 2,
     "run_automation": 5, "run_command": 5, "lock": 5, "unlock": 5, "slowmode": 5, "create_thread": 5,
     "move_voice": 5, "disconnect_voice": 5, "set_topic": 5,
+    "find_member": 5, "find_channel": 5, "find_role": 5,  # each may read the whole member list (audit 3 F-128)
     "rename_channel": 8,
     "purge": 15,
 }
