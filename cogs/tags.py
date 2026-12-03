@@ -73,11 +73,31 @@ class Tags(commands.Cog):
     @app_commands.autocomplete(name=tag_autocomplete)
     @app_commands.checks.has_permissions(manage_guild=True)
     async def delete_tag(self, interaction: discord.Interaction, name: str) -> None:
-        removed = store.delete_tag(self.bot.storage_path, interaction.guild.id, name)
-        if removed is None:
+        from cogs.moderation import ConfirmView
+
+        tag = store.get_tag(self.bot.storage_path, interaction.guild.id, name)
+        if tag is None:
             await self.bot.embeds.error_interaction(interaction, "No Such Tag", "There is no tag with that name.", ephemeral=True)
             return
-        await self.bot.embeds.success_interaction(interaction, "Tag Deleted", f"Deleted `{removed['name']}`.", ephemeral=True)
+
+        async def run() -> None:
+            removed = store.delete_tag(self.bot.storage_path, interaction.guild.id, name)
+            embed = (self.bot.embeds.success_embed("Tag Deleted", f"Deleted `{removed['name']}`.") if removed is not None
+                     else self.bot.embeds.info_embed("Already Gone", "Someone else deleted that tag meanwhile."))
+            await interaction.edit_original_response(embed=embed, view=None)
+
+        async def cancelled() -> None:
+            try:
+                await interaction.edit_original_response(embed=self.bot.embeds.info_embed("Kept", f"`{tag['name']}` was not deleted."), view=None)
+            except discord.HTTPException:
+                pass
+
+        view = ConfirmView(author_id=interaction.user.id, on_confirm=run, on_cancel=cancelled)
+        await interaction.response.send_message(
+            embed=self.bot.embeds.warning_embed("Delete Tag?", f"Delete `{tag['name']}`? Members will no longer be able to post it with `/tag`."),
+            view=view, ephemeral=True,
+        )
+        view.message = await interaction.original_response()
 
 
 async def setup(bot: commands.Bot) -> None:

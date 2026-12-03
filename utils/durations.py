@@ -26,3 +26,14 @@ def parse_duration(text: str) -> timedelta | None:
     if total_seconds <= 0 or total_seconds > MAX_DURATION_SECONDS:
         return None
     return timedelta(seconds=total_seconds)
+
+
+def format_duration(delta: timedelta) -> str:
+    """A duration in words, like "1 day 12 hours" or "10 minutes"."""
+    seconds = int(delta.total_seconds())
+    parts = []
+    for unit, size in (("week", 604800), ("day", 86400), ("hour", 3600), ("minute", 60), ("second", 1)):
+        amount, seconds = divmod(seconds, size)
+        if amount:
+            parts.append(f"{amount} {unit}{'' if amount == 1 else 's'}")
+    return " ".join(parts) or "0 seconds"

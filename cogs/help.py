@@ -53,11 +53,11 @@ CATEGORY_DEFS: Final[list[tuple[str, str, str, list[str]]]] = [
         "Moderation",
         [
             "kick", "ban", "tempban", "unban", "mute", "unmute", "warn", "warnings",
-            "purge", "clean", "lock", "unlock", "prune", "role",
+            "purge", "clean", "lockchannel", "unlockchannel", "prune", "role",
             "nick", "poll", "say", "modhistory", "note", "softban", "slowmode", "lockdown", "verification", "honeypot",
         ],
     ),
-    ("community", "💬", "Community", ["suggest", "suggestion", "tag", "tags", "form", "schedule", "automation", "stick", "stickembed", "stickslow", "stickstop", "stickstart", "stickremove", "getstickies"]),
+    ("community", "💬", "Community", ["suggest", "suggestion", "tag", "tags", "form", "schedule", "automation", "sticky"]),
     ("reactionroles", "🎭", "Reaction Roles & Role Menus", ["reactionrole", "rolemenu"]),
     ("settings", "⚙️", "Server Settings", ["settings"]),
     ("info", "ℹ️", "Info & Support", ["about", "whatsnew", "userinfo", "feedback"]),
@@ -406,6 +406,7 @@ class Help(commands.Cog):
             # the channel. The channel itself may also be unwritable (the bot was
             # mentioned somewhere it lacks Send Messages), which is nothing to
             # trace - there's simply nowhere left to answer.
+            embed.set_footer(text="Everyone in this channel can see this menu. It removes itself shortly.")
             try:
                 sent = await message.channel.send(
                     "*(Your DMs look closed, so here's the help menu - it'll clean itself up shortly.)*",

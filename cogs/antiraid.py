@@ -54,9 +54,48 @@ class JoinTracker:
 
 
 def account_too_new(created_at, min_days: int, now=None) -> bool:
-    if min_days <= 0:
+    if min_days <= 0 or created_at is None:
         return False
     return (now or discord.utils.utcnow()) - created_at < timedelta(days=min_days)
+
+
+# What anti-raid decided for each join, so the other join listeners (welcome,
+# automations) leave a member it turns away alone, whichever of them runs first.
+# Keyed by the member object discord.py hands every listener for one join.
+_DECISIONS: dict[int, tuple[object, float, tuple[str, str] | None]] = {}
+DECISION_SECONDS = 120.0
+
+
+def turn_away_reason(storage_path, member, tracker: JoinTracker | None) -> tuple[str, str] | None:
+    """(audit log reason, DM text) when anti-raid turns this joining member
+    away, else None. Decided once per join: later calls get the same answer,
+    even if a lockdown started in between."""
+    now = time.monotonic()
+    entry = _DECISIONS.get(id(member))
+    if entry is not None and entry[0] is member and now - entry[1] < DECISION_SECONDS:
+        return entry[2]
+    decision = None
+    if not getattr(member, "bot", False):
+        settings = get_guild_settings(storage_path, member.guild.id)
+        if enabled_in(settings, "antiraid"):
+            min_days = int(settings.get("antiraid_min_account_age_days", 0) or 0)
+            if account_too_new(getattr(member, "created_at", None), min_days):
+                decision = (f"Account younger than {min_days} day(s)",
+                            f"This server only accepts Discord accounts that are at least {min_days} day(s) old. You're welcome back once yours is.")
+            elif tracker is not None and tracker.remaining(member.guild.id) > 0:
+                decision = ("Joined during a lockdown", "The server is temporarily not accepting new members. Please try again later.")
+    for key in [key for key, (_, at, _) in _DECISIONS.items() if now - at >= DECISION_SECONDS]:
+        del _DECISIONS[key]
+    _DECISIONS[id(member)] = (member, now, decision)
+    return decision
+
+
+def turned_away(bot, member) -> bool:
+    """Whether anti-raid turns this joining member away. For the other
+    on_member_join listeners: no greeting, DM or join automation for them."""
+    get_cog = getattr(bot, "get_cog", None)
+    cog = get_cog("AntiRaid") if callable(get_cog) else None
+    return turn_away_reason(bot.storage_path, member, getattr(cog, "tracker", None)) is not None
 
 
 class AntiRaid(commands.Cog):
@@ -98,15 +137,9 @@ class AntiRaid(commands.Cog):
         settings = get_guild_settings(self.bot.storage_path, guild.id)
         if not enabled_in(settings, "antiraid"):
             return
-        min_days = int(settings.get("antiraid_min_account_age_days", 0) or 0)
-        if account_too_new(member.created_at, min_days):
-            await self._turn_away(
-                member, f"Account younger than {min_days} day(s)",
-                f"This server only accepts Discord accounts that are at least {min_days} day(s) old. You're welcome back once yours is.",
-            )
-            return
-        if self.tracker.remaining(guild.id) > 0:
-            await self._turn_away(member, "Joined during a lockdown", "The server is temporarily not accepting new members. Please try again later.")
+        reason = turn_away_reason(self.bot.storage_path, member, self.tracker)
+        if reason is not None:
+            await self._turn_away(member, *reason)
             return
         if not settings.get("antiraid_enabled"):
             return
@@ -132,7 +165,7 @@ class AntiRaid(commands.Cog):
     @app_commands.checks.bot_has_permissions(kick_members=True)
     async def lockdown_on(self, interaction: discord.Interaction, minutes: app_commands.Range[int, 1, 1440] = 10) -> None:
         self.tracker.lock(interaction.guild.id, minutes)
-        await self.bot.embeds.success_interaction(interaction, "Lockdown Started", f"New members will be kicked for the next **{minutes} minute(s)**. End it with `/lockdown off`.")
+        await self.bot.embeds.success_interaction(interaction, "Lockdown Started", f"New members will be kicked for the next **{minutes} minute(s)**. End it with `/lockdown off`.", ephemeral=True)
         await self._alert(interaction.guild, "🛡️ Lockdown Started", f"Started by {interaction.user.mention} for {minutes} minute(s).")
 
     @lockdown.command(name="off", description="End the lockdown now.")
@@ -141,7 +174,7 @@ class AntiRaid(commands.Cog):
         if not self.tracker.unlock(interaction.guild.id):
             await self.bot.embeds.info_interaction(interaction, "No Lockdown", "The server isn't locked down.", ephemeral=True)
             return
-        await self.bot.embeds.success_interaction(interaction, "Lockdown Ended", "New members can join again.")
+        await self.bot.embeds.success_interaction(interaction, "Lockdown Ended", "New members can join again.", ephemeral=True)
         await self._alert(interaction.guild, "🛡️ Lockdown Ended", f"Ended by {interaction.user.mention}.")
 
     @lockdown.command(name="status", description="Show whether the server is locked down.")

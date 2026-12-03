@@ -110,7 +110,8 @@ class Automod(commands.Cog):
                 return None
         mention_count = len(message.raw_mentions) + len(message.raw_role_mentions) + (1 if message.mention_everyone else 0)
         scam_list = scamlinks.load(self.bot.storage_path) if rules.rule_action(settings, "scam") != "off" else None
-        rule = rules.content_violation(message.content, mention_count, settings, scam_list)
+        # the whole message: a forwarded message's text counts like typed text
+        rule = rules.content_violation(self._whole(message)[0], mention_count, settings, scam_list)
         if rule == "scam":
             await self.learn_scam_post(message, "scam", settings)
         if rule is None and rules.rule_action(settings, "scampost") != "off" and await self._known_scam_post(message):
@@ -204,13 +205,14 @@ class Automod(commands.Cog):
         try:
             content, attachments = self._whole(message)
             sample = scamposts.sample_of(content)
+            owner_id = getattr(message.guild, "owner_id", None)  # one owner's servers are one voice
             learned = []
             fingerprint = scamposts.text_fingerprint(content)
             if fingerprint is not None:
-                learned.append(scamposts.learn(self.bot.storage_path, "text", fingerprint, message.guild.id, sample, source))
+                learned.append(scamposts.learn(self.bot.storage_path, "text", fingerprint, message.guild.id, sample, source, owner_id=owner_id))
             for filename, fingerprint in await self._image_fingerprints(attachments):
                 learned.append(scamposts.learn(self.bot.storage_path, "image", fingerprint, message.guild.id, f"[picture: {filename}] {sample}"[:scamposts.SAMPLE_LENGTH],
-                                               source, distance=scamposts.IMAGE_DISTANCE))
+                                               source, owner_id=owner_id, distance=scamposts.IMAGE_DISTANCE))
             if learned:
                 LOGGER.info("Scam message from guild %s (%s) on the shared list: %s", message.guild.id, source, ", ".join(learned))
         except Exception:  # noqa: BLE001 - learning must never get in the way of removing the message
@@ -341,6 +343,20 @@ class Automod(commands.Cog):
             await self.check(after, edited=True)
         except Exception:  # noqa: BLE001
             LOGGER.exception("Automod failed on an edit in guild %s", getattr(after.guild, "id", None))
+
+    @commands.Cog.listener()
+    async def on_raw_message_edit(self, payload: discord.RawMessageUpdateEvent) -> None:
+        """Edits to messages outside the message cache (older ones, or from
+        before a restart) only arrive here; cached ones go to on_message_edit."""
+        if payload.cached_message is not None or payload.guild_id is None or "content" not in payload.data:
+            return
+        message = payload.message
+        if getattr(message, "guild", None) is None or not isinstance(message.author, discord.Member):
+            return  # without a member to check, there is nothing to apply the rules to
+        try:
+            await self.check(message, edited=True)
+        except Exception:  # noqa: BLE001
+            LOGGER.exception("Automod failed on an uncached edit in guild %s", payload.guild_id)
 
 
 async def setup(bot: commands.Bot) -> None:

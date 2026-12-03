@@ -57,6 +57,14 @@ def count_warnings(storage_path: Path, guild_id: int, user_id: int, *, within_da
     return row["c"] if row else 0
 
 
+def get_warning(storage_path: Path, guild_id: int, warning_id: int) -> dict[str, Any] | None:
+    """One warning by its ID, or None if this guild has no warning with that ID."""
+    ensure_warnings_table(storage_path)
+    with connect(storage_path) as connection:
+        row = connection.execute("SELECT * FROM warnings WHERE id = ? AND guild_id = ?", (int(warning_id), int(guild_id))).fetchone()
+    return dict(row) if row is not None else None
+
+
 def remove_warning(storage_path: Path, guild_id: int, warning_id: int) -> dict[str, Any] | None:
     """Delete one warning by its ID. Returns the removed row, or None if no
     warning with that ID exists in this guild (the guild check stops one

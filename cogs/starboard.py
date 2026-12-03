@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import logging
+import weakref
 
 import discord
 from discord.ext import commands
@@ -11,6 +13,7 @@ from utils.settings import (
     get_starboard_emoji,
     get_starboard_threshold,
     starboard_ignores_nsfw,
+    starboard_includes_private,
     starboard_selfstar_allowed,
 )
 from utils.starboard import delete_starboard_post, get_starboard_post, save_starboard_post
@@ -27,6 +30,9 @@ class Starboard(commands.Cog):
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+        # one lock per starred message, so two reactions at once can't both post it;
+        # a lock is forgotten once nobody holds or waits for it
+        self._locks: weakref.WeakValueDictionary[tuple[int, int], asyncio.Lock] = weakref.WeakValueDictionary()
 
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
@@ -69,8 +75,21 @@ class Starboard(commands.Cog):
             if callable(is_nsfw) and is_nsfw():
                 return
 
+        if not starboard_includes_private(self.bot.storage_path, guild.id) and not self._everyone_sees(guild, source_channel):
+            return  # a staff-only channel's messages don't belong on a public board
+
+        key = (guild.id, payload.message_id)
+        lock = self._locks.get(key)
+        if lock is None:
+            lock = self._locks[key] = asyncio.Lock()
+        async with lock:
+            await self._sync_post(guild, starboard_channel, source_channel, payload.message_id, star_emoji)
+
+    async def _sync_post(self, guild: discord.Guild, starboard_channel: discord.TextChannel, source_channel,
+                         message_id: int, star_emoji: str) -> None:
+        """Post a starred message, or update its post, from its current star count."""
         try:
-            message = await source_channel.fetch_message(payload.message_id)
+            message = await source_channel.fetch_message(message_id)
         except (discord.NotFound, discord.Forbidden, discord.HTTPException):
             return
 
@@ -98,10 +117,26 @@ class Starboard(commands.Cog):
                 embed=self._build_star_embed(message),
             )
         except (discord.Forbidden, discord.HTTPException) as exc:
-            LOGGER.warning("Could not post to starboard channel %s in guild %s: %s", starboard_channel_id, guild.id, exc)
+            LOGGER.warning("Could not post to starboard channel %s in guild %s: %s", starboard_channel.id, guild.id, exc)
             return
 
         save_starboard_post(self.bot.storage_path, guild.id, message.id, starboard_message.id, star_count)
+
+    @staticmethod
+    def _everyone_sees(guild: discord.Guild, channel) -> bool:
+        """Whether @everyone can see this channel (for a thread: its channel,
+        and private threads never)."""
+        if isinstance(channel, discord.Thread):
+            if channel.type == discord.ChannelType.private_thread:
+                return False
+            channel = channel.parent
+            if channel is None:
+                return False
+        everyone = guild.default_role
+        overwrite = channel.overwrites_for(everyone).view_channel
+        if overwrite is not None:
+            return overwrite
+        return bool(everyone.permissions.view_channel or everyone.permissions.administrator)
 
     async def _author_reacted(self, reaction: discord.Reaction, author_id: int) -> bool:
         """Whether the message author is among a reaction's reactors. Costs a

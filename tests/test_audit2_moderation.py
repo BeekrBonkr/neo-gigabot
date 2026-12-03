@@ -65,6 +65,39 @@ def test_member_actions_refuse_a_target_ranked_above_the_moderator(server, comma
     assert list_warnings(server.storage, server.guild.id, server.senior.id) == []
 
 
+def test_ban_and_tempban_reach_someone_who_already_left(server):
+    """UX-03: someone who left has no rank to check; they are banned by ID."""
+    banned = []
+
+    async def guild_ban(user, **kwargs):
+        banned.append(user.id)
+
+    server.guild.ban = guild_ban
+    gone = NS(id=55, mention="<@55>", name="gone", __str__=lambda: "gone")
+
+    async def send(*args, **kwargs):
+        raise discord.Forbidden(NS(status=403, reason="Forbidden"), "no shared server")
+
+    gone.send = send
+    asyncio.run(Moderation.ban.callback(server.cog, make_interaction(server.guild, server.junior), gone))
+    asyncio.run(Moderation.tempban.callback(server.cog, make_interaction(server.guild, server.junior), gone, "1d"))
+    assert banned == [55, 55]
+
+
+def test_warnings_of_someone_who_left_can_be_viewed_and_cleared(server):
+    add_warning(server.storage, server.guild.id, 55, server.senior.id, "spamming")
+    gone = NS(id=55, mention="<@55>", __str__=lambda: "gone")
+    interaction = make_interaction(server.guild, server.junior)
+    asyncio.run(Moderation.warnings_view.callback(server.cog, interaction, gone))
+    assert "spamming" in said(interaction)
+    interaction = make_interaction(server.guild, server.junior)
+    asyncio.run(Moderation.warnings_clear.callback(server.cog, interaction, gone))
+    assert len(list_warnings(server.storage, server.guild.id, 55)) == 1       # asks first (UX-19)
+    view = interaction.response.sent[0][1]["view"]
+    asyncio.run(view.children[0].callback(make_interaction(server.guild, server.junior)))
+    assert list_warnings(server.storage, server.guild.id, 55) == [] and "Warnings Cleared" in said(interaction)
+
+
 def test_unmute_refuses_a_target_ranked_above_the_moderator(server):
     lifted = []
 
@@ -77,7 +110,6 @@ def test_unmute_refuses_a_target_ranked_above_the_moderator(server):
     assert "can't unmute" in said(interaction) and lifted == []
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-4: /warnings remove has no self or rank check")
 def test_warnings_remove_refuses_the_moderators_own_and_a_seniors_warnings(server):
     own = add_warning(server.storage, server.guild.id, server.junior.id, server.senior.id, "spamming")
     seniors = add_warning(server.storage, server.guild.id, server.senior.id, server.admin.id, "rude")
@@ -90,7 +122,13 @@ def test_warnings_remove_refuses_the_moderators_own_and_a_seniors_warnings(serve
     assert len(list_warnings(server.storage, server.guild.id, server.senior.id)) == 1
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-8: /lock and /unlock let a Forbidden from set_permissions escape as 'Command Failed'")
+def test_warnings_remove_still_removes_a_juniors_warning(server):
+    warning_id = add_warning(server.storage, server.guild.id, server.junior.id, server.admin.id, "spamming")
+    interaction = make_interaction(server.guild, server.senior)
+    asyncio.run(Moderation.warnings_remove.callback(server.cog, interaction, warning_id))
+    assert list_warnings(server.storage, server.guild.id, server.junior.id) == [] and "Warning Removed" in said(interaction)
+
+
 def test_lock_explains_when_the_bot_cannot_edit_the_channel_permissions(server, monkeypatch):
     monkeypatch.setattr(moderation, "may_manage_channel", lambda interaction, channel: True)
 
@@ -110,8 +148,50 @@ def test_lock_explains_when_the_bot_cannot_edit_the_channel_permissions(server, 
 
     server.guild.default_role = EVERYONE
     interaction = make_interaction(server.guild, server.admin, channel=Channel())
-    asyncio.run(Moderation.lock.callback(server.cog, interaction))  # raises today
+    asyncio.run(Moderation.lock.callback(server.cog, interaction))
     assert "permission" in said(interaction).lower()
+    for command in (Moderation.lock, Moderation.unlock):   # and the bot asks for Manage Roles before trying
+        cells = [cell.cell_contents for check in command.checks for cell in (check.__closure__ or ())]
+        assert any(isinstance(c, dict) and c.get("manage_roles") for c in cells), command.name
+
+
+@pytest.mark.parametrize("command", ["kick", "ban", "softban", "tempban"])
+def test_a_failed_removal_is_taken_back_by_dm(server, command):
+    """F-16: the notice DM goes out first (afterwards the member may share no
+    server with the bot); when the action then fails, a correction follows."""
+    async def refuse(*args, **kwargs):
+        raise discord.Forbidden(NS(status=403, reason="Missing Permissions"), "Missing Permissions")
+
+    server.junior.kick = server.junior.ban = refuse
+    interaction = make_interaction(server.guild, server.senior)
+    args = ("1d",) if command == "tempban" else ()
+    asyncio.run(getattr(Moderation, command).callback(server.cog, interaction, server.junior, *args))
+    assert "Failed" in said(interaction)
+    assert len(server.junior.dms) == 2 and "not" in server.junior.dms[1].description
+
+
+def test_a_mute_says_how_long_in_words_and_until_when(server):
+    """UX-42: the raw duration text is no longer echoed back."""
+    async def timeout(delta, reason=None):
+        pass
+
+    server.junior.timeout = timeout
+    interaction = make_interaction(server.guild, server.senior)
+    asyncio.run(Moderation.mute.callback(server.cog, interaction, server.junior, "1d12h"))
+    assert "1 day 12 hours" in said(interaction) and "<t:" in said(interaction)
+    assert "1 day 12 hours" in server.junior.dms[0].description
+
+
+def test_the_softban_notice_is_not_titled_kicked(server):
+    async def ban(**kwargs):
+        pass
+
+    async def unban(user, reason=None):
+        pass
+
+    server.junior.ban, server.guild.unban = ban, unban
+    asyncio.run(Moderation.softban.callback(server.cog, make_interaction(server.guild, server.senior), server.junior))
+    assert server.junior.dms[0].title == "You Were Removed"
 
 
 # ---------------------------------------------------------------- command permission defaults
@@ -173,7 +253,6 @@ def test_a_servers_allowed_domains_override_the_scam_list(storage, monkeypatch):
     assert asyncio.run(cog.check(message)) is None and deleted == []
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-2: scam/invite/word rules only read message.content, never a forwarded message's text")
 def test_a_forwarded_scam_link_is_caught_like_a_typed_one(storage, monkeypatch):
     cog = _automod(storage, monkeypatch)
     scamlinks.block(storage, "steamcommunlty.example")
@@ -183,23 +262,40 @@ def test_a_forwarded_scam_link_is_caught_like_a_typed_one(storage, monkeypatch):
     assert asyncio.run(cog.check(message)) == "scam" and deleted == [True]
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-3: banned words are matched on raw text, so lookalike letters or a zero-width space get past")
+def test_a_forwarded_banned_word_is_caught(storage, monkeypatch):
+    cog = _automod(storage, monkeypatch)
+    update_guild_settings(storage, 1, {"automod_words_action": "delete", "automod_banned_words": "slur"})
+    message, deleted, _ = _msg(storage, "look at this")
+    message.message_snapshots = [NS(content="what a slur", attachments=[])]
+    assert asyncio.run(cog.check(message)) == "words" and deleted == [True]
+
+
 def test_banned_words_survive_lookalike_letters_and_invisible_characters(storage, monkeypatch):
     cog = _automod(storage, monkeypatch)
     update_guild_settings(storage, 1, {"automod_words_action": "delete", "automod_banned_words": "slur"})
     for disguised in ("ѕlur", "s​lur", "ｓｌｕｒ"):   # Cyrillic s, zero-width space, fullwidth
         message, deleted, _ = _msg(storage, disguised)
         assert asyncio.run(cog.check(message)) == "words", disguised
+    message, deleted, _ = _msg(storage, "slurp your soup")       # still whole words only
+    assert asyncio.run(cog.check(message)) is None and deleted == []
 
 
-@pytest.mark.xfail(strict=True, reason="F-22: no on_raw_message_edit, so edits to uncached messages are never checked")
 def test_automod_listens_for_edits_to_messages_outside_the_cache():
     from cogs.automod import Automod
 
     assert any(name == "on_raw_message_edit" for name, _ in Automod.__cog_listeners__)
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-1: two servers with the same owner are enough to make any text an active scam fingerprint")
+def test_an_edit_outside_the_cache_is_checked_and_a_cached_one_is_left_to_on_message_edit(storage, monkeypatch):
+    cog = _automod(storage, monkeypatch)
+    update_guild_settings(storage, 1, {"automod_invites_action": "delete"})
+    message, deleted, _ = _msg(storage, "discord.gg/raid")
+    asyncio.run(cog.on_raw_message_edit(NS(cached_message=message, guild_id=1, data={"content": "x"}, message=message)))
+    assert deleted == []
+    asyncio.run(cog.on_raw_message_edit(NS(cached_message=None, guild_id=1, data={"content": "x"}, message=message)))
+    assert deleted == [True]
+
+
 def test_two_servers_of_one_owner_cannot_confirm_a_scam_fingerprint_alone(storage, monkeypatch):
     cog = _automod(storage, monkeypatch)
     text = "good morning everyone hope you all have a really great day today friends"
@@ -211,18 +307,19 @@ def test_two_servers_of_one_owner_cannot_confirm_a_scam_fingerprint_alone(storag
     assert scamposts.counts(storage)["active"] == 0
 
 
-def test_an_active_fingerprint_removes_and_flags_in_a_third_server(storage, monkeypatch):
-    """What MOD-1 leads to: once active, an innocent member's matching text is removed."""
+def test_an_active_fingerprint_removes_and_flags_in_another_server(storage, monkeypatch):
+    """What MOD-1 led to: once active, a member's matching text is removed. Since the
+    fix, honeypot catches need servers of three different owners for that."""
     cog = _automod(storage, monkeypatch)
     text = "good morning everyone hope you all have a really great day today friends"
-    for guild_id in (1, 2):
+    for guild_id in (1, 2, 3):
         update_guild_settings(storage, guild_id, {"automod_scampost_action": "delete"})
         message, _, _ = _msg(storage, text)
-        message.guild.id = guild_id
+        message.guild.id, message.guild.owner_id = guild_id, 900 + guild_id
         asyncio.run(cog.learn_scam_post(message, "honeypot"))
-    update_guild_settings(storage, 3, {"automod_scampost_action": "warn"})
+    update_guild_settings(storage, 4, {"automod_scampost_action": "warn"})
     message, deleted, _ = _msg(storage, "Good morning everyone, hope you all have a REALLY great day today friends!")
-    message.guild.id = 3
+    message.guild.id = 4
     assert asyncio.run(cog.check(message)) == "scampost" and deleted == [True]
 
 
@@ -246,7 +343,6 @@ def test_lockdown_commands_start_report_and_end_a_lockdown(storage):
     assert replies == ["Lockdown Started", "Lockdown", "Lockdown Ended", "No Lockdown"]
 
 
-@pytest.mark.xfail(strict=True, reason="F-23: a member anti-raid kicks is still greeted in public and by DM")
 def test_a_member_turned_away_by_antiraid_is_not_greeted(storage, monkeypatch):
     from cogs.antiraid import AntiRaid
     from cogs.welcome import Welcome
@@ -266,10 +362,48 @@ def test_a_member_turned_away_by_antiraid_is_not_greeted(storage, monkeypatch):
     bot = NS(storage_path=storage, user=NS(id=42), embeds=NS(warning_embed=lambda *a: None))
     for cog in (AntiRaid(bot), Welcome(bot)):  # discord.py runs every on_member_join listener
         asyncio.run(cog.on_member_join(member))
-    assert member.kicked and sent == [] and dms == []
+    # the one DM is anti-raid's own notice (an embed, so no text); the welcome DM text never goes out
+    assert member.kicked and sent == [] and dms == [None]
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-5: the verification role is never checked against the person who sets it")
+def test_join_automations_skip_a_member_antiraid_turns_away(storage, monkeypatch):
+    import cogs.automations as automations
+    from cogs.antiraid import AntiRaid
+
+    monkeypatch.setattr(automations, "build_event", lambda kind, guild, member=None: (kind, member.id))
+    update_guild_settings(storage, 1, {"antiraid_min_account_age_days": 7})
+    bot = NS(storage_path=storage)
+    raid = AntiRaid(bot)
+    bot.get_cog = lambda name: raid if name == "AntiRaid" else None
+    cog = automations.Automations.__new__(automations.Automations)
+    dispatched = []
+    cog.bot, cog.engine, cog._listening = bot, NS(dispatch=dispatched.append), lambda guild, kind: True
+    for member_id, age in ((5, timedelta(hours=2)), (6, timedelta(days=30))):
+        asyncio.run(cog.on_member_join(NS(id=member_id, bot=False, guild=NS(id=1), created_at=datetime.now(timezone.utc) - age)))
+    assert dispatched == [("member_join", 6)]
+
+
+def test_the_member_who_starts_a_lockdown_is_still_greeted_whichever_listener_runs_first(storage):
+    """F-23: the decision is made once per join, so a lockdown that this very
+    join starts does not stop its greeting (anti-raid does not kick them)."""
+    from cogs.antiraid import AntiRaid
+    from cogs.welcome import Welcome
+    from tests.test_welcome import _member
+
+    dms = []
+    member, sent = _member(dms)
+    member.id, member.created_at = 5, datetime.now(timezone.utc) - timedelta(days=400)
+    update_guild_settings(storage, 1, {"antiraid_enabled": True, "antiraid_join_limit": 1, "welcome_enabled": True, "welcome_channel_ids": ["7"],
+                                       "join_message": "Welcome {name}!", "welcome_dm_message": "Hi {name}", "welcome_styles": ["text"]})
+    bot = NS(storage_path=storage, user=NS(id=42), embeds=NS(warning_embed=lambda *a: None))
+    raid = AntiRaid(bot)
+    bot.get_cog = lambda name: raid if name == "AntiRaid" else None
+    asyncio.run(raid.on_member_join(member))          # the limit is 1: this join starts a lockdown
+    assert raid.tracker.remaining(1) > 0
+    asyncio.run(Welcome(bot).on_member_join(member))
+    assert sent and dms
+
+
 def test_a_modules_manager_cannot_point_verification_at_an_admin_role(storage):
     from cogs.panel_bridge import BridgeError, PanelBridge
 
@@ -286,7 +420,6 @@ def test_a_modules_manager_cannot_point_verification_at_an_admin_role(storage):
         bridge._may_change(guild.id, helper.id, before, after)
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-5: /verification role accepts a role above the admin's own and one with Administrator")
 def test_verification_role_refuses_a_role_above_the_admin_setting_it(storage):
     from cogs.verification import Verification
 
@@ -312,7 +445,6 @@ def test_a_join_automation_cannot_give_every_newcomer_a_moderation_role(storage)
 
 # ---------------------------------------------------------------- schedules, stickies, starboard
 
-@pytest.mark.xfail(strict=True, reason="F-18: a Manage Server member without Mention Everyone can schedule @everyone pings")
 def test_scheduled_pings_need_the_creators_mention_everyone_permission(storage):
     from cogs.schedules import Schedules
 
@@ -343,7 +475,6 @@ def test_scheduled_pings_need_the_creators_mention_everyone_permission(storage):
     assert not sent or not sent[0].everyone
 
 
-@pytest.mark.xfail(strict=True, reason="F-21: two sticky re-posts that queue on the lock leave an untracked copy behind")
 def test_two_queued_sticky_reposts_leave_a_single_copy(storage):
     from cogs.stickies import Stickies
 
@@ -418,7 +549,7 @@ def _starboard(storage, *, source_private=False):
             return message
 
     board, source = TextChannel(20), TextChannel(21)
-    everyone = Role(1, "@everyone", 0, default=True)
+    everyone = Role(1, "@everyone", 0, discord.Permissions(view_channel=True), default=True)
     source._ow = {everyone: discord.PermissionOverwrite(view_channel=False)} if source_private else {}
     author = NS(id=5, display_avatar=NS(url="https://cdn.example/a.png"), __str__=lambda: "author")
     message = NS(id=77, content="staff only: ban list", author=author, attachments=[], jump_url="https://discord.com/channels/1/21/77",
@@ -430,7 +561,6 @@ def _starboard(storage, *, source_private=False):
     return cog, payload, posted
 
 
-@pytest.mark.xfail(strict=True, reason="F-21: two star events for one message both post it to the starboard")
 def test_two_star_events_at_once_post_a_message_once(storage):
     cog, payload, posted = _starboard(storage)
 
@@ -441,8 +571,14 @@ def test_two_star_events_at_once_post_a_message_once(storage):
     assert len(posted) == 1
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-7: starboard reposts messages from channels @everyone cannot see")
 def test_starboard_does_not_repost_from_a_hidden_channel(storage):
     cog, payload, posted = _starboard(storage, source_private=True)
     asyncio.run(cog._handle_star_change(payload))
     assert posted == []
+
+
+def test_starboard_reposts_from_a_hidden_channel_when_the_server_asks(storage):
+    cog, payload, posted = _starboard(storage, source_private=True)
+    update_guild_settings(storage, 1, {"starboard_include_private": True})
+    asyncio.run(cog._handle_star_change(payload))
+    assert len(posted) == 1

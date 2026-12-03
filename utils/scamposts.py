@@ -10,8 +10,13 @@ Fingerprints are learned from messages the bot already removed for a strong
 reason (a known scam link, the same message in several channels, a post in a
 honeypot channel). One server's word is not enough: a fingerprint starts
 "pending" and only becomes "active", the state in which it removes messages,
-once a second server caught the same thing or the owner approved it. The
-owner can also reject one, which keeps it from ever being learned again.
+once servers of two different owners caught it with a known scam link, or the
+owner approved it. Honeypot and crosspost catches say less (anyone can post
+in their own honeypot, and crossposting is spam, not always a scam), so a
+fingerprint they found is only a candidate until servers of a third owner
+catch it too. Servers count by who owns them, so one person with several
+servers is one voice. The owner can also reject a fingerprint, which keeps
+it from ever being learned again.
 
 Stored next to the scam domains in storage/scam.db. No author is recorded:
 only the fingerprint, a short excerpt for the owner's review, and which
@@ -41,7 +46,9 @@ IMAGE_PATTERNS = 12         # ...by their 12x12 broadest patterns: 143 bits
 IMAGE_DISTANCE = 14         # bits that may differ and still count as the same picture
 IMAGE_MIN_CONTRAST = 8.0    # less spread than this (of 255) and the picture is too plain to fingerprint
 IMAGE_MAX_PIXELS = 20_000_000
-CONFIRM_GUILDS = 2          # servers that must catch it before it becomes active
+CONFIRM_OWNERS = 2          # server owners whose servers caught it with a known scam link
+CANDIDATE_OWNERS = 3        # server owners needed when honeypots or crossposts caught it
+STRONG_SOURCES = ("scam",)  # catches that can activate a fingerprint with CONFIRM_OWNERS
 PENDING_KEEP_SECONDS = 30 * 86400
 ACTIVE_KEEP_SECONDS = 180 * 86400
 SAMPLE_LENGTH = 200
@@ -63,9 +70,14 @@ CREATE TABLE IF NOT EXISTS scam_posts (
 CREATE TABLE IF NOT EXISTS scam_post_guilds (
     post_id INTEGER NOT NULL,
     guild_id INTEGER NOT NULL,
+    owner_id INTEGER,                  -- who owned the server then; NULL for rows from before owners were kept
+    source TEXT,                       -- the rule that caught it there, or 'hit' when an active one removed a message
     PRIMARY KEY (post_id, guild_id)
 );
 """
+# Who stands behind a catch: the server's owner, or the server itself for rows without one.
+_VOICE = "COALESCE(g.owner_id, -g.guild_id)"
+_STRONG_SQL = "(" + ", ".join(f"'{source}'" for source in STRONG_SOURCES) + ")"
 
 # Letters from other alphabets that look like Latin ones, as scammers use them.
 _LOOKALIKES = str.maketrans({
@@ -182,12 +194,20 @@ def clear_cache() -> None:
 def _connect(storage_path: Path) -> sqlite3.Connection:
     connection = _connect_db(storage_path)
     connection.executescript(CREATE_SQL)
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(scam_post_guilds)")}
+    if "owner_id" not in columns:   # databases from before owners were counted
+        with connection:
+            connection.execute("ALTER TABLE scam_post_guilds ADD COLUMN owner_id INTEGER")
+            connection.execute("ALTER TABLE scam_post_guilds ADD COLUMN source TEXT")
+            connection.execute("UPDATE scam_post_guilds SET source = (SELECT p.source FROM scam_posts p WHERE p.id = post_id)")
     return connection
 
 
 def _rows(connection: sqlite3.Connection, where: str = "", args: tuple = ()) -> list[dict[str, Any]]:
-    query = ("SELECT p.*, (SELECT COUNT(*) FROM scam_post_guilds g WHERE g.post_id = p.id) AS guilds FROM scam_posts p "
-             + where + " ORDER BY p.last_seen DESC")
+    query = ("SELECT p.*, (SELECT COUNT(*) FROM scam_post_guilds g WHERE g.post_id = p.id) AS guilds, "
+             f"(SELECT COUNT(DISTINCT {_VOICE}) FROM scam_post_guilds g WHERE g.post_id = p.id AND g.source != 'hit') AS owners, "
+             f"(SELECT COUNT(DISTINCT {_VOICE}) FROM scam_post_guilds g WHERE g.post_id = p.id AND g.source IN {_STRONG_SQL}) AS strong_owners "
+             "FROM scam_posts p " + where + " ORDER BY p.last_seen DESC")
     return [dict(row) for row in connection.execute(query, args)]
 
 
@@ -202,11 +222,18 @@ def load(storage_path: Path) -> ScamPosts:
     return _CACHE[key]
 
 
+def needs_owners(post: dict[str, Any]) -> int:
+    """How many more server owners must catch a pending fingerprint before it
+    becomes active on its own."""
+    return max(0, min(CONFIRM_OWNERS - post["strong_owners"], CANDIDATE_OWNERS - post["owners"]))
+
+
 def learn(storage_path: Path, kind: str, fingerprint: int, guild_id: int, sample: str, source: str,
-          *, distance: int = TEXT_DISTANCE, now: float | None = None) -> str:
-    """Record that a server caught this as a scam. Returns the fingerprint's
-    status afterwards: "pending", "active" (now removing messages everywhere)
-    or "rejected" (the owner said it is not a scam; nothing was recorded)."""
+          *, owner_id: int | None = None, distance: int = TEXT_DISTANCE, now: float | None = None) -> str:
+    """Record that a server (owned by `owner_id`) caught this as a scam.
+    Returns the fingerprint's status afterwards: "pending", "active" (now
+    removing messages everywhere) or "rejected" (the owner said it is not a
+    scam; nothing was recorded)."""
     now = time.time() if now is None else now
     connection = _connect(storage_path)
     try:
@@ -224,9 +251,14 @@ def learn(storage_path: Path, kind: str, fingerprint: int, guild_id: int, sample
                 if status == "rejected":
                     return status
                 connection.execute("UPDATE scam_posts SET hits = hits + 1, last_seen = ? WHERE id = ?", (now, post_id))
-            connection.execute("INSERT OR IGNORE INTO scam_post_guilds (post_id, guild_id) VALUES (?, ?)", (post_id, guild_id))
-            seen_in = connection.execute("SELECT COUNT(*) FROM scam_post_guilds WHERE post_id = ?", (post_id,)).fetchone()[0]
-            if status == "pending" and seen_in >= CONFIRM_GUILDS:
+            connection.execute(
+                "INSERT INTO scam_post_guilds (post_id, guild_id, owner_id, source) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT (post_id, guild_id) DO UPDATE SET owner_id = COALESCE(excluded.owner_id, owner_id), "
+                f"source = CASE WHEN excluded.source IN {_STRONG_SQL} OR source = 'hit' THEN excluded.source ELSE source END",
+                (post_id, guild_id, owner_id, source),
+            )
+            (post,) = _rows(connection, "WHERE p.id = ?", (post_id,))
+            if status == "pending" and needs_owners(post) == 0:
                 connection.execute("UPDATE scam_posts SET status = 'active' WHERE id = ?", (post_id,))
                 status = "active"
     finally:
@@ -241,7 +273,7 @@ def record_hit(storage_path: Path, post_id: int, guild_id: int, *, now: float | 
     try:
         with connection:
             connection.execute("UPDATE scam_posts SET hits = hits + 1, last_seen = ? WHERE id = ?", (time.time() if now is None else now, post_id))
-            connection.execute("INSERT OR IGNORE INTO scam_post_guilds (post_id, guild_id) VALUES (?, ?)", (post_id, guild_id))
+            connection.execute("INSERT OR IGNORE INTO scam_post_guilds (post_id, guild_id, source) VALUES (?, ?, 'hit')", (post_id, guild_id))
     finally:
         connection.close()
 

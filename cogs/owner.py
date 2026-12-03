@@ -644,7 +644,7 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
 
     scampost_group = app_commands.Group(name="scamposts", description="The shared list of scam message fingerprints.")
 
-    @scampost_group.command(name="list", description="Show scam message fingerprints: waiting for a second server, active, or rejected.")
+    @scampost_group.command(name="list", description="Show scam message fingerprints: waiting for more servers, active, or rejected.")
     @app_commands.describe(status="Which ones to show (default: pending)")
     @app_commands.choices(status=[app_commands.Choice(name=name, value=name) for name in scamposts.STATUSES])
     async def scamposts_list(self, interaction: discord.Interaction, status: app_commands.Choice[str] | None = None) -> None:
@@ -652,8 +652,11 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
         counts = scamposts.counts(self.bot.storage_path)
         lines = [" · ".join(f"**{counts[name]:,}** {name}" for name in scamposts.STATUSES), ""]
         for post in scamposts.list_posts(self.bot.storage_path, wanted):
+            waiting = scamposts.needs_owners(post) if post["status"] == "pending" else 0
             lines.append(f"`{post['id']}` {post['kind']} from {post['source']}, {post['hits']} hit{'' if post['hits'] == 1 else 's'} in "
-                         f"{post['guilds']} server{'' if post['guilds'] == 1 else 's'}, last <t:{int(post['last_seen'])}:R>")
+                         f"{post['guilds']} server{'' if post['guilds'] == 1 else 's'} of {post['owners']} owner{'' if post['owners'] == 1 else 's'}, "
+                         f"last <t:{int(post['last_seen'])}:R>"
+                         + (f", needs {waiting} more owner{'' if waiting == 1 else 's'}" if waiting else ""))
             lines.append("> " + discord.utils.escape_markdown(post["sample"][:150]).replace("\n", " "))
         if len(lines) == 2:
             lines.append(f"Nothing is {wanted}.")

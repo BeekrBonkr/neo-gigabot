@@ -7,6 +7,7 @@ import logging
 import discord
 from discord.ext import commands
 
+from cogs import antiraid
 from utils.modules import enabled_in
 from utils.settings import WELCOME_STYLES, get_embed_color_value, get_guild_settings, get_welcome_delete_after, parse_hex_color
 from utils.welcome_card import card_options, card_text, render_card
@@ -128,6 +129,8 @@ class Welcome(commands.Cog):
         settings = get_guild_settings(self.bot.storage_path, member.guild.id)
         if not enabled_in(settings, "welcome"):
             return
+        if antiraid.turned_away(self.bot, member):
+            return  # being kicked by anti-raid: no greeting
 
         dm_text = str(settings.get("welcome_dm_message") or "")
         if dm_text:

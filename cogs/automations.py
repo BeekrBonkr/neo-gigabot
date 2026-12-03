@@ -751,7 +751,9 @@ class Automations(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:
-        if self._listening(member.guild, "member_join"):
+        from cogs import antiraid
+
+        if self._listening(member.guild, "member_join") and not antiraid.turned_away(self.bot, member):
             self.engine.dispatch(build_event("member_join", member.guild, member=member))
 
     @commands.Cog.listener()

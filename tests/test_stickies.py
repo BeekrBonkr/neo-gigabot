@@ -131,3 +131,67 @@ def test_the_website_can_manage_stickies_only_in_its_own_server(storage):
 
     asyncio.run(run())
     assert store.get(storage, 70) is not None
+
+
+def test_the_sticky_group_adds_edits_pauses_resumes_lists_and_removes(storage):
+    """UX-24: one /sticky group in place of seven commands."""
+    import discord
+
+    from modfakes import Member, Role, make_bot, make_guild, make_interaction, said
+
+    sent = []
+
+    class Channel:
+        id, mention = 7, "<#7>"
+
+        def permissions_for(self, member):
+            return discord.Permissions(embed_links=True, send_messages=True)
+
+        def get_partial_message(self, message_id):
+            async def delete():
+                pass
+            return SimpleNamespace(delete=delete)
+
+        async def send(self, content=None, **kwargs):
+            sent.append(content or kwargs["embed"].description)
+            return SimpleNamespace(id=1000 + len(sent))
+
+    everyone, bot_role = Role(1, "@everyone", 0, default=True), Role(4, "Bot", 9)
+    mod = Member(10, "mod", [everyone, Role(2, "Mod", 2, discord.Permissions(manage_messages=True))])
+    guild = make_guild(mod, Member(999, "bot", [everyone, bot_role], bot=True), roles=(everyone, bot_role))
+    cog, channel = Stickies(make_bot(storage)), Channel()
+
+    def run(command, *args, **kwargs):
+        interaction = make_interaction(guild, mod, channel=channel)
+        asyncio.run(command.callback(cog, interaction, *args, **kwargs))
+        return said(interaction)
+
+    assert "Sticky Added" in run(Stickies.add, "read the rules", slow=True) and sent == ["__**Stickied Message:**__\n\nread the rules"]
+    assert store.get(storage, 7)["slow"] == 1
+    run(Stickies.pause)
+    assert "stays paused" in run(Stickies.edit, "be kind", embed=True)
+    row = store.get(storage, 7)
+    assert (row["content"], row["embed"], row["slow"], row["active"]) == ("be kind", 1, 1, 0) and len(sent) == 1
+    assert "Nothing To Change" in run(Stickies.edit)
+    run(Stickies.resume)
+    assert store.get(storage, 7)["active"] == 1 and sent[-1] == "be kind"
+    assert "paused" not in run(Stickies.list_stickies) and "be kind" in run(Stickies.list_stickies)
+    run(Stickies.remove)
+    assert store.get(storage, 7) is None and "No Sticky" in run(Stickies.edit, "x")
+
+
+def test_blocking_an_old_command_name_blocks_its_new_name(storage):
+    from utils.settings import get_guild_settings, migrate_blocked_command_names, update_guild_settings
+
+    update_guild_settings(storage, 1, {"blocked_commands": ["stickstop", "lock", "getstickies"]})
+    assert migrate_blocked_command_names(storage, {"add": ["sticky add", "tags add"]}) == 1
+    assert get_guild_settings(storage, 1)["blocked_commands"] == ["lockchannel", "sticky list", "sticky pause"]
+
+
+def test_durations_are_written_out():
+    from datetime import timedelta
+
+    from utils.durations import format_duration
+
+    assert format_duration(timedelta(days=1, hours=12)) == "1 day 12 hours" and format_duration(timedelta(minutes=10)) == "10 minutes"
+    assert format_duration(timedelta(weeks=2, seconds=1)) == "2 weeks 1 second" and format_duration(timedelta()) == "0 seconds"

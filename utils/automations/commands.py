@@ -36,7 +36,7 @@ SAFE_TO_RUN = frozenset({
     "cursed", "insult", "hug", "kiss", "kill", "wiki", "weather", "gif", "cute", "beans", "say", "tag", "tags list",
     "image misc pfp", "image misc imageinfo", "image text quote", "warnings view", "modhistory",
     # moderation short of bans
-    "warn", "mute", "unmute", "kick", "note add", "slowmode", "lock", "unlock", "suggestion approve", "suggestion deny",
+    "warn", "mute", "unmute", "kick", "note add", "slowmode", "lockchannel", "unlockchannel", "suggestion approve", "suggestion deny",
 })
 # Image commands: every command in these groups, apart from the ones in NOT_SAFE.
 SAFE_GROUPS = ("image transform", "image text", "image template", "image effects", "filter", "edit", "animate", "memegen", "audio")
@@ -60,8 +60,8 @@ NEVER_BLOCKABLE_GROUPS = ("automation", "owner")
 _FORMS = frozenset({"form", "settings", "feedback"})
 _MENUS = frozenset({"trivia", "tictactoe", "simon", "hotpotato", "poll", "help", "whatsnew", "reactionrole create", "rolemenu create",
                     "verification post", "suggest"})
-_CONFIRMS = frozenset({"prune"})
-_MASS = frozenset({"purge", "clean", "lockdown on", "lockdown off", "warnings clear", "stickremove"})
+_CONFIRMS = frozenset({"prune", "role", "tags delete"})
+_MASS = frozenset({"purge", "clean", "lockdown on", "lockdown off", "warnings clear", "sticky remove"})
 
 OPTION_TYPES = ("string", "integer", "number", "boolean", "user", "channel", "role", "mentionable", "attachment")
 _ID = re.compile(r"^<(?:@[!&]?|#)?(\d{1,21})>$|^(\d{1,21})$")

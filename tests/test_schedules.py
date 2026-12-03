@@ -87,8 +87,8 @@ def test_actions_check_their_options_and_only_messages_need_text(storage):
     lock = store.add(storage, 1, 7, "", soon, 1440, 9, action="lock", now=NOW)
     slow = store.add(storage, 1, 7, "Slow down", soon, 0, 9, action="slowmode", options={"seconds": "30", "junk": 1}, now=NOW)
     role = store.add(storage, 1, 7, "ignored", soon, 0, 9, action="role_add", options={"role_id": 5, "user_id": 6}, now=NOW)
-    assert lock["action"] == "lock" and lock["content"] == "" and slow["options"] == {"seconds": 30}
-    assert role["channel_id"] == 0 and role["content"] == "" and role["options"] == {"role_id": 5, "user_id": 6}
+    assert lock["action"] == "lock" and lock["content"] == "" and slow["options"] == {"seconds": 30, "pings": 0}
+    assert role["channel_id"] == 0 and role["content"] == "" and role["options"] == {"role_id": 5, "user_id": 6, "pings": 0}
     assert [e["action"] for e in store.list_for_guild(storage, 1)] == ["lock", "slowmode", "role_add"]
 
 
@@ -176,3 +176,22 @@ def test_a_module_that_is_off_keeps_its_schedule_for_later(storage):
     update_guild_settings(storage, 1, {"schedules_enabled": True})
     asyncio.run(cog.run_due(NOW + timedelta(minutes=3)))
     assert posted == ["later"]
+
+
+def test_pings_follow_what_the_creator_may_do_in_the_channel(storage):
+    """F-18: @everyone and role pings only for a creator with Mention Everyone
+    who can post there; rows stored before that check ask about the creator then."""
+    from cogs.schedules import mentions_for, may_ping
+
+    class Channel:
+        def permissions_for(self, member):
+            return discord.Permissions(send_messages=True, mention_everyone=member.id == 1)
+
+    channel, admin, helper = Channel(), SimpleNamespace(id=1), SimpleNamespace(id=2)
+    guild = SimpleNamespace(get_member={1: admin, 2: helper}.get)
+    assert may_ping(channel, admin) and not may_ping(channel, helper) and not may_ping(channel, None)
+    assert mentions_for(guild, channel, {"options": {"pings": 1}, "created_by": 2}).everyone
+    assert not mentions_for(guild, channel, {"options": {"pings": 0}, "created_by": 1}).everyone
+    assert mentions_for(guild, channel, {"options": {}, "created_by": 1}).everyone          # an old row: the creator may
+    assert not mentions_for(guild, channel, {"options": {}, "created_by": 2}).roles
+    assert not mentions_for(guild, channel, {"options": {}, "created_by": 3}).everyone      # an old row: the creator left

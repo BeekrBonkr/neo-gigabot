@@ -98,7 +98,6 @@ def test_generated_images_carry_alt_text():
 
 # ---------- moderation ----------
 
-@pytest.mark.xfail(strict=True, reason="UX-03: /ban, /tempban and /warnings view|clear take a Member, so someone who left can't be picked")
 def test_ban_and_warnings_accept_someone_who_already_left():
     for name in ("ban", "tempban", "warnings view", "warnings clear"):
         transformer = _by_name(name)._params["user"]._annotation
@@ -124,24 +123,37 @@ def server(storage, monkeypatch):
     return NS(cog=moderation.Moderation(make_bot(storage)), guild=guild, admin=admin, plain=plain, other=other)
 
 
-@pytest.mark.xfail(strict=True, reason="UX-06: /role strips or adds a role server-wide on the first call, with no confirmation")
 def test_role_asks_before_changing_every_member(server):
     interaction = make_interaction(server.guild, server.admin)
     asyncio.run(server.cog.role.callback(server.cog, interaction, app_commands.Choice(name="remove", value="remove"), TARGET))
     assert TARGET in server.plain.roles and TARGET in server.other.roles  # nothing changed yet
     assert interaction.response.sent and interaction.response.sent[0][1].get("view") is not None
 
+    view = interaction.response.sent[0][1]["view"]
+    assert "**2** member(s)" in said(interaction)
+    press = make_interaction(server.guild, server.admin)
+    asyncio.run(view.children[0].callback(press))          # Confirm
+    assert TARGET not in server.plain.roles and TARGET not in server.other.roles
+    assert "Done" in said(interaction)
 
-@pytest.mark.xfail(strict=True, reason="UX-07: a /poll closes after 5 minutes and its message never says when")
+
 def test_poll_says_when_it_closes(server):
+    """UX-07 (owner decision): /poll makes a Discord poll, which shows its own
+    closing time and results; it stays open a day unless told otherwise, up to 7 days."""
     interaction = make_interaction(server.guild, server.admin)
     asyncio.run(server.cog.poll.callback(server.cog, interaction, "Pizza?"))
     content, kwargs = interaction.response.sent[0]
-    view, embed = kwargs["view"], kwargs["embed"]
-    assert view.timeout is None or view.timeout >= 3600 or "<t:" in (embed.description or "") + (embed.footer.text or "")
+    poll = kwargs["poll"]
+    assert isinstance(poll, discord.Poll) and poll.question == "Pizza?" and [a.text for a in poll.answers] == ["Yes", "No"]
+    assert poll.duration.total_seconds() == 86400
+    interaction = make_interaction(server.guild, server.admin)
+    asyncio.run(server.cog.poll.callback(server.cog, interaction, "Day?", "Sat", "Sun", duration="1w"))
+    assert interaction.response.sent[0][1]["poll"].duration.days == 7
+    interaction = make_interaction(server.guild, server.admin)
+    asyncio.run(server.cog.poll.callback(server.cog, interaction, "Day?", duration="8d"))
+    assert "Invalid Duration" in said(interaction)
 
 
-@pytest.mark.xfail(strict=True, reason="UX-21: moderation replies such as 'Not Muted' are posted publicly in the channel")
 def test_moderation_status_replies_are_private(server):
     server.plain.is_timed_out = lambda: False
     interaction = make_interaction(server.guild, server.admin)
@@ -149,8 +161,16 @@ def test_moderation_status_replies_are_private(server):
     assert "Not Muted" in said(interaction)
     assert interaction.response.sent[0][1].get("ephemeral") is True
 
+    async def timeout(delta, reason=None):
+        pass
 
-@pytest.mark.xfail(strict=True, reason="UX-19: /tags delete removes the tag on the first call, with no confirmation")
+    server.plain.timeout = timeout
+    for command, args in (("warn", ("spam",)), ("mute", ("10m",)), ("kick", ())):
+        interaction = make_interaction(server.guild, server.admin)
+        asyncio.run(getattr(server.cog, command).callback(server.cog, interaction, server.plain, *args))
+        assert interaction.response.sent[0][1].get("ephemeral") is True, command
+
+
 def test_tag_delete_asks_first(storage, server):
     from cogs.tags import Tags
     from utils import tags as tag_store
@@ -160,6 +180,13 @@ def test_tag_delete_asks_first(storage, server):
     interaction = make_interaction(server.guild, server.admin)
     asyncio.run(cog.delete_tag.callback(cog, interaction, "rules"))
     assert tag_store.get_tag(storage, server.guild.id, "rules") is not None
+    view = interaction.response.sent[0][1]["view"]
+    asyncio.run(view.children[1].callback(make_interaction(server.guild, server.admin)))   # Cancel
+    assert tag_store.get_tag(storage, server.guild.id, "rules") is not None and "Kept" in said(interaction)
+    interaction = make_interaction(server.guild, server.admin)
+    asyncio.run(cog.delete_tag.callback(cog, interaction, "rules"))
+    asyncio.run(interaction.response.sent[0][1]["view"].children[0].callback(make_interaction(server.guild, server.admin)))   # Confirm
+    assert tag_store.get_tag(storage, server.guild.id, "rules") is None and "Tag Deleted" in said(interaction)
 
 
 # ---------- the bot's DMs and the personal app ----------

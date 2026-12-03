@@ -59,6 +59,8 @@ def test_role_refuses_a_role_at_or_above_the_moderators_own(server):
 def test_role_still_works_for_roles_below_the_moderator(server):
     interaction = make_interaction(server.guild, server.helper)
     asyncio.run(Moderation.role.callback(server.cog, interaction, choice("add"), MEMBER_ROLE))
+    view = interaction.response.sent[0][1]["view"]          # /role asks first (UX-06)
+    asyncio.run(view.children[0].callback(make_interaction(server.guild, server.helper)))
     assert MEMBER_ROLE in server.plain.roles and MEMBER_ROLE in server.admin.roles
 
 
