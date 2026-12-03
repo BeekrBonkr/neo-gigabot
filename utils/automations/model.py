@@ -1,7 +1,9 @@
-"""What an automation is: a trigger, optional conditions and a list of steps,
-stored as versioned JSON. This file is the catalog of everything that can be
-picked (the website builds its forms from it) and the validator every rule
-goes through before it is saved, from the website or from Discord.
+"""What an automation is, stored as versioned JSON. This file is the catalog
+of everything that can be picked (the website builds its forms from it) and
+the field checks every rule goes through before it is saved, from the website
+or from Discord. Rules are node graphs (version 2), described and checked in
+utils/automations/graph.py; a version 1 rule (below) is still accepted
+everywhere and turned into a graph.
 
 A rule, version 1:
 
@@ -26,13 +28,13 @@ from typing import Any
 
 from utils.numbers import is_digits
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 # Limits, in one place so the owner can change them (not yet confirmed by the owner).
 LIMITS: dict[str, int] = {
     "automations_per_guild": 25,
-    "steps_per_automation": 25,
-    "conditions_per_automation": 10,
+    "nodes_per_automation": 60,
+    "steps_per_automation": 25,     # only for splitting migrated /autorole automations
     "chain_depth": 5,
     "runs_per_minute": 30,          # per automation, for runs the bot caused; going over pauses it (a loop)
     "runs_per_member_minute": 5,    # per automation and member, for runs a member caused; more are dropped quietly
@@ -46,7 +48,6 @@ COOLDOWN_SCOPES = ("none", "member", "channel", "server")
 MAX_COOLDOWN_SECONDS = 7 * 24 * 3600
 TEXT_MATCHES = ("contains", "word", "exact", "starts", "regex")
 MAX_REGEX_LENGTH = 200
-IF_DEPTH = 3            # how many If steps can sit inside each other
 LAYOUT_LIMIT = 200      # node positions kept per rule
 LAYOUT_RANGE = 100_000  # how far from the middle a node may sit
 _PART_ID = re.compile(r"^[a-z0-9]{1,16}$")
@@ -266,7 +267,8 @@ STEPS: dict[str, dict[str, Any]] = {
                     "fields": [field("reason", "Reason", "template", max=500, default="Broke a server rule"),
                                field("notify", "DM them about it", "bool", default=True)]},
     "if": {"label": "If ... otherwise ...", "group": "Flow", "bot": [], "editor": [],
-           "fields": [field("match", "How the conditions combine", "choice", default="all", choices=["all", "any"])]},
+           "fields": [field("condition", "Condition", "bool", default=True,
+                            help="Wire a condition (or and / or / not) in here. Yes runs then, no runs else; next runs after either.")]},
     "wait": {"label": "Wait", "group": "Flow", "bot": [], "editor": [],
              "fields": [field("seconds", "How long", "duration", required=True, min=60, max=7 * 24 * 3600, default=600)]},
     "run_automation": {"label": "Run another automation", "group": "Flow", "bot": [], "editor": [],
@@ -318,10 +320,13 @@ def catalog() -> dict[str, Any]:
     """Everything the builder offers, for the website."""
     from utils.automations import variables  # here, so the two modules don't import each other at load
 
+    from utils.automations import graph
+
     return {
-        "version": SCHEMA_VERSION, "limits": dict(LIMITS), "cooldown_scopes": list(COOLDOWN_SCOPES), "if_depth": IF_DEPTH,
+        "version": SCHEMA_VERSION, "limits": dict(LIMITS), "cooldown_scopes": list(COOLDOWN_SCOPES),
         "triggers": {key: {k: v for k, v in spec.items()} for key, spec in TRIGGERS.items()},
-        "conditions": CONDITIONS, "steps": STEPS, "variables": variables.CATALOG,
+        "conditions": CONDITIONS, "steps": STEPS, "operators": graph.OPERATORS, "variables": variables.CATALOG,
+        "nodes": graph.node_catalog(), "socket_types": list(graph.TYPES),
     }
 
 
@@ -457,99 +462,10 @@ def provides(trigger_type: str) -> set[str]:
     return set(TRIGGERS.get(trigger_type, {}).get("provides", []))
 
 
-def validate_steps(steps: Any, trigger_type: str, where: str = "steps", *, counter: list[int] | None = None, depth: int = 0) -> list[dict[str, Any]]:
-    """Steps, checked. `counter` counts steps across nested branches; `depth`
-    is how many If steps these sit inside."""
-    counter = counter if counter is not None else [0]
-    if not isinstance(steps, list):
-        raise RuleError("Steps must be a list.", where=where)
-    have = provides(trigger_type)
-    cleaned = []
-    for index, step in enumerate(steps):
-        here = f"{where}.{index}"
-        if not isinstance(step, dict) or step.get("type") not in STEPS:
-            raise RuleError("Choose what this step does.", where=here)
-        spec = STEPS[step["type"]]
-        counter[0] += 1
-        if counter[0] > LIMITS["steps_per_automation"]:
-            raise RuleError(f"An automation can have up to {LIMITS['steps_per_automation']} steps.", where=here)
-        needs = spec.get("needs")
-        if step["type"] == "block_command" and "block" not in have:
-            raise RuleError("Only a \"A command is about to run\" automation can block a command.", where=here)
-        if needs and needs not in have:
-            raise RuleError(f"\"{spec['label']}\" needs a {needs}, and this trigger doesn't have one.", where=here)
-        if trigger_type == "command_before" and step["type"] not in BEFORE_STEPS:
-            raise RuleError(f"\"{spec['label']}\" can't come before a command runs: there is only a moment to decide. "
-                            "Use Block the command, If, Stop and stored values here, and a \"A command was used\" automation "
-                            "(it sees blocked commands too) for the rest.", where=here)
-        options = clean_options(spec, step.get("options"), here)
-        if options.get("scope") == "member" and "member" not in have:
-            raise RuleError("This trigger has no member to keep a value for.", where=f"{here}.scope")
-        if step["type"] in ("send_message", "reply", "dm_member") and not (options.get("content") or options.get("embed_description") or options.get("embed_title")):
-            raise RuleError("Write the message, or an embed title or text.", where=here)
-        entry: dict[str, Any] = {"type": step["type"], "options": options}
-        part_id = _part_id(step)
-        if part_id:
-            entry["id"] = part_id
-        extra = STEP_EXTRAS.get(step["type"])
-        if extra:
-            entry.update(extra(step, trigger_type, here, counter, depth))
-        cleaned.append(entry)
-    return cleaned
-
-
-# Step types with more than options (branches): type -> function adding keys.
-STEP_EXTRAS: dict[str, Any] = {}  # filled in below validate_rule
-
-
-def validate_conditions(conditions_raw: Any, trigger_type: str, where: str) -> list[dict[str, Any]]:
-    if not isinstance(conditions_raw, list):
-        raise RuleError("Conditions must be a list.", where=where)
-    if len(conditions_raw) > LIMITS["conditions_per_automation"]:
-        raise RuleError(f"An automation can have up to {LIMITS['conditions_per_automation']} conditions.", where=where)
-    have = provides(trigger_type)
-    conditions = []
-    for index, condition in enumerate(conditions_raw):
-        here = f"{where}.{index}"
-        if not isinstance(condition, dict) or condition.get("type") not in CONDITIONS:
-            raise RuleError("Choose what this condition checks.", where=here)
-        spec = CONDITIONS[condition["type"]]
-        if spec["needs"] and spec["needs"] not in have:
-            raise RuleError(f"\"{spec['label']}\" needs a {spec['needs']}, and this trigger doesn't have one.", where=here)
-        options = clean_options(spec, condition.get("options"), here)
-        _check_text_match(options, f"{here}.text")
-        if condition["type"] == "time_between" and options["start"] == options["end"]:
-            raise RuleError("The start and end hour can't be the same.", where=here)
-        if options.get("scope") == "member" and "member" not in have:
-            raise RuleError("This trigger has no member to keep a value for.", where=f"{here}.scope")
-        entry = {"type": condition["type"], "options": options}
-        part_id = _part_id(condition)
-        if part_id:
-            entry["id"] = part_id
-        conditions.append(entry)
-    return conditions
-
-
 def _part_id(part: dict[str, Any]) -> str | None:
     """A step's or condition's own id, if it has a usable one (uniqueness is checked over the whole rule)."""
     value = part.get("id")
     return value if isinstance(value, str) and _PART_ID.match(value) else None
-
-
-def _if_extras(step: dict[str, Any], trigger_type: str, where: str, counter: list[int], depth: int) -> dict[str, Any]:
-    """An If step's conditions and its two branches. Ifs can sit inside each other IF_DEPTH deep."""
-    conditions = validate_conditions(step.get("conditions") or [], trigger_type, f"{where}.conditions")
-    if not conditions:
-        raise RuleError("Add a condition for this If step.", where=f"{where}.conditions")
-    branches = {}
-    for key in ("then", "otherwise"):
-        raw = step.get(key) or []
-        if depth + 1 >= IF_DEPTH and any(isinstance(s, dict) and s.get("type") == "if" for s in raw if isinstance(raw, list)):
-            raise RuleError(f"If steps can sit inside each other only {IF_DEPTH} deep. Use \"Run another automation\" for deeper logic.", where=f"{where}.{key}")
-        branches[key] = validate_steps(raw, trigger_type, f"{where}.{key}", counter=counter, depth=depth + 1)
-    if not branches["then"] and not branches["otherwise"]:
-        raise RuleError("Add a step to at least one branch of this If step.", where=f"{where}.then")
-    return {"conditions": conditions, **branches}
 
 
 def _run_command_extras(step: dict[str, Any], trigger_type: str, where: str, counter: list[int], depth: int) -> dict[str, Any]:
@@ -597,74 +513,25 @@ def _run_command_extras(step: dict[str, Any], trigger_type: str, where: str, cou
 
 
 def validate_rule(rule: Any) -> dict[str, Any]:
-    """The rule, normalized, or RuleError saying what is wrong and where."""
-    if not isinstance(rule, dict):
-        raise RuleError("An automation must be a JSON object.")
-    version = rule.get("v", SCHEMA_VERSION)
-    if version != SCHEMA_VERSION:
-        raise RuleError(f"This automation was made for a newer version ({version}).")
-    trigger = rule.get("trigger")
-    if not isinstance(trigger, dict) or trigger.get("type") not in TRIGGERS:
-        raise RuleError("Choose what starts this automation.", where="trigger")
-    trigger_type = trigger["type"]
-    trigger_options = clean_options(TRIGGERS[trigger_type], trigger.get("options"), "trigger")
-    _check_text_match(trigger_options, "trigger.text")
-    if trigger_type == "command_before" and trigger_options.get("command"):
-        from utils.automations.commands import blockable
+    """The rule as a checked, cleaned graph (version 1 rules are turned into
+    one), or RuleError saying what is wrong first and where."""
+    from utils.automations import graph
 
-        if not blockable(trigger_options["command"]):
-            raise RuleError(f"/{trigger_options['command']} can never be blocked, so a server can always fix its automations.", where="trigger.command")
-    have = provides(trigger_type)
-    conditions = validate_conditions(rule.get("conditions") or [], trigger_type, "conditions")
-    steps = validate_steps(rule.get("steps"), trigger_type)
-    if not steps:
-        raise RuleError("Add at least one step.", where="steps")
-    cooldown = rule.get("cooldown") if isinstance(rule.get("cooldown"), dict) else {}
-    scope = str(cooldown.get("scope") or "none")
-    if scope not in COOLDOWN_SCOPES:
-        raise RuleError("Choose who the cooldown applies to.", where="cooldown")
-    seconds_raw = str(cooldown.get("seconds") or 0)
-    if not is_digits(seconds_raw) or int(seconds_raw) > MAX_COOLDOWN_SECONDS:
-        raise RuleError("A cooldown is a number of seconds, up to a week.", where="cooldown")
-    seconds = int(seconds_raw) if scope != "none" else 0
-    if scope == "member" and "member" not in have or scope == "channel" and "channel" not in have:
-        raise RuleError(f"This trigger has no {scope} to keep a cooldown for.", where="cooldown")
-    match = "any" if rule.get("match") == "any" else "all"
-    cleaned = {
-        "v": SCHEMA_VERSION,
-        "trigger": {"type": trigger_type, "options": trigger_options},
-        "match": match, "conditions": conditions, "steps": steps,
-        "cooldown": {"scope": scope if seconds else "none", "seconds": seconds},
-        "bot_actions": rule.get("bot_actions") is True,  # only a real true: the text "false" stays off (audit F-108)
-    }
-    ids = _unique_ids(cleaned)
-    layout = _layout(rule.get("layout"), ids)
-    if layout:
-        cleaned["layout"] = layout
-    return cleaned
+    return graph.validate(rule)
 
 
-def _unique_ids(rule: dict[str, Any]) -> set[str]:
-    """Every step and condition id of the rule. A repeated id is dropped from
-    the later part (the website gives it a new one), so ids stay unique."""
-    seen: set[str] = set()
+def blocks(rule: Any) -> list[dict[str, Any]]:
+    """Every block (step) of a rule, version 1 or 2, wired in or not."""
+    from utils.automations import graph
 
-    def keep(part: dict[str, Any]) -> None:
-        part_id = part.get("id")
-        if part_id is None:
-            return
-        if part_id in seen or part_id in ("trigger",):
-            del part["id"]
-        else:
-            seen.add(part_id)
+    return graph.nodes_of(rule, "block")
 
-    for condition in rule["conditions"]:
-        keep(condition)
-    for step in walk_steps(rule["steps"]):
-        keep(step)
-        for condition in step.get("conditions", []) if step["type"] == "if" else []:
-            keep(condition)
-    return seen
+
+def reporters(rule: Any) -> list[dict[str, Any]]:
+    """Every condition and operator node of a rule."""
+    from utils.automations import graph
+
+    return graph.nodes_of(rule, "reporter")
 
 
 def _layout(raw: Any, ids: set[str]) -> dict[str, list[int]]:
@@ -687,7 +554,8 @@ def _layout(raw: Any, ids: set[str]) -> dict[str, list[int]]:
 
 
 def walk_steps(steps: list[dict[str, Any]]):
-    """Every step, including those inside branches."""
+    """Every step of a version 1 step list, including those inside branches
+    (waits saved before version 2 hold such lists)."""
     for step in steps:
         yield step
         for key in ("then", "otherwise"):
@@ -707,7 +575,7 @@ def _command(step: dict[str, Any]) -> dict[str, Any] | None:
 def dangers(rule: dict[str, Any]) -> list[str]:
     """The warnings someone has to tick before saving this rule."""
     seen = []
-    for step in walk_steps(rule.get("steps", [])):
+    for step in blocks(rule):
         warning = STEPS.get(step["type"], {}).get("danger") or (_command(step) or {}).get("danger")
         if warning and warning not in seen:
             seen.append(warning)
@@ -720,7 +588,7 @@ def private_reply_notes(rule: dict[str, Any]) -> list[str]:
     from utils.automations import commands
 
     notes = []
-    for step in walk_steps(rule.get("steps", [])):
+    for step in blocks(rule):
         name = (_command(step) or {}).get("name")
         if name in commands.PRIVATE_RESULTS and step.get("options", {}).get("reply", "here") == "here":
             note = f"/{name}: {commands.PRIVATE_RESULT_NOTE}"
@@ -732,7 +600,7 @@ def private_reply_notes(rule: dict[str, Any]) -> list[str]:
 def permissions_needed(rule: dict[str, Any]) -> tuple[set[str], set[str]]:
     """(bot permissions, editor permissions) the rule's steps need."""
     bot, editor = set(), set()
-    for step in walk_steps(rule.get("steps", [])):
+    for step in blocks(rule):
         spec = STEPS.get(step["type"], {})
         bot |= set(spec.get("bot", []))
         editor |= set(spec.get("editor", []))
@@ -746,7 +614,7 @@ def permissions_needed(rule: dict[str, Any]) -> tuple[set[str], set[str]]:
 def role_ids(rule: dict[str, Any]) -> set[int]:
     """Roles the rule's steps give or take (they have to be under the editor's and the bot's top role)."""
     found = set()
-    for step in walk_steps(rule.get("steps", [])):
+    for step in blocks(rule):
         role = step.get("options", {}).get("role")
         if role and is_digits(role):
             found.add(int(role))
@@ -778,14 +646,18 @@ def summary(rule: dict[str, Any], names: dict[str, str] | None = None) -> str:
         if options.get("result") not in (None, "", "any"):
             text += {"worked": " and it worked", "refused": " and it was refused", "wrong_channel": " in the wrong channel",
                      "failed": " and it broke", "blocked": " and an automation blocked it"}.get(options["result"], "")
-    conditions = rule.get("conditions", [])
+    from utils.automations import graph
+
+    rule = graph.ensure_v2(rule)
+    conditions = _feeding_conditions(rule)
     if conditions:
-        joiner = " and " if rule.get("match") != "any" else " or "
+        joiner = " or " if _only_if_gate(rule) == "or" else " and "
         text += ", if " + joiner.join(CONDITIONS[c["type"]]["label"][0].lower() + CONDITIONS[c["type"]]["label"][1:] for c in conditions[:3])
         if len(conditions) > 3:
             text += f" (+{len(conditions) - 3})"
+    order = graph.flow_order(rule)
     parts = []
-    for step in rule.get("steps", [])[:4]:
+    for step in order[:4]:
         label = STEPS.get(step["type"], {}).get("label", step["type"])
         label = label[0].lower() + label[1:]
         role = step.get("options", {}).get("role")
@@ -797,9 +669,20 @@ def summary(rule: dict[str, Any], names: dict[str, str] | None = None) -> str:
         if channel:
             label += f" in {name(channel, '#')}"
         parts.append(label)
-    more = len(rule.get("steps", [])) - 4
+    more = len(order) - 4
     return text + ": " + ", then ".join(parts) + (f" (+{more} more)" if more > 0 else "") + "."
 
 
-STEP_EXTRAS["if"] = _if_extras
-STEP_EXTRAS["run_command"] = _run_command_extras
+
+
+def _feeding_conditions(rule: dict[str, Any]) -> list[dict[str, Any]]:
+    """Condition nodes wired (straight or through gates) into the Event's Only if."""
+    from utils.automations import graph
+
+    return [n for n in graph.upstream(rule, graph.EVENT_ID, "only_if") if n["type"] in CONDITIONS]
+
+
+def _only_if_gate(rule: dict[str, Any]) -> str | None:
+    source = next((l["from"] for l in rule.get("links", []) if l["to"] == "trigger" and l["toPort"] == "only_if"), None)
+    node = next((n for n in rule.get("nodes", []) if n["id"] == source), None)
+    return node["type"] if node else None

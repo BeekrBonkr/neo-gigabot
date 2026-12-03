@@ -6,11 +6,16 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from utils.automations import model, store
+from utils.automations import graph, model, store
 from utils.automations.engine import Engine, Event, StepError, conditions_pass, text_matches, trigger_matches
 from utils.automations.variables import render, samples
 
 NOW = datetime(2026, 3, 2, 12, 0, tzinfo=timezone.utc)  # a Monday
+
+
+def steps(rule):
+    """A saved (graph) rule's blocks in the order they read: what "steps" was in a version 1 rule."""
+    return graph.flow_order(rule)
 
 
 def rule(trigger="message_sent", options=None, steps=None, **extra):
@@ -60,20 +65,21 @@ def make_engine(storage, executor=None, clock=None):
 
 def test_a_rule_is_normalized_and_bad_rules_say_where_they_are_wrong():
     cleaned = model.validate_rule(rule(options={"text": " hi ", "channels": ["70", "70", "71"]}))
-    assert cleaned["v"] == 1 and cleaned["trigger"]["options"]["text"] == "hi" and cleaned["trigger"]["options"]["channels"] == ["70", "71"]
-    assert cleaned["match"] == "all" and cleaned["cooldown"] == {"scope": "none", "seconds": 0} and cleaned["bot_actions"] is False
+    assert cleaned["v"] == 2 and cleaned["trigger"]["options"]["text"] == "hi" and cleaned["trigger"]["options"]["channels"] == ["70", "71"]
+    assert cleaned["cooldown"] == {"scope": "none", "seconds": 0} and cleaned["bot_actions"] is False
+    assert [s["type"] for s in steps(cleaned)] == ["send_message"]
     bad = [
         ({"trigger": {"type": "nope"}, "steps": []}, "trigger"),
-        ({"trigger": {"type": "message_sent"}, "steps": []}, "steps"),
-        (rule(steps=[{"type": "send_message", "options": {}}]), "steps.0"),
-        (rule("member_join", steps=[{"type": "reply", "options": {"content": "x"}}]), "steps.0"),
+        ({"trigger": {"type": "message_sent"}, "steps": []}, "trigger.next"),
+        (rule(steps=[{"type": "send_message", "options": {}}]), "s1.content"),
+        (rule("member_join", steps=[{"type": "reply", "options": {"content": "x"}}]), "s1.@message"),
         (rule(options={"match": "regex", "text": "(unclosed"}), "trigger.text"),
-        (rule(conditions=[{"type": "has_role", "options": {}}]), "conditions.0.roles"),
+        (rule(conditions=[{"type": "has_role", "options": {}}]), "c1.roles"),
         (rule("member_join", cooldown={"scope": "channel", "seconds": 60}), "cooldown"),
-        (rule(steps=[{"type": "add_role", "options": {"role": "abc"}}]), "steps.0.role"),
-        (rule(steps=[{"type": "send_message", "options": {"content": "x"}}] * 26), "steps.25"),
-        (rule(conditions=[{"type": "time_between", "options": {"start": 5, "end": 5}}]), "conditions.0"),
-        (rule(conditions=[{"type": "weekday", "options": {"days": ["mon"], "timezone": "Mars/Base"}}]), "conditions.0.timezone"),
+        (rule(steps=[{"type": "add_role", "options": {"role": "abc"}}]), "s1.role"),
+        (rule(steps=[{"type": "send_message", "options": {"content": "x"}}] * 61), None),
+        (rule(conditions=[{"type": "time_between", "options": {"start": 5, "end": 5}}]), "c1.start"),
+        (rule(conditions=[{"type": "weekday", "options": {"days": ["mon"], "timezone": "Mars/Base"}}]), "c1.timezone"),
     ]
     for candidate, where in bad:
         with pytest.raises(model.RuleError) as caught:
@@ -137,7 +143,7 @@ def test_conditions_explain_themselves_and_combine_with_all_or_any():
     ]))
     passed, results = conditions_pass(cleaned, facts, NOW, rng)
     assert not passed and [r["passed"] for r in results] == [True, False] and results[1]["why"] == "2.0 days"
-    cleaned["match"] = "any"
+    next(n for n in cleaned["nodes"] if n["type"] == "and")["type"] = "or"  # all -> any
     assert conditions_pass(cleaned, facts, NOW, rng)[0]
     timed = model.validate_rule(rule(conditions=[{"type": "time_between", "options": {"start": 22, "end": 6, "timezone": "Asia/Tokyo"}},
                                                  {"type": "weekday", "options": {"days": ["mon"], "timezone": "Asia/Tokyo"}}]))

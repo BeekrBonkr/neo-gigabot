@@ -19,7 +19,7 @@ from typing import Any
 
 import discord
 
-from utils.automations import model, store
+from utils.automations import graph, model, store
 from utils.modules import enabled_in
 from utils.numbers import is_digits
 from utils.settings import get_guild_settings, update_guild_settings
@@ -46,15 +46,15 @@ def _covered(automations: list[dict[str, Any]]) -> set[int]:
     """Roles a server's join automations already give everyone who joins."""
     roles = set()
     for automation in automations:
-        rule = automation["rule"]
+        rule = graph.ensure_v2(automation["rule"])
         if rule.get("trigger", {}).get("type") != "member_join":
             continue
         if not (automation["enabled"] or automation.get("limit_exempt")):
             continue
-        conditions = rule.get("conditions", [])
-        if any(not (c["type"] == "is_bot" and c["options"].get("value") is False) for c in conditions):
+        filters = graph.upstream(rule, graph.EVENT_ID, "only_if")
+        if any(n["type"] != "and" and not (n["type"] == "is_bot" and n["options"].get("value") is False) for n in filters):
             continue  # only some members get these
-        roles |= {int(s["options"]["role"]) for s in rule.get("steps", []) if s["type"] == "add_role" and is_digits(str(s["options"].get("role")))}
+        roles |= {int(s["options"]["role"]) for s in graph.main_chain(rule) if s["type"] == "add_role" and is_digits(str(s["options"].get("role")))}
     return roles
 
 

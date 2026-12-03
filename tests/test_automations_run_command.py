@@ -15,7 +15,7 @@ from discord.ext import commands
 from command_tree import bind_real_tree
 from modfakes import Role
 from test_automations_discord import setup_server
-from utils.automations import access, command_runner, hooks, model, store
+from utils.automations import access, command_runner, graph, hooks, model, store
 from utils.automations import commands as catalog
 from utils.settings import update_guild_settings
 
@@ -43,14 +43,14 @@ def where(candidate):
 
 def test_a_step_is_checked_against_the_commands_real_options():
     cleaned = model.validate_rule(rule(step("warn", {"user": "{member}", "reason": "Used /{command.name} badly"})))
-    assert cleaned["steps"][0]["args"] == {"user": "{member}", "reason": "Used /{command.name} badly"}
-    assert cleaned["steps"][0]["options"]["reply"] == "here"
-    assert where(rule(step("warn", {"user": "{member}"}))) == ("steps.0.args.reason", "reason: /warn needs this.")
-    assert where(rule(step("warn", {"user": "{member}", "reason": "x", "colour": "red"})))[0] == "steps.0.args.colour"
-    assert where(rule(step("warn", {"user": "Sam", "reason": "x"})))[0] == "steps.0.args.user"
+    assert graph.flow_order(cleaned)[0]["args"] == {"user": "{member}", "reason": "Used /{command.name} badly"}
+    assert graph.flow_order(cleaned)[0]["options"]["reply"] == "here"
+    assert where(rule(step("warn", {"user": "{member}"}))) == ("s1.args.reason", "reason: /warn needs this.")
+    assert where(rule(step("warn", {"user": "{member}", "reason": "x", "colour": "red"})))[0] == "s1.args.colour"
+    assert where(rule(step("warn", {"user": "Sam", "reason": "x"})))[0] == "s1.args.user"
     assert "from 1 to" in where(rule(step("roll", {"size": "0"})))[1]
     assert model.validate_rule(rule(step("roll", {"size": "{option.size}"})))  # variables are checked when it runs
-    assert where(rule(step("say", {"message": "hi"}, reply="channel")))[0] == "steps.0.reply_channel"
+    assert where(rule(step("say", {"message": "hi"}, reply="channel")))[0] == "s1.reply_channel"
     assert "(any command) and it worked: run /say." in model.summary(model.validate_rule(rule(step("say", {"message": "hi"}))))
 
 
@@ -82,10 +82,10 @@ def test_a_private_reply_can_never_go_to_the_channel_it_happened_in():
     for name, args in (("warnings view", {"user": "{member}"}), ("modhistory", {"user": "{member}"}),
                        ("note add", {"user": "{member}", "text": "x"}), ("tags list", {})):
         assert catalog.get(name)["private_reply"] and catalog.get(name)["unattended"] is None, name
-        assert where(rule(step(name, args))) == ("steps.0.reply", f"/{name}: {catalog.PRIVATE_REPLY_NOTE}"), name
-        assert where(rule(step(name, args, reply="here")))[0] == "steps.0.reply", name
+        assert where(rule(step(name, args))) == ("s1.reply", f"/{name}: {catalog.PRIVATE_REPLY_NOTE}"), name
+        assert where(rule(step(name, args, reply="here")))[0] == "s1.reply", name
         for reply, extra in (("dm", {}), ("channel", {"reply_channel": "71"}), ("none", {})):
-            assert model.validate_rule(rule(step(name, args, reply=reply, **extra)))["steps"][0]["options"]["reply"] == reply
+            assert graph.flow_order(model.validate_rule(rule(step(name, args, reply=reply, **extra))))[0]["options"]["reply"] == reply
     assert not catalog.get("say")["private_reply"]
     assert model.validate_rule(rule(step("say", {"message": "hi"})))  # public answers may still go "here"
     reply_field = next(f for f in model.STEPS["run_command"]["fields"] if f["key"] == "reply")
@@ -101,7 +101,7 @@ def test_moderation_results_made_private_are_explained_not_refused():
     for name, given in args.items():
         assert catalog.get(name)["private_reply"], name
         cleaned = model.validate_rule(rule(step(name, given)))
-        assert cleaned["steps"][0]["options"]["reply"] == "here"
+        assert graph.flow_order(cleaned)[0]["options"]["reply"] == "here"
         assert model.private_reply_notes(cleaned) == [f"/{name}: {catalog.PRIVATE_RESULT_NOTE}"]
         assert model.private_reply_notes(model.validate_rule(rule(step(name, given, reply="dm")))) == []
     assert model.private_reply_notes(model.validate_rule(rule(step("say", {"message": "hi"})))) == []

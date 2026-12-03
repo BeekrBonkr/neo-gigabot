@@ -155,6 +155,10 @@ class GigaBot(commands.Bot):
         from utils.automations.migrate_renames import migrate as migrate_automation_command_names
 
         migrate_automation_command_names(self.storage_path)
+        # Saved automations become node graphs (rule version 2); old rules are kept as backups.
+        from utils.automations.migrate_v2 import migrate as migrate_automations_to_graphs
+
+        migrate_automations_to_graphs(self.storage_path)
 
         await self.sync_commands_if_changed()
 

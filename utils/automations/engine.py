@@ -1,5 +1,6 @@
-"""Running automations: does the trigger match, do the conditions pass, then
-the steps in order, with cooldowns, rate limits and a log of every run.
+"""Running automations: does the trigger match, does its Only if pass, then
+the blocks along the flow wires (utils/automations/flow.py), with cooldowns,
+rate limits and a log of every run.
 
 Nothing in here talks to Discord. An event arrives as plain facts (for
 matching and conditions), variable values (for text) and the Discord objects
@@ -20,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
-from utils.automations import hooks, model, store
+from utils.automations import flow, graph, hooks, model, store
 from utils.automations.variables import render
 
 LOGGER = logging.getLogger(__name__)
@@ -242,20 +243,31 @@ def check_condition(condition: dict[str, Any], facts: dict[str, Any], now: datet
 CONDITION_EXTRAS: dict[str, Any] = {}
 
 
+class _Checker:
+    """Just enough of an engine for working out conditions outside a run."""
+
+    def __init__(self, now: datetime, rng: random.Random) -> None:
+        self.now, self.rng = (lambda: now), rng
+
+    def check(self, condition_type: str, options: dict[str, Any], facts: dict[str, Any]) -> tuple[bool, str]:
+        return check_condition({"type": condition_type, "options": options}, facts, self.now(), self.rng)
+
+    def facts_for(self, kind: str, value: Any) -> dict[str, Any]:
+        return {}
+
+
 def conditions_pass(rule: dict[str, Any], facts: dict[str, Any], now: datetime, rng: random.Random) -> tuple[bool, list[dict[str, Any]]]:
-    conditions = rule.get("conditions", [])
-    if not conditions:
+    """Whether a rule's Only if passes for these facts, and the conditions checked
+    (with their ids), as the run log shows them. Any rule version."""
+    run = flow.Run(_Checker(now, rng), {}, Event(guild_id=0, type="", facts=facts), graph.ensure_v2(rule), dry=True)
+    return _only_if(run)
+
+
+def _only_if(run: "flow.Run") -> tuple[bool, list[dict[str, Any]]]:
+    run.cache, run.checks = {}, []
+    if not run.wired(graph.EVENT_ID, "only_if"):
         return True, []
-    results = []
-    for condition in conditions:
-        passed, why = check_condition(condition, facts, now, rng)
-        entry = {"type": condition["type"], "label": model.CONDITIONS.get(condition["type"], {}).get("label", condition["type"]),
-                 "passed": passed, "why": why}
-        if condition.get("id"):
-            entry["id"] = condition["id"]
-        results.append(entry)
-    flags = [r["passed"] for r in results]
-    return (any(flags) if rule.get("match") == "any" else all(flags)), results
+    return flow.as_bool(run.input(graph.EVENT_ID, "only_if")), run.checks
 
 
 def unlimited(automation: dict[str, Any], event: Event) -> bool:
@@ -448,7 +460,7 @@ class Engine:
     async def run(self, automation: dict[str, Any], event: Event, *, dry: bool = False, skip_conditions: bool = False) -> dict[str, Any] | None:
         """Check conditions and run the steps. With `dry`, steps are only
         described. None when a member's throttle dropped the event."""
-        rule = automation["rule"]
+        rule = graph.ensure_v2(automation["rule"])
         limited = not dry and not unlimited(automation, event)
         # Who caused it decides how it is limited: a member gets a throttle of
         # their own (extra events are dropped quietly), and only what the bot
@@ -465,7 +477,8 @@ class Engine:
         if limited and member_id is not None and self.limits.member_throttled(automation, member_id):
             return None
         self.load_values(automation, event)
-        passed, checks = (True, []) if skip_conditions else conditions_pass(rule, event.facts, self.now(), self.rng)
+        run = flow.Run(self, automation, event, rule, dry=dry)
+        passed, checks = (True, []) if skip_conditions else _only_if(run)
         if not passed:
             return self._log(automation, event, "skipped", {"conditions": checks}, dry=dry)
         if limited:
@@ -478,37 +491,49 @@ class Engine:
                 return self._log(automation, event, "skipped", {"error": refusal})
         if not dry:
             self.limits.arm(automation, event.facts)
-        return await self._steps(automation, event, rule["steps"], {"conditions": checks}, dry=dry)
+        return await self._go(run, run.flow_out.get((graph.EVENT_ID, "next")), [], {"conditions": checks})
 
-    async def _steps(self, automation: dict[str, Any], event: Event, steps: list[dict[str, Any]], detail: dict[str, Any], *, dry: bool) -> dict[str, Any]:
-        results: list[dict[str, Any]] = []
+    async def _go(self, run: "flow.Run", at: str | None, stack: list[str | None], detail: dict[str, Any]) -> dict[str, Any]:
         status = "ok"
         try:
-            await self.run_steps(steps, automation, event, results, dry=dry)
+            await run.go(at, stack)
         except Waiting:
             status = "waiting"
         except Stop:
             pass
         except StepError:
             status = "failed"
-        return self._log(automation, event, status, {**detail, "steps": results}, dry=dry)
+        return self._log(run.automation, run.event, status, {**detail, "steps": run.results}, dry=run.dry)
 
-    async def resume(self, automation: dict[str, Any], event: Event, steps: list[dict[str, Any]]) -> dict[str, Any]:
-        """Go on with the steps a Wait put aside."""
+    async def resume(self, automation: dict[str, Any], event: Event, saved: Any) -> dict[str, Any]:
+        """Go on with what a Wait put aside: a place in the graph (version 2),
+        or a list of version 1 steps saved before the graphs came."""
         problem = self.executor.editor_problem(automation, event)
         if problem:
             await self._pause(automation, problem)
             return self._log(automation, event, "paused", {"error": problem})
-        # The steps that waited are checked too: they may not be in the rule any more (audit F-82).
-        problem = self.executor.editor_problem({**automation, "rule": {**automation["rule"], "steps": steps}}, event)
-        if problem:
-            return self._log(automation, event, "skipped", {"error": f"The steps after the wait weren't run: {problem}"})
+        if isinstance(saved, dict) and saved.get("v") == graph.VERSION:
+            rule = graph.ensure_v2(automation["rule"])
+            at, stack = saved.get("at"), [s for s in saved.get("stack") or [] if isinstance(s, str) or s is None]
+            known = {n["id"] for n in rule.get("nodes", [])}
+            if any(n is not None and n not in known for n in [at, *stack]):
+                return self._log(automation, event, "skipped", {"error": "The blocks after the wait were changed, so the rest didn't run."})
+        else:
+            # The steps that waited are checked too: they may not be in the rule any more (audit F-82).
+            rule = graph.to_v2({"trigger": graph.ensure_v2(automation["rule"]).get("trigger"), "steps": saved if isinstance(saved, list) else []})
+            problem = self.executor.editor_problem({**automation, "rule": rule}, event)
+            if problem:
+                return self._log(automation, event, "skipped", {"error": f"The steps after the wait weren't run: {problem}"})
+            at, stack = None, []
         self.load_values(automation, event)
-        return await self._steps(automation, event, steps, {"resumed": True}, dry=False)
+        run = flow.Run(self, automation, event, rule, dry=False)
+        if at is None and not stack:
+            at = run.flow_out.get((graph.EVENT_ID, "next"))
+        return await self._go(run, at, stack, {"resumed": True})
 
     def load_values(self, automation: dict[str, Any], event: Event) -> None:
         """Stored values, for text ({var.x}, {member.var.x}) and conditions."""
-        if not store.variable_names(automation["rule"]):
+        if not store.variable_names(graph.ensure_v2(automation["rule"])):
             return
         stored = store.get_values(self.storage_path, event.guild_id, event.facts.get("member_id"))
         event.facts["vars"] = stored
@@ -517,31 +542,10 @@ class Engine:
         for name, value in stored["member"].items():
             event.values[f"member.var.{name}"] = value
 
-    async def run_steps(self, steps: list[dict[str, Any]], automation: dict[str, Any], event: Event,
-                        results: list[dict[str, Any]], *, dry: bool = False, tail: list[dict[str, Any]] | None = None) -> None:
-        """Run steps in order. `tail` is what comes after them (when these are
-        a branch), which a Wait has to put aside too."""
-        text = Text(event, self.rng)
-        for index, step in enumerate(steps):
-            first = len(results)
-            try:
-                await self._run_step(index, step, steps, automation, event, results, dry, tail, text)
-            finally:
-                # the step's first log line says which step it was, for the website's node view
-                if step.get("id") and len(results) > first and "id" not in results[first]:
-                    results[first]["id"] = step["id"]
-
-    async def _run_step(self, index: int, step: dict[str, Any], steps: list[dict[str, Any]], automation: dict[str, Any], event: Event,
-                        results: list[dict[str, Any]], dry: bool, tail: list[dict[str, Any]] | None, text: Text) -> None:
+    async def perform_step(self, step: dict[str, Any], automation: dict[str, Any], event: Event, results: list[dict[str, Any]],
+                           dry: bool, text: Text) -> None:
+        """Have the executor carry out one block that acts on Discord (or describe it in a dry run)."""
         label = model.STEPS.get(step["type"], {}).get("label", step["type"])
-        if step["type"] == "stop":
-            results.append({"type": "stop", "label": label, "ok": True, "result": "Stopped here"})
-            raise Stop
-        flow = FLOW_STEPS.get(step["type"])
-        if flow is not None:
-            rest = list(steps[index + 1:]) + list(tail or [])
-            await flow(self, step, automation, event, results, dry, rest, text)
-            return
         if dry:
             results.append({"type": step["type"], "label": label, "ok": True, "result": self.executor.describe(step, event, automation, text)})
             return
@@ -561,6 +565,31 @@ class Engine:
         finally:
             hooks.RUNNING.reset(running)
         results.append({"type": step["type"], "label": label, "ok": True, "result": done})
+
+    # ---------- what the graph runner asks of the engine ----------
+
+    def check(self, condition_type: str, options: dict[str, Any], facts: dict[str, Any]) -> tuple[bool, str]:
+        return check_condition({"type": condition_type, "options": options}, facts, self.now(), self.rng)
+
+    def facts_for(self, kind: str, value: Any) -> dict[str, Any]:
+        """Facts about a wired member, channel or message, for conditions about it."""
+        if value is None:
+            return {}
+        if kind == "message":
+            content = getattr(value, "content", "") or ""
+            return {"content": content, "has_attachment": bool(getattr(value, "attachments", None)), **link_facts(content)}
+        finder = getattr(self.executor, "facts_for", None)
+        return finder(kind, value) if finder else {}
+
+    def wired_problem(self, step: dict[str, Any], event: Event, automation: dict[str, Any]) -> str | None:
+        """Why a block with wired-in values may not run (a role above whoever saved
+        it, a channel they can't use...). Saving checks typed-in values; wired
+        ones are only known now."""
+        finder = getattr(self.executor, "wired_problem", None)
+        return finder(step, event, automation) if finder else None
+
+    def counted(self, run: "flow.Run") -> None:
+        """Called before each block; the watchdog's place (plan step 3)."""
 
     async def _pause(self, automation: dict[str, Any], reason: str) -> None:
         store.pause(self.storage_path, automation["id"], reason)
@@ -589,35 +618,6 @@ def snapshot(event: Event) -> dict[str, Any]:
 def _child(event: Event, kind: str, extra_values: dict[str, Any] | None = None, extra_facts: dict[str, Any] | None = None, summary: str = "") -> Event:
     return Event(guild_id=event.guild_id, type=kind, facts={**event.facts, **(extra_facts or {})}, values={**event.values, **(extra_values or {})},
                  objects=dict(event.objects), by_bot=False, depth=event.depth + 1, summary=summary or event.summary)
-
-
-async def _flow_if(engine: Engine, step, automation, event, results, dry, rest, text) -> None:
-    passed, checks = conditions_pass({"conditions": step.get("conditions", []), "match": step["options"].get("match", "all")},
-                                     event.facts, engine.now(), engine.rng)
-    why = "; ".join(f"{'yes' if c['passed'] else 'no'}: {c['label'].lower()} ({c['why']})" for c in checks)
-    branch = step.get("then" if passed else "otherwise") or []
-    results.append({"type": "if", "label": "If", "ok": True, "result": f"{'Yes' if passed else 'No'}, so {'the first' if passed else 'the otherwise'} branch ({why})"[:300],
-                    "branch": "then" if passed else "otherwise", "checks": checks})
-    await engine.run_steps(branch, automation, event, results, dry=dry, tail=rest)
-
-
-async def _flow_wait(engine: Engine, step, automation, event, results, dry, rest, text) -> None:
-    from utils.automations.variables import ago  # here: variables imports nothing from the engine, but keep the top light
-
-    seconds = int(step["options"]["seconds"])
-    if dry:
-        results.append({"type": "wait", "label": "Wait", "ok": True, "result": f"Would wait {ago(seconds)}, then go on"})
-        return
-    if not rest:
-        results.append({"type": "wait", "label": "Wait", "ok": True, "result": "Nothing comes after this wait"})
-        return
-    try:
-        store.add_pending(engine.storage_path, automation, engine.now() + timedelta(seconds=seconds), rest, snapshot(event))
-    except store.AutomationError as exc:
-        results.append({"type": "wait", "label": "Wait", "ok": False, "result": str(exc)})
-        raise StepError(str(exc)) from exc
-    results.append({"type": "wait", "label": "Wait", "ok": True, "result": f"Waiting {ago(seconds)}; the {len(rest)} step{'s' if len(rest) != 1 else ''} after this run then"})
-    raise Waiting
 
 
 async def _flow_run(engine: Engine, step, automation, event, results, dry, rest, text) -> None:
@@ -700,8 +700,9 @@ async def _flow_block(engine: Engine, step, automation, event, results, dry, res
     raise Stop
 
 
-# Steps the engine carries out itself (branches, waits, chaining): type -> coroutine function.
+# Blocks the engine carries out itself (chaining, variables, blocking): type -> coroutine function.
+# If, Wait and Stop are the graph runner's own (flow.py).
 FLOW_STEPS: dict[str, Any] = {
-    "if": _flow_if, "wait": _flow_wait, "run_automation": _flow_run, "fire_signal": _flow_signal,
+    "run_automation": _flow_run, "fire_signal": _flow_signal,
     "set_variable": _flow_value, "change_variable": _flow_value, "block_command": _flow_block,
 }

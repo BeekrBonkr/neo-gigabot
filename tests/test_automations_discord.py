@@ -8,7 +8,7 @@ import discord
 
 from cogs.automations import Automations, build_event
 from modfakes import Member, Role, make_bot, make_guild, make_interaction, said
-from utils.automations import access, model, store
+from utils.automations import access, graph, model, store
 from utils.settings import update_guild_settings
 
 MANAGE = discord.Permissions(manage_guild=True, manage_roles=True)
@@ -152,7 +152,7 @@ def test_new_from_a_template_in_discord(storage):
     interaction = make_interaction(guild, mod, channel)
     asyncio.run(cog.new.callback(cog, interaction, "auto-role", name="Starter role", role=low))
     assert "Starter role" in said(interaction) and "give the member a role @Low" in said(interaction)
-    assert store.find(storage, guild.id, "starter role")["rule"]["steps"][0]["options"]["role"] == "1"
+    assert graph.flow_order(store.find(storage, guild.id, "starter role")["rule"])[0]["options"]["role"] == "1"
     from utils.settings import get_guild_settings
     assert get_guild_settings(storage, guild.id)["automations_enabled"] is True
     choices = asyncio.run(cog._templates.callback(cog, interaction, "welcome role")) if hasattr(cog._templates, "callback") else asyncio.run(cog._templates(interaction, "welcome role"))

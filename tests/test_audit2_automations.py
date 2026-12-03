@@ -16,7 +16,7 @@ from cogs.automations import Automations, build_event
 from modfakes import Member, Role
 from test_automations_discord import setup_server
 from test_automations_engine import NOW, Clock, FakeExecutor, event, make_engine, rule
-from utils.automations import access, hooks, model, store
+from utils.automations import access, graph, hooks, model, store
 from utils.automations.engine import Event, Text
 
 
@@ -192,7 +192,7 @@ def test_managed_and_default_roles_are_refused_on_save_and_at_run_time(storage):
         assert "can't be given or taken" in access.editor_problems(guild, mod, cleaned)[0]
         e = build_event("member_join", guild, member=sam)
         with pytest.raises(Exception, match="out of the bot's reach"):
-            asyncio.run(cog.executor.perform(cleaned["steps"][0], e, {"id": 1, "name": "x"}, Text(e, random.Random())))
+            asyncio.run(cog.executor.perform(graph.flow_order(cleaned)[0], e, {"id": 1, "name": "x"}, Text(e, random.Random())))
 
 
 def test_running_or_switching_on_needs_the_invokers_own_permissions(storage):
@@ -255,7 +255,7 @@ def test_a_wait_runs_the_old_steps_after_the_automation_is_edited(storage):
 def test_renaming_keeps_waits_and_waiting_steps_are_checked_again(storage):
     class Picky(FakeExecutor):
         def editor_problem(self, automation, event):
-            kinds = {step["type"] for step in model.walk_steps(automation["rule"]["steps"])}
+            kinds = {step["type"] for step in model.blocks(automation["rule"])}
             return "You need Kick Members for the steps of this automation." if "kick_member" in kinds else None
 
     executor = Picky()
@@ -269,7 +269,8 @@ def test_renaming_keeps_waits_and_waiting_steps_are_checked_again(storage):
     due = store.take_due(storage, NOW + timedelta(days=1))[0]
     result = asyncio.run(engine.resume(store.get(storage, 1, saved["id"]), event(), [{"type": "kick_member", "options": {}}]))
     assert result["status"] == "skipped" and "Kick Members" in result["detail"]["error"] and executor.done == []
-    assert [step["options"]["content"] for step in due["steps"]] == ["later"]
+    nodes = {n["id"]: n for n in saved["rule"]["nodes"]}
+    assert due["steps"]["v"] == 2 and nodes[due["steps"]["at"]]["options"]["content"] == "later"
 
 
 def test_one_automation_raising_stops_the_others_for_that_event(storage, monkeypatch):
@@ -375,22 +376,24 @@ def test_what_a_step_sets_off_counts_as_the_bots_own_and_one_level_deeper():
 # ---------- validation of what is stored ----------
 
 def test_limits_hold_for_hand_written_json_the_editor_never_sends():
-    many = [send(str(n)) for n in range(model.LIMITS["steps_per_automation"] - 1)]
+    many = [send(str(n)) for n in range(model.LIMITS["nodes_per_automation"] - 1)]
     nested = {"type": "if", "options": {}, "conditions": [{"type": "chance", "options": {"percent": 50}}], "then": [send("a"), send("b")]}
-    with pytest.raises(model.RuleError, match="up to 25 steps"):
+    with pytest.raises(model.RuleError, match="up to 60 nodes"):
         model.validate_rule(rule(steps=[*many, nested]))
-    deep = send("core")
-    for _ in range(model.IF_DEPTH + 1):
-        deep = {"type": "if", "options": {}, "conditions": [{"type": "chance", "options": {"percent": 50}}], "then": [deep]}
-    with pytest.raises(model.RuleError, match="only 3 deep"):
-        model.validate_rule(rule(steps=[deep]))
     for bad in ([{"type": "ban_member", "options": {}}], "steps", [send("x" * 2001)], [{"type": "send_message", "options": "junk"}]):
         with pytest.raises(model.RuleError):
             model.validate_rule(rule(steps=bad))
     cleaned = model.validate_rule({**rule(steps=[{**send("x"), "id": "s1", "extra": "dropped"}]),
                                    "layout": {"s1": [1, 2], "ghost": [3, 4], "trigger": [1e9, 0]}, "evil": True})
-    assert cleaned["layout"] == {"s1": [1, 2]} and "evil" not in cleaned and "extra" not in cleaned["steps"][0]
+    assert cleaned["layout"] == {"s1": [1, 2]} and "evil" not in cleaned and "extra" not in graph.flow_order(cleaned)[0]
     assert "ban_member" not in model.STEPS and not any("ban" in key for key in model.STEPS)
+    # Hand-written graphs: unknown ports, loops and a second wire into one input are dropped or refused.
+    loop = {"v": 2, "trigger": {"type": "message_sent", "options": {}},
+            "nodes": [{"id": "a", "type": "send_message", "options": {"content": "a"}}, {"id": "b", "type": "send_message", "options": {"content": "b"}}],
+            "links": [{"from": "trigger", "port": "next", "to": "a", "toPort": "in"}, {"from": "a", "port": "next", "to": "b", "toPort": "in"},
+                      {"from": "b", "port": "next", "to": "a", "toPort": "in"}, {"from": "a", "port": "nope", "to": "b", "toPort": "in"}]}
+    with pytest.raises(model.RuleError, match="circle"):
+        model.validate_rule(loop)
 
 
 def test_a_save_over_someone_elses_newer_save_is_refused(storage):
@@ -401,7 +404,7 @@ def test_a_save_over_someone_elses_newer_save_is_refused(storage):
         connection.execute("UPDATE automations SET updated_at = '2099-01-01 00:00:00' WHERE id = ?", (saved["id"],))
     with pytest.raises(store.AutomationConflict, match="Someone else changed this automation"):
         store.save(storage, 1, "Shared", rule(steps=[send("mine")]), 5, saved["id"], expected_updated_at=opened)
-    assert store.get(storage, 1, saved["id"])["rule"]["steps"][0]["options"]["content"] == "theirs"
+    assert graph.flow_order(store.get(storage, 1, saved["id"])["rule"])[0]["options"]["content"] == "theirs"
     store.save(storage, 1, "Shared", rule(steps=[send("mine")]), 5, saved["id"])  # Discord saves without a version still work
 
 

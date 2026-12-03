@@ -1,0 +1,651 @@
+"""Automations as node graphs (rule version 2): what each node is, which sockets
+it has, turning a version 1 rule into a graph, and checking a graph.
+
+A rule, version 2:
+
+    {"v": 2,
+     "trigger": {"type": "message_sent", "options": {...}},   # the Event node; its id is always "trigger"
+     "nodes": [{"id": "s1", "type": "send_message", "options": {...}}, ...],
+     "links": [{"from": "trigger", "port": "next", "to": "s1", "toPort": "in"}, ...],
+     "cooldown": {"scope": "member", "seconds": 300},
+     "bot_actions": false,
+     "layout": {"trigger": [0, 0], "s1": [360, 0]},   # where the editor draws each node; never behavior
+     "collapsed": ["s1"]}                              # nodes drawn folded up; never behavior
+
+Links come in two kinds, like Unreal Blueprints:
+
+* flow links say what runs next. They go from a flow output (an Event's
+  "next", a block's "next", an If's "then", "else" and "next") into a block's
+  "in". Several flow links may end in the same "in" (branches meeting again).
+* data links carry a value into an input. Reporters (conditions, operators)
+  are worked out when a block needs their value. Almost every field of a block
+  or reporter is also an input: with a wire plugged in, the wired value is used
+  instead of what is typed in the field.
+
+Nothing may loop: the links together never make a cycle (the owner chose no
+loops for now, 2026-12-03).
+"""
+
+from __future__ import annotations
+
+import copy
+import re
+from typing import Any
+
+from utils.automations import model
+from utils.automations.model import CONDITIONS, LIMITS, STEPS, TRIGGERS, RuleError, field
+
+VERSION = 2
+EVENT_ID = "trigger"
+_ID = re.compile(r"^[a-z0-9]{1,16}$")
+
+# ---------- socket types ----------
+# flow: what runs next. The rest carry values. The website draws each with its
+# own shape and color (see the editor's legend).
+TYPES = ("flow", "boolean", "number", "text", "member", "channel", "role", "message", "any")
+# A value of the first type can go into an input of the second (and is converted).
+_CONVERTS = {("number", "boolean"), ("boolean", "number"), ("text", "number"), ("text", "boolean"), ("number", "text"),
+             ("boolean", "text"), ("member", "text"), ("channel", "text"), ("role", "text"), ("message", "text")}
+
+# A field's kind -> the type of its input socket; kinds not here stay fields only
+# (choices, lists of channels or roles, names, time zones, commands, automations).
+FIELD_SOCKETS = {"text": "text", "template": "text", "emoji": "text", "number": "number", "duration": "number",
+                 "integer": "number", "bool": "boolean", "channel": "channel", "role": "role"}
+# Fields that stay fields even though their kind could take a wire: they are checked when saving.
+NO_SOCKET = {"embed_color", "match"}
+
+# What a trigger gives -> the Event's data outputs.
+EVENT_DATA = {"member": "member", "channel": "channel", "message": "message", "role": "role"}
+# A block's or condition's "needs" -> its target input. Unwired, the target is
+# the Event's (the member who set it off, the channel it happened in...).
+TARGETS = {"member": ("@member", "member"), "message": ("@message", "message"), "channel": ("@channel", "channel")}
+# Data a block gives once it has run: port -> (type, the key the executor leaves in event.objects).
+STEP_GIVES = {
+    "send_message": {"sent": ("message", "sent")},
+    "reply": {"sent": ("message", "sent")},
+    "dm_member": {"sent": ("message", "sent")},
+}
+
+# ---------- operators ----------
+# Built-in reporters that aren't conditions. `group` places them in the
+# editor's toolbox. More arrive with the new nodes (plan step 5).
+GATE_INPUTS = 10
+
+
+def _gate(label: str, help_text: str, default: bool) -> dict[str, Any]:
+    fields = [field("inputs", "Inputs", "number", default=2, min=2, max=GATE_INPUTS, socket=False)]
+    fields += [field(f"in{n}", f"Input {n}", "bool", default=default) for n in range(1, GATE_INPUTS + 1)]
+    return {"label": label, "group": "Logic", "help": help_text, "output": "boolean", "fields": fields, "variadic": True}
+
+
+OPERATORS: dict[str, dict[str, Any]] = {
+    "and": _gate("and", "Yes when every input is yes.", True),
+    "or": _gate("or", "Yes when any input is yes.", False),
+    "not": {"label": "not", "group": "Logic", "help": "Yes when the input is no, and no when it is yes.", "output": "boolean",
+            "fields": [field("in1", "Input", "bool", default=False)]},
+}
+
+# Toolbox category of each group (Scratch's words, owner decision 2026-12-03).
+CATEGORY_OF_GROUP = {"Flow": "Control", "Values": "Variables", "Logic": "Operators"}
+
+
+def kind_of(node_type: Any) -> str | None:
+    """event, reporter or block (a statement), or None for an unknown type."""
+    if not isinstance(node_type, str):
+        return None
+    if node_type in TRIGGERS:
+        return "event"
+    if node_type in STEPS:
+        return "block"
+    if node_type in CONDITIONS or node_type in OPERATORS:
+        return "reporter"
+    return None
+
+
+def spec_of(node_type: Any) -> dict[str, Any] | None:
+    if not isinstance(node_type, str):
+        return None
+    return TRIGGERS.get(node_type) or STEPS.get(node_type) or CONDITIONS.get(node_type) or OPERATORS.get(node_type)
+
+
+def field_socket(spec_field: dict[str, Any]) -> str | None:
+    if spec_field.get("socket") is False or spec_field["key"] in NO_SOCKET:
+        return None
+    return FIELD_SOCKETS.get(spec_field["kind"])
+
+
+def flow_outputs(node_type: str) -> list[str]:
+    kind = kind_of(node_type)
+    if kind == "event":
+        return ["next"]
+    if kind != "block":
+        return []
+    if node_type == "if":
+        return ["then", "else", "next"]
+    if node_type in ("stop", "block_command"):
+        return []
+    return ["next"]
+
+
+def shown_inputs(options: dict[str, Any] | None) -> int:
+    try:
+        return max(2, min(GATE_INPUTS, int((options or {}).get("inputs") or 2)))
+    except (TypeError, ValueError):
+        return 2
+
+
+def inputs_of(node_type: str, options: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """[{port, type, field?, label}] for a node type. An and/or gate has as
+    many inputs as its "inputs" field says."""
+    kind, spec = kind_of(node_type), spec_of(node_type)
+    if spec is None:
+        return []
+    if kind == "event":
+        return [{"port": "only_if", "type": "boolean", "label": "Only if"}]
+    found = [{"port": "in", "type": "flow", "label": ""}] if kind == "block" else []
+    needs = spec.get("needs")
+    if needs in TARGETS:
+        port, socket_type = TARGETS[needs]
+        found.append({"port": port, "type": socket_type, "label": needs.capitalize()})
+    shown = shown_inputs(options) if spec.get("variadic") else None
+    for spec_field in spec["fields"]:
+        socket_type = field_socket(spec_field)
+        if socket_type is None:
+            continue
+        if shown is not None and spec_field["key"].startswith("in") and int(spec_field["key"][2:]) > shown:
+            continue
+        found.append({"port": spec_field["key"], "type": socket_type, "field": spec_field["key"], "label": spec_field["label"]})
+    return found
+
+
+def outputs_of(node_type: str) -> list[dict[str, Any]]:
+    """[{port, type}]: flow outputs first, then data outputs."""
+    kind, spec = kind_of(node_type), spec_of(node_type)
+    if spec is None:
+        return []
+    found = [{"port": port, "type": "flow"} for port in flow_outputs(node_type)]
+    if kind == "event":
+        for group in spec.get("provides", []):
+            if group in EVENT_DATA:
+                found.append({"port": group, "type": EVENT_DATA[group]})
+        if "signal" in spec.get("provides", []):
+            found.append({"port": "value", "type": "text"})
+    elif kind == "reporter":
+        found.append({"port": "out", "type": spec.get("output", "boolean")})
+    else:
+        for port, (socket_type, _key) in STEP_GIVES.get(node_type, {}).items():
+            found.append({"port": port, "type": socket_type})
+    return found
+
+
+def can_carry(source: str, target: str) -> bool:
+    if source == "flow" or target == "flow":
+        return source == target
+    return source == target or target == "any" or source == "any" or (source, target) in _CONVERTS
+
+
+def category_of(node_type: str) -> str:
+    kind, group = kind_of(node_type), (spec_of(node_type) or {}).get("group", "")
+    if kind == "event":
+        return "Events"
+    return CATEGORY_OF_GROUP.get(group, "Sensing" if kind == "reporter" else "Actions")
+
+
+def node_catalog() -> dict[str, dict[str, Any]]:
+    """Every node type with its sockets, for the website's editor and toolbox."""
+    out = {}
+    for node_type in [*TRIGGERS, *CONDITIONS, *OPERATORS, *STEPS]:
+        spec = spec_of(node_type)
+        out[node_type] = {
+            "kind": kind_of(node_type), "category": category_of(node_type), "group": spec.get("group", ""),
+            "label": spec["label"], "help": spec.get("help", ""), "fields": spec["fields"],
+            "inputs": inputs_of(node_type, {"inputs": GATE_INPUTS}), "outputs": outputs_of(node_type),
+            "variadic": bool(spec.get("variadic")),
+        }
+    return out
+
+
+# ---------- version 1 -> version 2 ----------
+
+def is_v2(rule: Any) -> bool:
+    return isinstance(rule, dict) and rule.get("v") == VERSION
+
+
+def ensure_v2(rule: Any) -> Any:
+    """A version 2 rule as it is; a version 1 rule turned into one. Anything
+    else (not a rule at all) is returned unchanged for the checker to refuse."""
+    if not isinstance(rule, dict) or is_v2(rule) or rule.get("v", 1) != 1:
+        return rule
+    return to_v2(rule)
+
+
+def to_v2(rule: dict[str, Any]) -> dict[str, Any]:
+    """A version 1 rule (trigger, conditions with all/any, steps with nested
+    Ifs) as the same automation in a graph. Ids are kept, missing ones are made
+    up, and the layout is kept for the parts that had one. The all/any choice
+    becomes an and/or node; a single condition is wired straight in."""
+    taken: set[str] = {EVENT_ID}
+    for part in _v1_parts(rule):
+        part_id = part.get("id")
+        if isinstance(part_id, str) and _ID.match(part_id):
+            taken.add(part_id)
+    used: set[str] = {EVENT_ID}
+    counters: dict[str, int] = {}
+
+    def new_id(prefix: str) -> str:
+        while True:
+            counters[prefix] = counters.get(prefix, 0) + 1
+            candidate = f"{prefix}{counters[prefix]}"
+            if candidate not in taken and candidate not in used:
+                used.add(candidate)
+                return candidate
+
+    def own_id(part: dict[str, Any], prefix: str) -> str:
+        part_id = part.get("id")
+        if isinstance(part_id, str) and _ID.match(part_id) and part_id not in used:
+            used.add(part_id)
+            return part_id
+        return new_id(prefix)
+
+    nodes: list[dict[str, Any]] = []
+    links: list[dict[str, Any]] = []
+
+    def wire_conditions(conditions: Any, match: str, to: str, port: str) -> None:
+        sources = []
+        for condition in conditions if isinstance(conditions, list) else []:
+            if not isinstance(condition, dict):
+                continue
+            node_id = own_id(condition, "c")
+            nodes.append({"id": node_id, "type": condition.get("type"), "options": copy.deepcopy(condition.get("options") or {})})
+            sources.append(node_id)
+        if not sources:
+            return
+        if len(sources) == 1:
+            links.append({"from": sources[0], "port": "out", "to": to, "toPort": port})
+            return
+        gate = "or" if match == "any" else "and"
+        while len(sources) > GATE_INPUTS:  # more conditions than one gate takes: gates feed a gate
+            first, sources = sources[:GATE_INPUTS], sources[GATE_INPUTS:]
+            inner = new_id("g")
+            nodes.append({"id": inner, "type": gate, "options": {"inputs": len(first)}})
+            links.extend({"from": s, "port": "out", "to": inner, "toPort": f"in{n}"} for n, s in enumerate(first, 1))
+            sources.insert(0, inner)
+        gate_id = new_id("g")
+        nodes.append({"id": gate_id, "type": gate, "options": {"inputs": len(sources)}})
+        links.extend({"from": s, "port": "out", "to": gate_id, "toPort": f"in{n}"} for n, s in enumerate(sources, 1))
+        links.append({"from": gate_id, "port": "out", "to": to, "toPort": port})
+
+    def chain(steps: Any, source: str, port: str) -> None:
+        for step in steps if isinstance(steps, list) else []:
+            if not isinstance(step, dict):
+                continue
+            node_id = own_id(step, "s")
+            node: dict[str, Any] = {"id": node_id, "type": step.get("type"), "options": copy.deepcopy(step.get("options") or {})}
+            if "args" in step:
+                node["args"] = copy.deepcopy(step["args"])
+            links.append({"from": source, "port": port, "to": node_id, "toPort": "in"})
+            nodes.append(node)
+            if step.get("type") == "if":
+                match = node["options"].pop("match", "all")
+                node["options"]["condition"] = True
+                wire_conditions(step.get("conditions"), match, node_id, "condition")
+                chain(step.get("then"), node_id, "then")
+                chain(step.get("otherwise"), node_id, "else")
+            source, port = node_id, "next"
+
+    trigger = rule.get("trigger") if isinstance(rule.get("trigger"), dict) else {}
+    wire_conditions(rule.get("conditions"), rule.get("match", "all"), EVENT_ID, "only_if")
+    chain(rule.get("steps"), EVENT_ID, "next")
+    converted: dict[str, Any] = {
+        "v": VERSION,
+        "trigger": {"type": trigger.get("type"), "options": copy.deepcopy(trigger.get("options") or {})},
+        "nodes": nodes, "links": links,
+        "cooldown": copy.deepcopy(rule.get("cooldown") or {"scope": "none", "seconds": 0}),
+        "bot_actions": rule.get("bot_actions") is True,
+    }
+    layout = rule.get("layout")
+    if isinstance(layout, dict):
+        converted["layout"] = {key: point for key, point in layout.items() if key in used}
+    return converted
+
+
+def _v1_parts(rule: dict[str, Any]):
+    for condition in rule.get("conditions") or []:
+        if isinstance(condition, dict):
+            yield condition
+
+    def walk(steps: Any):
+        for step in steps if isinstance(steps, list) else []:
+            if not isinstance(step, dict):
+                continue
+            yield step
+            for condition in step.get("conditions") or []:
+                if isinstance(condition, dict):
+                    yield condition
+            yield from walk(step.get("then"))
+            yield from walk(step.get("otherwise"))
+
+    yield from walk(rule.get("steps"))
+
+
+# ---------- checking a graph ----------
+
+class Problems:
+    """What is wrong with a graph, node by node. Errors stop it being
+    published or switched on; warnings are only shown."""
+
+    def __init__(self) -> None:
+        self.items: list[dict[str, Any]] = []
+
+    def add(self, message: str, node: str | None = None, port: str | None = None, *, level: str = "error") -> None:
+        self.items.append({"level": level, "message": message, "node": node, "field": port})
+
+    def error(self, exc: RuleError, node_id: str | None) -> None:
+        """A field check's error; its where (node.field, node.args.name) keeps the part after the node."""
+        port = exc.where.split(".", 1)[1] if exc.where and "." in exc.where else None
+        self.add(str(exc), node_id, port)
+
+
+def where_of(problem: dict[str, Any]) -> str | None:
+    """A problem's place as one string (RuleError.where): node, node.field, or a rule field."""
+    if problem["node"] is None:
+        return problem["field"]
+    return problem["node"] + (f".{problem['field']}" if problem["field"] else "")
+
+
+def _clean_options(spec: dict[str, Any], options: Any, node_id: str, wired: set[str], problems: Problems) -> dict[str, Any]:
+    options = options if isinstance(options, dict) else {}
+    cleaned = {}
+    for spec_field in spec["fields"]:
+        key = spec_field["key"]
+        if key in wired:
+            spec_field = {**spec_field, "required": False}  # the wire gives it
+        try:
+            cleaned[key] = model._clean_value(spec_field, options.get(key), f"{node_id}.{key}")
+        except RuleError as exc:
+            problems.error(exc, node_id)
+            default = spec_field.get("default")
+            cleaned[key] = list(default) if isinstance(default, list) else default
+    return cleaned
+
+
+def check(rule: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """(the rule cleaned as far as it goes, its problems). Raises RuleError only
+    for something that isn't a rule at all, never for what someone built."""
+    if not isinstance(rule, dict):
+        raise RuleError("An automation must be a JSON object.")
+    rule = ensure_v2(rule)
+    if rule.get("v") != VERSION:
+        raise RuleError(f"This automation was made for a newer version ({rule.get('v')}).")
+    problems = Problems()
+
+    # the Event
+    trigger = rule.get("trigger") if isinstance(rule.get("trigger"), dict) else {}
+    trigger_type = trigger.get("type") if trigger.get("type") in TRIGGERS else None
+    trigger_options: dict[str, Any] = {}
+    if trigger_type is None:
+        problems.add("Choose what starts this automation.", EVENT_ID)
+    else:
+        trigger_options = _clean_options(TRIGGERS[trigger_type], trigger.get("options"), EVENT_ID, set(), problems)
+        try:
+            model._check_text_match(trigger_options, f"{EVENT_ID}.text")
+        except RuleError as exc:
+            problems.error(exc, EVENT_ID)
+        if trigger_type == "command_before" and trigger_options.get("command"):
+            from utils.automations.commands import blockable
+
+            if not blockable(trigger_options["command"]):
+                problems.add(f"/{trigger_options['command']} can never be blocked, so a server can always fix its automations.", EVENT_ID, "command")
+    have = model.provides(trigger_type) if trigger_type else set()
+
+    # the nodes
+    raw_nodes = [n for n in rule.get("nodes") or [] if isinstance(n, dict)] if isinstance(rule.get("nodes"), list) else []
+    if len(raw_nodes) > LIMITS["nodes_per_automation"]:
+        problems.add(f"An automation can have up to {LIMITS['nodes_per_automation']} nodes.", None)
+        raw_nodes = raw_nodes[:LIMITS["nodes_per_automation"]]
+    seen: dict[str, dict[str, Any]] = {}
+    for raw in raw_nodes:
+        node_id = raw.get("id")
+        if not isinstance(node_id, str) or not _ID.match(node_id) or node_id == EVENT_ID or node_id in seen:
+            continue  # the website gives every node a fresh id; a bad or repeated one is dropped
+        if kind_of(raw.get("type")) in (None, "event"):
+            problems.add("This isn't something the bot knows how to do (any more).", node_id)
+            continue
+        seen[node_id] = raw
+
+    # the links (which inputs are wired decides which fields are needed)
+    raw_links = rule.get("links") if isinstance(rule.get("links"), list) else []
+    links: list[dict[str, str]] = []
+    taken_inputs: set[tuple[str, str]] = set()
+    taken_flows: set[tuple[str, str]] = set()
+    types = {EVENT_ID: trigger_type, **{node_id: raw["type"] for node_id, raw in seen.items()}}
+    for raw in raw_links[:LIMITS["nodes_per_automation"] * 12]:
+        if not isinstance(raw, dict):
+            continue
+        source, port, target, to_port = (str(raw.get(k, "")) for k in ("from", "port", "to", "toPort"))
+        if types.get(source) is None or types.get(target) is None or source == target:
+            continue
+        out = next((o for o in outputs_of(types[source]) if o["port"] == port), None)
+        options = seen[target].get("options") if target in seen else None
+        inp = next((i for i in inputs_of(types[target], options) if i["port"] == to_port), None)
+        if out is None or inp is None:
+            continue
+        if not can_carry(out["type"], inp["type"]):
+            problems.add(f"A {out['type']} can't go into {inp['label'] or to_port} (it takes a {inp['type']}).", target, to_port)
+            continue
+        if out["type"] == "flow":
+            if (source, port) in taken_flows:
+                continue  # one wire per flow output: the first counts
+            taken_flows.add((source, port))
+        else:
+            if (target, to_port) in taken_inputs:
+                continue  # one wire per input
+            taken_inputs.add((target, to_port))
+        links.append({"from": source, "port": port, "to": target, "toPort": to_port})
+    if _has_cycle(links):
+        problems.add("The wires go round in a circle somewhere. Automations can't loop.", None)
+        links = _break_cycles(links)
+
+    wired = {(link["to"], link["toPort"]) for link in links if link["toPort"] != "in"}
+    nodes: list[dict[str, Any]] = []
+    for node_id, raw in seen.items():
+        spec = spec_of(raw["type"])
+        node_wired = {port for (n, port) in wired if n == node_id}
+        node: dict[str, Any] = {"id": node_id, "type": raw["type"], "options": _clean_options(spec, raw.get("options"), node_id, node_wired, problems)}
+        _check_node(node, raw, spec, trigger_type, have, node_wired, problems)
+        nodes.append(node)
+
+    # what runs
+    reached = _reached(links)
+    blocks = [n for n in nodes if kind_of(n["type"]) == "block"]
+    for node in blocks:
+        if node["id"] not in reached:
+            problems.add("Not connected: nothing runs this block, so it is left out.", node["id"], level="warning")
+    feeding = {link["from"] for link in links}
+    for node in nodes:
+        if kind_of(node["type"]) == "reporter" and node["id"] not in feeding:
+            problems.add("Not connected: this value goes nowhere.", node["id"], level="warning")
+    if not any(n["id"] in reached for n in blocks):
+        problems.add("Add at least one block and wire it to the event.", EVENT_ID, "next")
+
+    # cooldown and the rest, as in version 1
+    cooldown = rule.get("cooldown") if isinstance(rule.get("cooldown"), dict) else {}
+    scope = str(cooldown.get("scope") or "none")
+    if scope not in model.COOLDOWN_SCOPES:
+        problems.add("Choose who the cooldown applies to.", None, "cooldown")
+        scope = "none"
+    seconds_raw = str(cooldown.get("seconds") or 0)
+    seconds = 0
+    if not model.is_digits(seconds_raw) or int(seconds_raw) > model.MAX_COOLDOWN_SECONDS:
+        problems.add("A cooldown is a number of seconds, up to a week.", None, "cooldown")
+    elif scope != "none":
+        seconds = int(seconds_raw)
+    if seconds and (scope == "member" and "member" not in have or scope == "channel" and "channel" not in have):
+        problems.add(f"This trigger has no {scope} to keep a cooldown for.", None, "cooldown")
+    cleaned: dict[str, Any] = {
+        "v": VERSION,
+        "trigger": {"type": trigger_type, "options": trigger_options},
+        "nodes": nodes, "links": links,
+        "cooldown": {"scope": scope if seconds else "none", "seconds": seconds},
+        "bot_actions": rule.get("bot_actions") is True,  # only a real true (audit F-108)
+    }
+    ids = {EVENT_ID, *seen}
+    layout = model._layout(rule.get("layout"), ids)
+    if layout:
+        cleaned["layout"] = layout
+    collapsed = rule.get("collapsed")
+    if isinstance(collapsed, list):
+        kept = sorted({n for n in collapsed if isinstance(n, str) and n in ids})
+        if kept:
+            cleaned["collapsed"] = kept
+    return cleaned, problems.items
+
+
+def _check_node(node: dict[str, Any], raw: dict[str, Any], spec: dict[str, Any], trigger_type: str | None, have: set[str],
+                wired: set[str], problems: Problems) -> None:
+    node_id, node_type, options = node["id"], node["type"], node["options"]
+    needs = spec.get("needs")
+    target = TARGETS.get(needs, (None,))[0]
+    if node_type == "block_command" and "block" not in have:
+        problems.add("Only a \"A command is about to run\" automation can block a command.", node_id)
+    elif needs and needs not in have and target not in wired:
+        problems.add(f"Needs a {needs}: wire one in, or pick a trigger that has one.", node_id, target)
+    if trigger_type == "command_before" and kind_of(node_type) == "block" and node_type not in model.BEFORE_STEPS:
+        problems.add(f"\"{spec['label']}\" can't come before a command runs: there is only a moment to decide. "
+                     "Use Block the command, If, Stop and variables here, and a \"A command was used\" automation "
+                     "(it sees blocked commands too) for the rest.", node_id)
+    if options.get("scope") == "member" and "member" not in have:
+        problems.add("This trigger has no member to keep a value for.", node_id, "scope")
+    if node_type in ("send_message", "reply", "dm_member") and not (
+            options.get("content") or options.get("embed_description") or options.get("embed_title")
+            or {"content", "embed_description", "embed_title"} & wired):
+        problems.add("Write the message, or an embed title or text.", node_id, "content")
+    if node_type in CONDITIONS:
+        if "text" not in wired:
+            try:
+                model._check_text_match(options, f"{node_id}.text")
+            except RuleError as exc:
+                problems.error(exc, node_id)
+        if node_type == "time_between" and not {"start", "end"} & wired and options.get("start") is not None and options.get("start") == options.get("end"):
+            problems.add("The start and end hour can't be the same.", node_id, "start")
+    if node_type == "run_command":
+        try:
+            extra = model._run_command_extras({**raw, "options": options}, trigger_type or "", node_id, [0], 0)
+        except RuleError as exc:
+            problems.error(exc, node_id)
+            extra = {"args": {}}
+        node["args"] = extra["args"]
+
+
+def _has_cycle(links: list[dict[str, str]]) -> bool:
+    edges: dict[str, set[str]] = {}
+    for link in links:
+        edges.setdefault(link["from"], set()).add(link["to"])
+    state: dict[str, int] = {}
+
+    def visit(node: str) -> bool:
+        state[node] = 1
+        for nxt in edges.get(node, ()):
+            if state.get(nxt) == 1 or (state.get(nxt) is None and visit(nxt)):
+                return True
+        state[node] = 2
+        return False
+
+    return any(state.get(n) is None and visit(n) for n in list(edges))
+
+
+def _break_cycles(links: list[dict[str, str]]) -> list[dict[str, str]]:
+    """The links in order, leaving out each one that would close a circle."""
+    kept: list[dict[str, str]] = []
+    for link in links:
+        if not _has_cycle([*kept, link]):
+            kept.append(link)
+    return kept
+
+
+def _reached(links: list[dict[str, str]]) -> set[str]:
+    """Nodes a flow wire reaches from the Event."""
+    flows: dict[str, list[str]] = {}
+    for link in links:
+        if link["toPort"] == "in":
+            flows.setdefault(link["from"], []).append(link["to"])
+    found, todo = set(), [EVENT_ID]
+    while todo:
+        for nxt in flows.get(todo.pop(), []):
+            if nxt not in found:
+                found.add(nxt)
+                todo.append(nxt)
+    return found
+
+
+def validate(rule: Any) -> dict[str, Any]:
+    """The rule, checked and cleaned, or RuleError for its first error
+    (what publishing and switching on need)."""
+    cleaned, problems = check(rule)
+    errors = [p for p in problems if p["level"] == "error"]
+    if errors:
+        raise RuleError(errors[0]["message"], where=where_of(errors[0]))
+    return cleaned
+
+
+# ---------- reading a graph ----------
+
+def nodes_of(rule: Any, kind: str | None = None) -> list[dict[str, Any]]:
+    rule = ensure_v2(rule)
+    nodes = rule.get("nodes") if isinstance(rule, dict) and isinstance(rule.get("nodes"), list) else []
+    return [n for n in nodes if isinstance(n, dict) and (kind is None or kind_of(n.get("type")) == kind)]
+
+
+def flow_order(rule: Any) -> list[dict[str, Any]]:
+    """Blocks in the order a person reads them: depth first from the Event,
+    an If's then before its else before its next, each block once."""
+    rule = ensure_v2(rule)
+    by_id = {n["id"]: n for n in nodes_of(rule)}
+    nxt = {(l["from"], l["port"]): l["to"] for l in rule.get("links", []) if l.get("toPort") == "in"}
+    order: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def walk(source: str, port: str) -> None:
+        node_id = nxt.get((source, port))
+        while node_id and node_id not in seen and node_id in by_id:
+            seen.add(node_id)
+            node = by_id[node_id]
+            order.append(node)
+            if node["type"] == "if":
+                walk(node_id, "then")
+                walk(node_id, "else")
+            node_id = nxt.get((node_id, "next"))
+
+    walk(EVENT_ID, "next")
+    return order
+
+
+def upstream(rule: Any, node_id: str, port: str) -> list[dict[str, Any]]:
+    """Every node whose value flows (directly or through others) into one input."""
+    rule = ensure_v2(rule)
+    by_id = {n["id"]: n for n in nodes_of(rule)}
+    into: dict[tuple[str, str], str] = {(l["to"], l["toPort"]): l["from"] for l in rule.get("links", []) if l.get("toPort") != "in"}
+    found, todo, seen = [], [into.get((node_id, port))], set()
+    while todo:
+        current = todo.pop(0)
+        if not current or current in seen or current not in by_id:
+            continue
+        seen.add(current)
+        found.append(by_id[current])
+        todo.extend(source for (target, _port), source in into.items() if target == current)
+    return found
+
+
+def main_chain(rule: Any) -> list[dict[str, Any]]:
+    """The blocks every run reaches: from the Event along next wires, stepping
+    over an If's branches to its next."""
+    rule = ensure_v2(rule)
+    by_id = {n["id"]: n for n in nodes_of(rule)}
+    nxt = {(l["from"], l["port"]): l["to"] for l in rule.get("links", []) if l.get("toPort") == "in"}
+    chain, seen = [], set()
+    node_id = nxt.get((EVENT_ID, "next"))
+    while node_id and node_id in by_id and node_id not in seen:
+        seen.add(node_id)
+        chain.append(by_id[node_id])
+        node_id = nxt.get((node_id, "next"))
+    return chain

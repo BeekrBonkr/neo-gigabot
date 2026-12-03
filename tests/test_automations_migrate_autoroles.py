@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from utils.automations import migrate_autoroles as mig
-from utils.automations import model, store
+from utils.automations import graph, model, store
 from utils.settings import get_guild_settings, update_guild_settings
 
 GUILD, OWNER = 4242, 77
@@ -37,8 +37,8 @@ def test_roles_become_one_join_automation_that_skips_bots_and_runs_as_the_owner(
     assert automation["name"] == "Auto roles (from /autorole)" and automation["active"] and automation["limit_exempt"]
     assert automation["created_by"] == OWNER and automation["updated_by"] == OWNER
     assert automation["rule"]["trigger"]["type"] == "member_join"
-    assert automation["rule"]["conditions"] == [{"type": "is_bot", "options": {"value": False}}]
-    assert [s["options"]["role"] for s in automation["rule"]["steps"]] == ["1", "2"]
+    assert [(n["type"], n["options"]) for n in graph.upstream(automation["rule"], "trigger", "only_if")] == [("is_bot", {"value": False})]
+    assert [s["options"]["role"] for s in graph.flow_order(automation["rule"])] == ["1", "2"]
     settings = get_guild_settings(storage, GUILD)
     assert settings["automations_enabled"] is True and settings["autoroles"] == [1, 2, 1]  # the old setting stays
 
@@ -71,7 +71,7 @@ def test_more_roles_than_steps_are_split_and_names_never_clash(storage):
     configure(storage, [1, 2, *range(100, 130)])
     result = mig.migrate_guild(storage, server())
     names = [store.get(storage, GUILD, i)["name"] for i in result["created_ids"]]
-    sizes = [len(store.get(storage, GUILD, i)["rule"]["steps"]) for i in result["created_ids"]]
+    sizes = [len(graph.flow_order(store.get(storage, GUILD, i)["rule"])) for i in result["created_ids"]]
     assert names == ["Auto roles (from /autorole) 2", "Auto roles (from /autorole) 3"] and sizes == [25, 7]
 
 
@@ -83,7 +83,7 @@ def test_roles_an_existing_join_automation_already_gives_are_not_doubled(storage
     configure(storage, [1, 2])
     result = mig.migrate_guild(storage, server())
     assert result["already_covered"] == [1]
-    assert [s["options"]["role"] for s in store.get(storage, GUILD, result["created_ids"][0])["rule"]["steps"]] == ["2"]
+    assert [s["options"]["role"] for s in graph.flow_order(store.get(storage, GUILD, result["created_ids"][0])["rule"])] == ["2"]
     store.clear_cache()
     configure(storage, [1])
     assert mig.plan(get_guild_settings(storage, GUILD), server(), store.list_for_guild(storage, GUILD))["outcome"] == "covered"

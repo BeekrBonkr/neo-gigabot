@@ -1,0 +1,302 @@
+"""Running a node graph (rule version 2).
+
+Blocks run along the flow wires from the Event. When a block runs, the value
+of each wired input is worked out first: from the Event (the member who set it
+off...), from a block that ran before it (the message it sent), or from a
+reporter (a condition, and / or / not), which is worked out right then. Values
+are worked out again for every block, so a variable changed by one block is
+seen by the next.
+
+An If runs its then or else wires, then its next. Waiting puts the rest aside:
+the block to go on with, and the If nexts still to come.
+
+The blocks themselves are carried out as before: the engine's flow blocks
+(If, Wait, Broadcast...) and the executor for everything that acts on Discord,
+which reads its target from the event. A block with a wired target (another
+member, another channel) gets its own copy of the event with that target in.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import logging
+from typing import Any
+
+from utils.automations import graph, model
+from utils.automations.graph import EVENT_ID, kind_of, spec_of
+
+LOGGER = logging.getLogger(__name__)
+_TRUE = ("1", "true", "yes", "on", "y")
+
+
+# ---------- turning values into what an input takes ----------
+
+def as_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    if isinstance(value, str):
+        return value.strip().lower() in _TRUE
+    return value is not None
+
+
+def as_number(value: Any) -> float:
+    if isinstance(value, bool):
+        return 1.0 if value else 0.0
+    if isinstance(value, (int, float)):
+        return float(value)
+    try:
+        return float(str(value).replace(",", "").strip())
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def as_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, float):
+        return str(int(value)) if value == int(value) else f"{value:g}"
+    if isinstance(value, (int, str)):
+        return str(value)
+    mention = getattr(value, "mention", None)
+    if isinstance(mention, str):
+        return mention
+    content = getattr(value, "content", None)
+    if isinstance(content, str):
+        return content
+    return str(getattr(value, "name", "") or getattr(value, "id", "") or "")
+
+
+def for_field(spec_field: dict[str, Any], value: Any) -> Any:
+    """A wired value as the field would hold it (ids as text, numbers in range)."""
+    kind = spec_field["kind"]
+    if kind == "bool":
+        return as_bool(value)
+    if kind in ("number", "duration", "integer"):
+        number = int(round(as_number(value)))
+        low = spec_field.get("min", 0 if kind != "integer" else -2**31)
+        high = spec_field.get("max", 2**31)
+        return max(low, min(high, number))
+    if kind in ("channel", "role"):
+        object_id = getattr(value, "id", None)
+        if object_id is not None:
+            return str(object_id)
+        text = as_text(value).strip("<#@&>")
+        return text if text.isdigit() else ""
+    return as_text(value)[: int(spec_field.get("max", model.LIMITS["text_length"]))]
+
+
+class Run:
+    """One run of one automation's graph."""
+
+    def __init__(self, engine: Any, automation: dict[str, Any], event: Any, rule: dict[str, Any], *, dry: bool) -> None:
+        self.engine = engine
+        self.automation = automation
+        self.event = event
+        self.rule = rule
+        self.dry = dry
+        self.nodes = {n["id"]: n for n in rule.get("nodes", [])}
+        links = rule.get("links", [])
+        self.data_in = {(l["to"], l["toPort"]): (l["from"], l["port"]) for l in links if l["toPort"] != "in"}
+        self.flow_out = {(l["from"], l["port"]): l["to"] for l in links if l["toPort"] == "in"}
+        self.results: list[dict[str, Any]] = []
+        self.outputs: dict[tuple[str, str], Any] = {}   # what blocks gave once they ran
+        self.cache: dict[tuple[str, str], Any] = {}     # reporter values, for one block
+        self.checks: list[dict[str, Any]] = []          # conditions checked for the current block
+        self.evaluated = 0                              # nodes worked out, for the watchdog
+
+    # ---------- values ----------
+
+    def input(self, node_id: str, port: str, default: Any = None) -> Any:
+        source = self.data_in.get((node_id, port))
+        return default if source is None else self.output(*source)
+
+    def wired(self, node_id: str, port: str) -> bool:
+        return (node_id, port) in self.data_in
+
+    def output(self, node_id: str, port: str) -> Any:
+        key = (node_id, port)
+        if key in self.cache:
+            return self.cache[key]
+        if node_id == EVENT_ID:
+            value = self._event_output(port)
+        else:
+            node = self.nodes.get(node_id)
+            if node is None:
+                value = None
+            elif kind_of(node["type"]) == "reporter":
+                self.cache[key] = None  # a guard; the checker refuses loops
+                value = self._report(node)
+            else:
+                value = self.outputs.get(key)  # None until that block has run
+        self.cache[key] = value
+        return value
+
+    def _event_output(self, port: str) -> Any:
+        if port == "value":
+            return self.event.values.get("signal.value", "")
+        return self.event.objects.get(port)
+
+    def options(self, node: dict[str, Any]) -> dict[str, Any]:
+        """The node's options with every wired field filled in from its wire.
+        Wired text for a {variables} field comes back as a placeholder for the
+        value (see `template_values`), so it is put in, never read as a template."""
+        spec = spec_of(node["type"]) or {"fields": []}
+        options = dict(node.get("options") or {})
+        for spec_field in spec["fields"]:
+            key = spec_field["key"]
+            if not self.wired(node["id"], key):
+                continue
+            value = for_field(spec_field, self.input(node["id"], key))
+            options[key] = "{in.%s}" % key if spec_field["kind"] == "template" else value
+        return options
+
+    def template_values(self, node: dict[str, Any]) -> dict[str, str]:
+        spec = spec_of(node["type"]) or {"fields": []}
+        return {f"in.{f['key']}": for_field(f, self.input(node["id"], f["key"])) for f in spec["fields"]
+                if f["kind"] == "template" and self.wired(node["id"], f["key"])}
+
+    def _report(self, node: dict[str, Any]) -> Any:
+        self.evaluated += 1
+        node_type = node["type"]
+        options = self.options(node)
+        if node_type in graph.OPERATORS:
+            return _operate(node_type, options)
+        facts = self.event.facts
+        spec = spec_of(node_type)
+        target = graph.TARGETS.get(spec.get("needs"), (None,))[0]
+        if target and self.wired(node["id"], target):
+            facts = {**facts, **self.engine.facts_for(spec["needs"], self.input(node["id"], target))}
+        passed, why = self.engine.check(node_type, options, facts)
+        entry = {"id": node["id"], "type": node_type, "label": spec["label"], "passed": passed, "why": why}
+        if len(self.checks) < 50:
+            self.checks.append(entry)
+        return passed
+
+    # ---------- running ----------
+
+    async def go(self, at: str | None, stack: list[str | None]) -> None:
+        """Run from the block `at`, then each If next left on `stack` (last first)."""
+        current = at
+        stack = list(stack)
+        while True:
+            if current is None:
+                if not stack:
+                    return
+                current = stack.pop()
+                continue
+            node = self.nodes.get(current)
+            if node is None or kind_of(node["type"]) != "block":
+                current = None
+                continue
+            current = await self._block(node, stack)
+
+    async def _block(self, node: dict[str, Any], stack: list[str | None]) -> str | None:
+        """Run one block; the id of the block after it (or None)."""
+        self.cache, self.checks = {}, []
+        self.evaluated += 1
+        self.engine.counted(self)
+        first = len(self.results)
+        try:
+            return await self._do(node, stack)
+        finally:
+            if len(self.results) > first:
+                entry = self.results[first]
+                entry.setdefault("id", node["id"])
+                if self.checks and "checks" not in entry:
+                    entry["checks"] = list(self.checks)
+
+    async def _do(self, node: dict[str, Any], stack: list[str | None]) -> str | None:
+        from utils.automations import engine as engine_module
+
+        node_id, node_type = node["id"], node["type"]
+        nxt = self.flow_out.get((node_id, "next"))
+        if node_type == "if":
+            passed = as_bool(self.input(node_id, "condition", node.get("options", {}).get("condition", True)))
+            why = "; ".join(f"{'yes' if c['passed'] else 'no'}: {c['label'].lower()} ({c['why']})" for c in self.checks)
+            branch = "then" if passed else "else"
+            self.results.append({"type": "if", "label": "If", "ok": True, "branch": branch, "checks": list(self.checks),
+                                 "result": (f"{'Yes' if passed else 'No'}, so {branch}" + (f" ({why})" if why else ""))[:300]})
+            if nxt is not None:
+                stack.append(nxt)
+            return self.flow_out.get((node_id, branch))
+        if node_type == "stop":
+            self.results.append({"type": "stop", "label": model.STEPS["stop"]["label"], "ok": True, "result": "Stopped here"})
+            raise engine_module.Stop
+        options = self.options(node)
+        step = {"type": node_type, "options": options, "id": node_id}
+        if "args" in node:
+            step["args"] = node["args"]
+        view = self._view(node)
+        text = engine_module.Text(view, self.engine.rng)
+        if node_type == "wait":
+            await self._wait(step, nxt, stack)  # raises Waiting when it really waits
+            return nxt
+        flow_block = engine_module.FLOW_STEPS.get(node_type)
+        if flow_block is not None:
+            await flow_block(self.engine, step, self.automation, self.event, self.results, self.dry, None, text)
+            return nxt
+        if view is not self.event:
+            problem = self.engine.wired_problem(step, view, self.automation)
+            if problem:
+                self.results.append({"type": node_type, "label": model.STEPS[node_type]["label"], "ok": False, "result": problem[:300]})
+                raise engine_module.StepError(problem)
+        await self.engine.perform_step(step, self.automation, view, self.results, self.dry, text)
+        for port, (_type, key) in graph.STEP_GIVES.get(node_type, {}).items():
+            self.outputs[(node_id, port)] = view.objects.get(key)
+        return nxt
+
+    def _view(self, node: dict[str, Any]) -> Any:
+        """The event as this block sees it: wired targets and wired text put in.
+        The event itself when nothing is wired."""
+        spec = spec_of(node["type"]) or {}
+        objects, facts = None, None
+        target = graph.TARGETS.get(spec.get("needs"), (None,))[0]
+        if target and self.wired(node["id"], target):
+            value = self.input(node["id"], target)
+            objects = {**self.event.objects, spec["needs"]: value}
+            facts = {**self.event.facts, **self.engine.facts_for(spec["needs"], value)}
+            if spec["needs"] == "message":
+                objects["message_id"] = getattr(value, "id", None)
+                objects["channel"] = getattr(value, "channel", None) or self.event.objects.get("channel")
+        values = self.template_values(node)
+        wired_fields = any(self.wired(node["id"], f["key"]) for f in spec.get("fields", []) if f["kind"] in ("channel", "role"))
+        if objects is None and not values and not wired_fields:
+            return self.event
+        return dataclasses.replace(self.event, objects=objects or dict(self.event.objects), facts=facts or self.event.facts,
+                                   values={**self.event.values, **values} if values else self.event.values)
+
+    async def _wait(self, step: dict[str, Any], nxt: str | None, stack: list[str | None]) -> None:
+        from utils.automations import engine as engine_module, store
+        from utils.automations.variables import ago
+
+        seconds = int(step["options"]["seconds"])
+        if self.dry:
+            self.results.append({"type": "wait", "label": "Wait", "ok": True, "result": f"Would wait {ago(seconds)}, then go on"})
+            return
+        if nxt is None and not any(stack):
+            self.results.append({"type": "wait", "label": "Wait", "ok": True, "result": "Nothing comes after this wait"})
+            return
+        resume = {"v": graph.VERSION, "at": nxt, "stack": list(stack)}
+        try:
+            store.add_pending(self.engine.storage_path, self.automation, self.engine.now() + engine_module.timedelta(seconds=seconds), resume,
+                              engine_module.snapshot(self.event))
+        except store.AutomationError as exc:
+            self.results.append({"type": "wait", "label": "Wait", "ok": False, "result": str(exc)})
+            raise engine_module.StepError(str(exc)) from exc
+        self.results.append({"type": "wait", "label": "Wait", "ok": True, "result": f"Waiting {ago(seconds)}; the rest runs then"})
+        raise engine_module.Waiting
+
+
+def _operate(node_type: str, options: dict[str, Any]) -> Any:
+    if node_type == "not":
+        return not as_bool(options.get("in1"))
+    values = [as_bool(options.get(f"in{n}")) for n in range(1, graph.shown_inputs(options) + 1)]
+    if node_type == "and":
+        return all(values)
+    if node_type == "or":
+        return any(values)
+    raise ValueError(node_type)

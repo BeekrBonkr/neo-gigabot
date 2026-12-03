@@ -8,8 +8,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from test_automations_engine import NOW, FakeExecutor, event, make_engine, rule
-from utils.automations import model, store
+from test_automations_engine import NOW, FakeExecutor, event, make_engine, rule, steps
+from utils.automations import graph, model, store
 
 
 def send(text):
@@ -19,21 +19,18 @@ def send(text):
 def test_if_otherwise_picks_a_branch_and_branches_are_checked():
     cleaned = model.validate_rule(rule(steps=[{"type": "if", "options": {}, "conditions": [{"type": "has_role", "options": {"roles": ["9"]}}],
                                                "then": [send("member")], "otherwise": [send("guest")]}]))
-    assert cleaned["steps"][0]["then"][0]["options"]["content"] == "member"
-    for bad, where in (
-        ({"type": "if", "options": {}, "conditions": [], "then": [send("x")]}, "steps.0.conditions"),
-        ({"type": "if", "options": {}, "conditions": [{"type": "chance", "options": {"percent": 5}}], "then": [], "otherwise": []}, "steps.0.then"),
-        ({"type": "if", "options": {}, "conditions": [{"type": "chance", "options": {"percent": 5}}],
-          "then": [{"type": "if", "options": {}, "conditions": [], "then": []}]}, "steps.0.then.0.conditions"),
-        ({"type": "if", "options": {}, "conditions": [{"type": "chance", "options": {"percent": 5}}], "then": [{"type": "reply", "options": {"content": "x"}}]}, "steps.0.then.0"),
-    ):
-        with pytest.raises(model.RuleError) as caught:
-            model.validate_rule(rule("member_join", steps=[bad]))
-        assert caught.value.where == where, (bad, str(caught.value))
-    # Steps inside branches count towards the limit.
-    with pytest.raises(model.RuleError, match="up to 25 steps"):
+    assert [s["options"].get("content") for s in steps(cleaned)] == [None, "member", "guest"]
+    links = {(l["from"], l["port"]): l["to"] for l in cleaned["links"]}
+    assert links[("s1", "then")] == "s2" and links[("s1", "else")] == "s3" and links[("c1", "out")] == "s1"
+    # Blocks inside branches are checked like any other.
+    bad = {"type": "if", "options": {}, "conditions": [{"type": "chance", "options": {"percent": 5}}], "then": [{"type": "reply", "options": {"content": "x"}}]}
+    with pytest.raises(model.RuleError) as caught:
+        model.validate_rule(rule("member_join", steps=[bad]))
+    assert caught.value.where == "s2.@message", str(caught.value)
+    # Blocks inside branches count towards the limit of nodes.
+    with pytest.raises(model.RuleError, match="up to 60 nodes"):
         model.validate_rule(rule(steps=[{"type": "if", "options": {}, "conditions": [{"type": "chance", "options": {"percent": 5}}],
-                                         "then": [send("a")] * 13, "otherwise": [send("b")] * 13}]))
+                                         "then": [send("a")] * 30, "otherwise": [send("b")] * 30}]))
 
 
 def nest(depth, inner):
@@ -44,12 +41,9 @@ def nest(depth, inner):
     return step
 
 
-def test_if_steps_sit_inside_each_other_three_deep():
-    cleaned = model.validate_rule(rule(steps=[nest(model.IF_DEPTH, send("deep"))]))
-    assert cleaned["steps"][0]["then"][0]["then"][0]["then"][0]["options"]["content"] == "deep"
-    with pytest.raises(model.RuleError, match="only 3 deep") as caught:
-        model.validate_rule(rule(steps=[nest(model.IF_DEPTH + 1, send("too deep"))]))
-    assert caught.value.where == "steps.0.then.0.then.0.then"
+def test_ifs_sit_inside_each_other_as_deep_as_the_nodes_allow():
+    cleaned = model.validate_rule(rule(steps=[nest(8, send("deep"))]))
+    assert steps(cleaned)[-1]["options"]["content"] == "deep" and len(steps(cleaned)) == 9
 
 
 def test_ids_and_the_node_layout_are_kept_and_cleaned():
@@ -60,11 +54,9 @@ def test_ids_and_the_node_layout_are_kept_and_cleaned():
     raw["layout"] = {"trigger": [0, 0], "s1": [320.6, -40], "s2": [640, 0], "c1": ["x", 1], "gone": [1, 1],
                      "c2": [10 ** 9, 0], "s9": True}
     cleaned = model.validate_rule(raw)
-    assert cleaned["conditions"][0]["id"] == "c1"
-    first = cleaned["steps"][0]
-    assert first["id"] == "s1" and first["conditions"][0]["id"] == "c2" and first["then"][0]["id"] == "s2"
-    assert "id" not in first["otherwise"][0]  # a repeated id is dropped; the website gives a new one
-    assert "id" not in cleaned["steps"][1] and "id" not in cleaned["steps"][2]
+    ids = [s["id"] for s in steps(cleaned)]
+    assert ids[:2] == ["s1", "s2"] and len(set(ids)) == 5 and "trigger" not in ids  # repeated and bad ids get new ones
+    assert {n["id"] for n in cleaned["nodes"] if n["type"] == "chance"} == {"c1", "c2"}
     assert cleaned["layout"] == {"trigger": [0, 0], "s1": [321, -40], "s2": [640, 0]}
     assert "layout" not in model.validate_rule(rule(steps=[send("x")]))
 
@@ -89,7 +81,7 @@ def test_the_run_log_says_which_step_and_condition_each_line_is(storage):
     result = asyncio.run(engine.process(event(member_role_ids=[9])))[0]
     assert [c["id"] for c in result["detail"]["conditions"]] == ["c1"]
     steps = result["detail"]["steps"]
-    assert [s.get("id") for s in steps] == ["s1", "s2", "s4", None]
+    assert [s.get("id") for s in steps][:3] == ["s1", "s2", "s4"] and steps[3]["id"] not in ("s1", "s2", "s3", "s4")
     assert steps[0]["branch"] == "then" and steps[0]["checks"][0]["id"] == "c2"
 
 
@@ -102,7 +94,10 @@ def test_a_wait_puts_the_rest_aside_and_it_runs_later(storage):
     assert result["status"] == "waiting" and [text for _, text in executor.done] == ["now"]
     assert store.take_due(storage, NOW + timedelta(minutes=5)) == []
     due = store.take_due(storage, NOW + timedelta(minutes=11))
-    assert len(due) == 1 and [s["options"]["content"] for s in due[0]["steps"]] == ["in the branch", "after"]
+    nodes = {n["id"]: n for n in saved["rule"]["nodes"]}
+    resume = due[0]["steps"]
+    assert len(due) == 1 and resume["v"] == 2 and nodes[resume["at"]]["options"]["content"] == "in the branch"
+    assert [nodes[n]["options"]["content"] for n in resume["stack"]] == ["after"]
     assert due[0]["event"]["values"]["member.name"] == "Sam" and store.take_due(storage, NOW + timedelta(days=1)) == []  # taken once
     resumed = asyncio.run(engine.resume(saved, event(), due[0]["steps"]))
     assert resumed["status"] == "ok" and [text for _, text in executor.done] == ["now", "in the branch", "after"]

@@ -91,7 +91,7 @@ def elevated_problems(guild: Any, rule: dict[str, Any]) -> list[str]:
         return []
     elevated = discord.Permissions.elevated().value
     problems = []
-    for step in model.walk_steps(rule.get("steps", [])):
+    for step in model.blocks(rule):
         role_id = step.get("options", {}).get("role")
         if step["type"] != "add_role" or not role_id or not is_digits(str(role_id)):
             continue
@@ -125,7 +125,7 @@ def channel_problems(guild: Any, member: Any, rule: dict[str, Any]) -> list[str]
     there what the step has the bot do. A channel that is gone is left to the
     step itself, which reports it when it runs."""
     problems: list[str] = []
-    for step in model.walk_steps(rule.get("steps", [])):
+    for step in model.blocks(rule):
         options = step.get("options", {})
         for key, needs in CHANNEL_NEEDS.get(step["type"], {}).items():
             channel = _find_channel(guild, options.get(key))

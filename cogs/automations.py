@@ -246,6 +246,28 @@ class DiscordExecutor:
             return "The bot is not in this server any more."
         return access.runtime_problem(self.bot.storage_path, guild, automation)
 
+    def facts_for(self, kind: str, value: Any) -> dict[str, Any]:
+        """Facts about a member or channel wired into a condition or block."""
+        if kind == "member" and hasattr(value, "roles"):
+            return member_facts(value, datetime.now(timezone.utc))[0]
+        if kind == "channel" and getattr(value, "id", None) is not None:
+            return channel_facts(value)[0]
+        return {}
+
+    def wired_problem(self, step: dict[str, Any], event: Event, automation: dict[str, Any]) -> str | None:
+        """Saving checks the roles and channels typed into a block; wired ones are
+        only known as it runs, so the same checks happen here, for this block with
+        its values filled in."""
+        guild = event.objects.get("guild") or self.bot.get_guild(event.guild_id)
+        editor = guild.get_member(int(automation["updated_by"])) if guild else None
+        if guild is None or editor is None:
+            return "The person who last saved it is no longer in the server."
+        node = {"id": "w", "type": step["type"], "options": step["options"], **({"args": step["args"]} if "args" in step else {})}
+        rule = {"v": 2, "trigger": automation["rule"].get("trigger", {}), "nodes": [node],
+                "links": [{"from": "trigger", "port": "next", "to": "w", "toPort": "in"}]}
+        problems = access.editor_problems(guild, editor, rule)
+        return f"Not done: {problems[0]}" if problems else None
+
     async def paused(self, automation: dict[str, Any], reason: str) -> None:
         guild = self.bot.get_guild(automation["guild_id"])
         if guild is None:

@@ -12,7 +12,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from cogs.panel_bridge import PanelBridge
 from modfakes import Member, Role
-from utils.automations import model, store, templates
+from utils.automations import graph, model, store, templates
 from utils.embeds import EmbedManager
 from utils.settings import get_guild_settings, update_guild_settings
 
@@ -97,7 +97,7 @@ def test_every_template_fills_into_a_valid_rule():
     for template in templates.TEMPLATES:
         assert template["category"] in templates.CATEGORIES and {a["slot"] for a in template["ask"]} <= set(templates.SLOTS)
         cleaned = model.validate_rule(templates.fill(template["key"], values))
-        assert cleaned["steps"], template["key"]
+        assert graph.flow_order(cleaned), template["key"]
     with pytest.raises(templates.TemplateError, match="needs a role"):
         templates.fill("auto-role", {})
     # An optional blank keeps the template's own text.
@@ -114,7 +114,7 @@ def test_building_saving_and_switching(storage):
         status, reply = await post(user_id=SAM, action="save", name="Nope", rule=WELCOME)
         assert status == 403 and "Manage Server" in reply["error"]
         status, reply = await post(user_id=MANAGER, action="save", name="Welcome", rule={"trigger": {"type": "member_join"}, "steps": []})
-        assert status == 400 and reply["field"] == "steps"
+        assert status == 400 and reply["field"] == "trigger.next"
         # A role at the manager's own rank is refused; Member (below) is fine.
         bad = {"trigger": {"type": "member_join"}, "steps": [{"type": "add_role", "options": {"role": "6"}}]}
         status, reply = await post(user_id=MANAGER, action="save", name="Welcome", rule=bad)
@@ -216,7 +216,7 @@ def test_commands_through_the_bridge(storage):
         status, reply = await post(user_id=MANAGER, action="save", name="Warn", rule=warn)
         assert status == 403 and "Timeout Members" in reply["error"]
         status, reply = await post(user_id=ADMIN, action="save", name="Warn", rule={**warn, "steps": [{**warn["steps"][0], "args": {"user": "{member}"}}]})
-        assert status == 400 and reply["field"] == "steps.0.args.reason"
+        assert status == 400 and reply["field"] == "s1.args.reason"
         status, reply = await post(user_id=ADMIN, action="dryrun", rule=warn, channel_id="10")
         assert status == 200
         said = reply["result"]["detail"]["steps"][0]["result"]

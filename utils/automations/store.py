@@ -255,15 +255,9 @@ def _save_locked(storage_path: Path, guild_id: int, name: str, cleaned: dict[str
 def variable_names(rule: dict[str, Any]) -> set[str]:
     """Stored values a rule reads or writes."""
     names = set()
-    for step in model.walk_steps(rule.get("steps", [])):
-        if step["type"] in ("set_variable", "change_variable"):
-            names.add(step["options"]["name"])
-        for condition in step.get("conditions", []):
-            if condition["type"] == "variable":
-                names.add(condition["options"]["name"])
-    for condition in rule.get("conditions", []):
-        if condition["type"] == "variable":
-            names.add(condition["options"]["name"])
+    for node in [*model.blocks(rule), *model.reporters(rule)]:
+        if node.get("type") in ("set_variable", "change_variable", "variable") and (node.get("options") or {}).get("name"):
+            names.add(node["options"]["name"])
     text = json.dumps(rule)
     for prefix in ("{var.", "{member.var."):
         start = 0

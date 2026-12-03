@@ -68,7 +68,8 @@ def rename_in_rule(rule: Any) -> bool:
         if new is not None:
             trigger["options"]["command"] = new
             changed = True
-    return _steps(rule.get("steps")) or changed
+    changed = _steps(rule.get("steps")) or changed
+    return _steps(rule.get("nodes")) or changed  # a node graph's blocks are one flat list
 
 
 def migrate(storage_path: Path) -> list[int]:
