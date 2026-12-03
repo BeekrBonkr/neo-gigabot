@@ -294,6 +294,8 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         self._presence: dict[str, str] | None = None
         # Open live-update streams, per user, so they can be capped and closed on unload.
         self._streams: dict[int, set[asyncio.Task]] = {}
+        # guild ID -> (when, session, its change key): built once per tick for every open stream of that guild (F-54)
+        self._stream_sessions: dict[int, tuple[float, dict[str, Any] | None, str]] = {}
         self.newsletter = NewsletterSender(bot)
 
     # ---------- lifecycle ----------
@@ -974,14 +976,32 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         access["guild"] = self._guild_summary(guild)
         return web.json_response(access)
 
-    def _music_view(self, guild: discord.Guild, user_id: int) -> dict[str, Any]:
-        """A member's view of this server's player: what the website shows."""
+    def _shared_session(self, guild: discord.Guild) -> tuple[dict[str, Any] | None, str]:
+        """The guild's session and its change key (the session without the
+        position, which always moves), shared by every stream of the guild
+        within one tick instead of rebuilt by each."""
+        now = time.monotonic()
+        cached = self._stream_sessions.get(guild.id)
+        if cached is not None and now - cached[0] < STREAM_TICK_SECONDS * 0.8:
+            return cached[1], cached[2]
+        session = self._music_session(guild)
+        key = json.dumps({**session, "position": None} if session else None, sort_keys=True, default=str)
+        self._stream_sessions[guild.id] = (now, session, key)
+        if len(self._stream_sessions) > 1000:  # forget guilds nobody watches any more
+            self._stream_sessions = {gid: item for gid, item in self._stream_sessions.items() if now - item[0] < 60}
+        return session, key
+
+    _NO_SESSION: Any = object()
+
+    def _music_view(self, guild: discord.Guild, user_id: int, session: Any = _NO_SESSION) -> dict[str, Any]:
+        """A member's view of this server's player: what the website shows.
+        `session` is the guild's session when the caller already has it."""
         if not self._web_enabled(guild, "web_player_enabled"):
             return {"session": None, "can_control": False, "reason": WEB_PLAYER_OFF, "join_channel": None,
                     "queue_limit": self._queue_limit(guild.id), "disabled": True}
         can_control, reason = self._music_access(guild, user_id)
         return {
-            "session": self._music_session(guild) if self._can_see_voice(guild, user_id) else None,
+            "session": (self._music_session(guild) if session is self._NO_SESSION else session) if self._can_see_voice(guild, user_id) else None,
             "can_control": can_control,
             "can_autoplay": self._autoplay_access(guild, user_id)[0],
             "reason": reason,
@@ -1024,10 +1044,13 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
                 guild = self.bot.get_guild(guild.id)
                 if guild is None or guild.get_member(user_id) is None:
                     break
-                view = self._music_view(guild, user_id)
+                shared, shared_key = self._shared_session(guild)
+                view = self._music_view(guild, user_id, shared)
                 session = view["session"] or {}
                 position, now = session.get("position"), time.monotonic()
-                key = json.dumps({**view, "session": {**session, "position": None} if session else None}, sort_keys=True, default=str)
+                # only this member's own part is encoded per stream; the session's key is the guild's
+                mine_key = json.dumps({k: v for k, v in view.items() if k != "session"}, sort_keys=True, default=str)
+                key = (shared_key if view["session"] is not None else None, mine_key)
                 jumped = position is not None and expected is not None and abs(position - expected(now)) > 1.5
                 if key != last_key or jumped or now - last_sent >= STREAM_HEARTBEAT_SECONDS:
                     await response.write(b"data: " + json.dumps(view, default=str).encode() + b"\n\n")

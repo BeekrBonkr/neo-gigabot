@@ -305,3 +305,27 @@ def test_the_server_list_hides_music_in_a_channel_the_member_cannot_see(storage)
     hidden, shown = asyncio.run(run())
     assert hidden["voice_active"] is False and hidden["voice_channel"] is None and hidden["now_playing"] is None
     assert shown["voice_channel"] == "Lounge"
+
+
+def test_streams_of_one_guild_share_the_session_built_each_tick(storage, monkeypatch):
+    # F-54: one build per guild per tick, however many players are open.
+    import cogs.panel_bridge as bridge_module
+
+    make_client, state, _voice = _music_world(storage)
+
+    async def run():
+        async with make_client() as client:
+            cog = next(r.handler.__self__ for r in client.server.app.router.routes() if hasattr(r.handler, "__self__"))
+            guild = cog.bot.get_guild(77)
+            built = []
+            original = cog._music_session
+            cog._music_session = lambda g: built.append(g.id) or original(g)
+            first, key = cog._shared_session(guild)
+            again, same_key = cog._shared_session(guild)
+            assert len(built) == 1 and again is first and same_key == key
+            monkeypatch.setattr(bridge_module, "STREAM_TICK_SECONDS", 0)  # the next tick
+            state.queue.popleft()
+            changed, new_key = cog._shared_session(guild)
+            assert len(built) == 2 and new_key != key and changed["queue_length"] == 2
+
+    asyncio.run(run())
