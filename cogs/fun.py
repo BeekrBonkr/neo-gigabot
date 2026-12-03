@@ -5,6 +5,7 @@ import html
 import logging
 import random
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Final
 from urllib.parse import quote
@@ -108,6 +109,14 @@ BEANS_GIF_QUERY: Final[str] = "beans"
 
 SNIPE_MAX_AGE_SECONDS: Final[int] = 5 * 60  # don't resurrect deleted messages after they go stale
 SNIPE_MAX_CONTENT_LENGTH: Final[int] = 1000
+# /snipe keeps only what people deleted themselves. Messages the bot deleted
+# (automod, honeypot, automations, purges) are remembered by id as they go...
+SNIPE_OWN_DELETES_KEPT: Final[int] = 4096
+# ...and where the bot can read the audit log, a deletion it records (someone
+# removed another person's message) is skipped. Discord writes the entry just
+# after the delete event, and folds repeat deletes into one entry with a count.
+SNIPE_AUDIT_LOG_WAIT_SECONDS: Final[float] = 1.0
+SNIPE_AUDIT_LOG_FRESH_SECONDS: Final[float] = 20.0
 
 HOLDING_TIMES: Final[list[int]] = [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]
 HOTPOTATO_LOBBY_SECONDS: Final[int] = 30
@@ -508,9 +517,65 @@ class Fun(commands.Cog):
         self._snipes: dict[int, dict[str, Any]] = {}
         self._hotpotato_games: dict[int, HotPotatoGame] = {}
         self._reddit_token: tuple[str, float] | None = None  # (access token, time it stops being usable)
+        self._own_deletes: OrderedDict[int, None] = OrderedDict()  # ids of messages the bot deleted
+        self._audit_counts: dict[int, int] = {}  # audit log entry id -> its count when last seen
+        self._original_delete_message = None
+
+    async def cog_load(self) -> None:
+        # Every single-message delete the bot makes, from any cog, goes through
+        # this one HTTP call: note the id first (the delete event can arrive
+        # before the call returns), so /snipe never shows it.
+        http = getattr(self.bot, "http", None)
+        original = getattr(http, "delete_message", None)
+        if original is None:
+            return
+        self._original_delete_message = original
+
+        async def delete_message(channel_id, message_id, *, reason=None):
+            self.remember_own_delete(int(message_id))
+            return await original(channel_id, message_id, reason=reason)
+
+        http.delete_message = delete_message
 
     async def cog_unload(self) -> None:
         self._hotpotato_games.clear()
+        if self._original_delete_message is not None:
+            self.bot.http.delete_message = self._original_delete_message
+            self._original_delete_message = None
+
+    def remember_own_delete(self, message_id: int) -> None:
+        self._own_deletes[message_id] = None
+        while len(self._own_deletes) > SNIPE_OWN_DELETES_KEPT:
+            self._own_deletes.popitem(last=False)
+
+    async def _deleted_by_someone_else(self, message: discord.Message) -> bool:
+        """Whether the audit log says someone other than the author deleted
+        `message`. False when it can't tell (no View Audit Log permission, or
+        the log could not be read): a deletion with no entry is the author's own."""
+        guild = message.guild
+        me = getattr(guild, "me", None)
+        if me is None or not me.guild_permissions.view_audit_log:
+            return False
+        await asyncio.sleep(SNIPE_AUDIT_LOG_WAIT_SECONDS)
+        now = discord.utils.utcnow()
+        found = False
+        try:
+            async for entry in guild.audit_logs(limit=10, action=discord.AuditLogAction.message_delete):
+                count = int(getattr(entry.extra, "count", 1) or 1)
+                seen = self._audit_counts.get(entry.id)
+                self._audit_counts[entry.id] = count
+                target = getattr(entry, "target", None)
+                channel = getattr(entry.extra, "channel", None)
+                if getattr(target, "id", None) != message.author.id or getattr(channel, "id", None) != message.channel.id:
+                    continue
+                fresh = (now - entry.created_at).total_seconds() <= SNIPE_AUDIT_LOG_FRESH_SECONDS
+                if (seen is None and fresh) or (seen is not None and count > seen):
+                    found = True
+        except discord.HTTPException:
+            return False
+        if len(self._audit_counts) > 1024:
+            self._audit_counts = dict(list(self._audit_counts.items())[-256:])
+        return found
 
     async def _ensure_fun_command_allowed(
         self,
@@ -1276,6 +1341,12 @@ class Fun(commands.Cog):
         settings = get_guild_settings(self.bot.storage_path, message.guild.id)
         if not enabled_in(settings, "snipe") or blocking_entry("snipe", settings.get("blocked_commands")) is not None:
             self._snipes.pop(message.channel.id, None)
+            return
+        # Only what people delete themselves: not what the bot removed, nor a
+        # message a moderator (or another bot) took down.
+        if message.id in self._own_deletes:
+            return
+        if await self._deleted_by_someone_else(message):
             return
 
         content = (message.content or "")[:SNIPE_MAX_CONTENT_LENGTH]
