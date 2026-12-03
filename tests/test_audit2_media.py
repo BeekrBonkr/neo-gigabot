@@ -453,8 +453,14 @@ def test_trivia_tells_long_answers_apart_by_position_not_by_label():
     assert view.children[1].style == discord.ButtonStyle.success
     assert view.children[0].style == discord.ButtonStyle.danger
 
-@pytest.mark.xfail(strict=True, reason="F-25: tic-tac-toe takes several player moves during the bot's pause")
-def test_tictactoe_ignores_presses_while_the_bot_is_thinking():
+def test_tictactoe_ignores_presses_while_the_bot_is_thinking(monkeypatch):
+    # F-25. The bot plays the last open square, so it never takes 1 or 2 and
+    # the player's queued presses all count, each after a bot turn.
+    from cogs import fun as fun_mod
+
+    monkeypatch.setattr(fun_mod.random, "choice", lambda squares: squares[-1])
+    monkeypatch.setattr(TicTacToeView, "BOT_THINK_SECONDS", 0.2)
+
     async def go():
         view = TicTacToeView(author_id=1)
         at_result: list[list] = []
@@ -477,6 +483,25 @@ def test_tictactoe_ignores_presses_while_the_bot_is_thinking():
     at_result = asyncio.run(go())
     # three in a row needs at least two bot turns in between
     assert at_result and at_result[0].count(TicTacToeView.BOT_EMOJI) >= 2
+
+
+def test_tictactoe_greys_out_the_board_during_the_bots_turn(monkeypatch):
+    monkeypatch.setattr(TicTacToeView, "BOT_THINK_SECONDS", 0)
+    shown: list[list[bool]] = []
+
+    async def go():
+        view = TicTacToeView(author_id=1)
+
+        class R(Response):
+            async def edit_message(self, **kw):
+                shown.append([item.disabled for item in view.children])
+
+        await view.handle_move(SimpleNamespace(response=R([])), 4)
+        return view
+
+    view = asyncio.run(go())
+    assert shown and all(shown[0])  # every square locked while the bot thinks
+    assert sum(not item.disabled for item in view.children) == 7  # open again afterwards
 
 
 @pytest.mark.xfail(strict=True, reason="F-26: /catfact, /fact, /joke, /trivia call a web API before acknowledging")

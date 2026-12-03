@@ -237,6 +237,7 @@ class TicTacToeView(discord.ui.View):
     PLAYER_EMOJI = "⭕"
     BOT_EMOJI = "❌"
     WIN_LINES = ((0, 1, 2), (3, 4, 5), (6, 7, 8), (0, 3, 6), (1, 4, 7), (2, 5, 8), (0, 4, 8), (2, 4, 6))
+    BOT_THINK_SECONDS = 1.0
 
     def __init__(self, *, author_id: int, timeout: float = 60.0) -> None:
         super().__init__(timeout=timeout)
@@ -244,6 +245,9 @@ class TicTacToeView(discord.ui.View):
         self.board: list[str | None] = [None] * 9
         self.message: discord.Message | None = None
         self.finished = False
+        # One move at a time: a press during the bot's turn waits for it, then
+        # is checked again against the board as the bot left it.
+        self._turn_lock = asyncio.Lock()
         for i in range(9):
             self.add_item(TicTacToeBoardButton(i))
 
@@ -286,7 +290,17 @@ class TicTacToeView(discord.ui.View):
             item.disabled = True
         self.stop()
 
+    def _lock_board(self, locked: bool) -> None:
+        """Grey out the open squares while the bot takes its turn."""
+        for position, cell in enumerate(self.board):
+            if cell is None:
+                self._button_for(position).disabled = locked
+
     async def handle_move(self, interaction: discord.Interaction, position: int) -> None:
+        async with self._turn_lock:
+            await self._handle_move(interaction, position)
+
+    async def _handle_move(self, interaction: discord.Interaction, position: int) -> None:
         if self.finished or self.board[position] is not None:
             await interaction.response.defer()
             return
@@ -303,9 +317,13 @@ class TicTacToeView(discord.ui.View):
             await interaction.response.edit_message(content=self._result_message(result), view=self)
             return
 
+        self._lock_board(True)
         await interaction.response.edit_message(view=self)
-        await asyncio.sleep(1)
+        await asyncio.sleep(self.BOT_THINK_SECONDS)
+        if self.finished:  # timed out meanwhile
+            return
 
+        self._lock_board(False)
         bot_position = random.choice([i for i, cell in enumerate(self.board) if cell is None])
         self.board[bot_position] = self.BOT_EMOJI
         bot_button = self._button_for(bot_position)
