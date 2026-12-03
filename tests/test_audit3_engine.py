@@ -436,3 +436,20 @@ def test_failed_only_if_work_still_has_a_cap_of_its_own(storage, monkeypatch):
     store.save(storage, 1, "Keyword", rule, 5)
     results = [asyncio.run(engine.process(event(content="chat", member_id=1000 + n)))[0] for n in range(40)]
     assert "too many times" in results[-1]["detail"].get("error", "")
+
+
+def test_a_message_that_cannot_be_fetched_after_a_wait_does_not_stop_the_run(storage):
+    class Broken(Recorder):
+        async def restore_message(self, event, channel_id, message_id):
+            raise KeyError(message_id)
+
+    executor = Broken()
+    engine = make_engine(storage, executor)
+    rule = g([send("s", "first"), {"id": "w", "type": "wait", "options": {"seconds": 60}}, send("t", "second")],
+             [flow("trigger", "s"), flow("s", "w"), flow("w", "t")])
+    saved = store.save(storage, 1, "Keeps going", rule, 5)
+    asyncio.run(engine.process(event()))
+    pending = store.take_due(storage, NOW + timedelta(minutes=5))
+    restored = Event(guild_id=1, type=pending[0]["event"]["type"], facts=pending[0]["event"]["facts"], values=pending[0]["event"]["values"])
+    result = asyncio.run(engine.resume(store.get(storage, 1, saved["id"]), restored, pending[0]["steps"]))
+    assert result["status"] == "ok" and executor.done[-1][0] == "send_message"

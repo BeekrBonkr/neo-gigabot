@@ -611,16 +611,23 @@ class Engine:
         restore = getattr(self.executor, "restore_message", None)
         if restore is None:
             return
+
+        async def fetch(channel_id: int | None, message_id: int) -> Any:
+            try:
+                return await restore(event, channel_id, message_id)
+            except Exception:  # noqa: BLE001 - one message that can't be read must not stop the rest of the run
+                LOGGER.warning("Could not fetch message %s again after a wait in guild %s", message_id, event.guild_id, exc_info=True)
+                return None
+
         for saved in outputs if isinstance(outputs, list) else []:
             if not isinstance(saved, dict) or not str(saved.get("message", "")).isdigit():
                 continue
             channel = str(saved.get("channel") or "")
-            message = await restore(event, int(channel) if channel.isdigit() else None, int(saved["message"]))
+            message = await fetch(int(channel) if channel.isdigit() else None, int(saved["message"]))
             if message is not None:
                 run.outputs[(str(saved.get("node")), str(saved.get("port")))] = message
         if event.objects.get("message") is None and str(event.objects.get("message_id") or "").isdigit():
-            channel = getattr(event.objects.get("channel"), "id", None)
-            message = await restore(event, channel, int(event.objects["message_id"]))
+            message = await fetch(getattr(event.objects.get("channel"), "id", None), int(event.objects["message_id"]))
             if message is not None:
                 event.objects["message"] = message
 
