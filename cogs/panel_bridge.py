@@ -424,7 +424,8 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             raise
         except Exception as exc:  # noqa: BLE001 - report, never crash the bot
             log.exception("Panel bridge request failed: %s %s", request.method, request.path)
-            return web.json_response({"error": f"{type(exc).__name__}: {exc}"}, status=500)
+            # the detail stays in the log: the panel shows this text to whoever is using the site
+            return web.json_response({"error": "The bot ran into a problem with that. It has been logged."}, status=500)
 
     # ---------- helpers ----------
 

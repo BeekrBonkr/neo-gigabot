@@ -220,3 +220,21 @@ def test_music_view_hides_a_channel_the_member_cannot_see(storage):
 
     view = asyncio.run(run())
     assert view["session"] is None or "Lounge" not in str(view["session"])
+
+
+def test_an_unexpected_error_answers_a_generic_500_and_keeps_the_detail_in_the_log(storage, caplog):
+    # F-102: the panel may show the bridge's error text to a member; the exception belongs in the log.
+    cog = _world(storage)
+
+    def broken(request):
+        raise RuntimeError("database is locked at /home/x/storage/settings.db")
+
+    cog.h_settings_get = broken
+
+    async def body(client):
+        response = await client.get(f"/v1/guilds/{GUILD}/settings", headers=AUTH)
+        return response.status, await response.json()
+
+    status, answer = _run(cog, body)
+    assert status == 500 and "RuntimeError" not in answer["error"] and "/home/" not in answer["error"]
+    assert "database is locked" in caplog.text
