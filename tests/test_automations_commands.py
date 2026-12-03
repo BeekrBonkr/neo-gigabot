@@ -83,7 +83,7 @@ def test_specs_carry_options_and_permissions():
     assert "moderate_members" in warn["permissions"] or warn["permissions"], warn
     assert [o["type"] for o in warn["options"]] == ["user", "string"]
     assert "ban_members" in catalog.get("ban")["permissions"]
-    assert "music" in catalog.groups() and "music playlist" in catalog.groups()
+    assert "music" in catalog.groups() and "playlist" in catalog.groups()
 
 
 def test_fixed_option_values_are_checked_against_the_real_option():

@@ -6,7 +6,7 @@ commands that covers, and that checks each such use.
 
 Discord sets where a command can be installed on the whole top-level command,
 so a group is opened as one piece. A command inside an opened group that is not
-meant for personal use (`/music play`, say) still shows up for people who
+meant for personal use (`/playlist play`, say) still shows up for people who
 installed the bot, and is turned away here when it is run.
 """
 
@@ -20,19 +20,16 @@ from discord import app_commands
 # Top-level slash commands that work as a personal app.
 COMMANDS = frozenset({
     "ping", "coinflip", "roll", "ascii", "8ball", "catfact", "fact", "joke", "trivia", "wiki", "weather",
-    "gif", "cute", "beans", "meme", "hug", "tictactoe", "simon", "about", "feedback",
+    "gif", "cute", "beans", "meme", "hug", "tictactoe", "simon", "about", "feedback", "help", "whatsnew",
 })
 # Groups where every command works, apart from the ones in SERVER_ONLY.
-GROUPS = frozenset({"image", "filter", "edit", "animate", "memegen", "audio"})
-SERVER_ONLY = frozenset({"image text quote", "image misc clearimagesource"})  # these two are right-click menus instead
-# Groups opened for a few of their commands only: /music for a person's own playlists.
-PARTIAL_GROUPS = {
-    "music": frozenset({
-        "music playlist create", "music playlist delete", "music playlist rename", "music playlist add",
-        "music playlist removesong", "music playlist shuffle", "music playlist description", "music playlist status",
-        "music playlist view", "music playlist profile", "music playlist like", "music playlist unlike", "music playlist liked",
-    }),
-}
+GROUPS = frozenset({"image", "filter", "edit", "animate", "memegen", "audio", "playlist"})
+SERVER_ONLY = frozenset({
+    "image text quote", "image misc clearimagesource",  # these two are right-click menus instead
+    "playlist play",  # queues into a voice channel
+})
+# Groups opened for a few of their commands only (none at the moment).
+PARTIAL_GROUPS: dict[str, frozenset[str]] = {}
 # Right-click menus.
 MENUS = frozenset({"Edit Image", "Quote Message", "Datamosh", "Set Image Source", "Clear Image Source"})
 

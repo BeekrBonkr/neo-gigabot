@@ -701,7 +701,8 @@ class PlaylistView(discord.ui.View):
                 pass
 
 
-class Music(commands.GroupCog, group_name="music", group_description="Music playback, queue, and playlist commands."):
+@app_commands.guild_only()  # live playback needs a server; a person's playlists are /playlist, which works anywhere
+class Music(commands.GroupCog, group_name="music", group_description="Music playback and the queue."):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         self.guild_states: dict[int, GuildMusicState] = {}
@@ -711,10 +712,12 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
         super().__init__()
 
     async def cog_load(self) -> None:
-        self.app_command.add_command(self.playlist_group)
+        # A top-level command of its own, so it can be opened to the personal
+        # app (Discord sets that per top-level command) while /music stays server-only.
+        self.bot.tree.add_command(self.playlist_group, override=True)
 
     async def cog_unload(self) -> None:
-        self.app_command.remove_command(self.playlist_group.name)
+        self.bot.tree.remove_command(self.playlist_group.name)
         for state in self.guild_states.values():
             if state.playback_task and not state.playback_task.done():
                 state.playback_task.cancel()
@@ -2384,7 +2387,7 @@ class PlaylistGroup(app_commands.Group):
     """`/playlist ...` - personal song playlists, backed by utils/playlists.py (SQLite)."""
 
     def __init__(self, cog: Music) -> None:
-        super().__init__(name="playlist", description="Create and manage your personal song playlists.")
+        super().__init__(name="playlist", description="Your personal song playlists. They work anywhere, also in DMs.")
         self.cog = cog
 
     async def _ensure_allowed(self, interaction: discord.Interaction) -> bool:
@@ -2396,7 +2399,6 @@ class PlaylistGroup(app_commands.Group):
     @app_commands.command(name="create", description="Create a new playlist.")
     @app_commands.describe(name="Letters, numbers, underscores, and hyphens only (max 20 chars)")
     @app_commands.checks.cooldown(2, 20.0)
-    @app_commands.guild_only()
     async def create(self, interaction: discord.Interaction, name: str) -> None:
         if not await self._ensure_allowed(interaction):
             return
@@ -2413,7 +2415,6 @@ class PlaylistGroup(app_commands.Group):
     @app_commands.describe(name="Playlist to delete")
     @app_commands.autocomplete(name=own_playlist_autocomplete)
     @app_commands.checks.cooldown(2, 20.0)
-    @app_commands.guild_only()
     async def delete(self, interaction: discord.Interaction, name: str) -> None:
         if not await self._ensure_allowed(interaction):
             return
@@ -2430,7 +2431,6 @@ class PlaylistGroup(app_commands.Group):
     @app_commands.describe(name="Current playlist name", new_name="New name (letters, numbers, _ and - only)")
     @app_commands.autocomplete(name=own_playlist_autocomplete)
     @app_commands.checks.cooldown(2, 20.0)
-    @app_commands.guild_only()
     async def rename(self, interaction: discord.Interaction, name: str, new_name: str) -> None:
         if not await self._ensure_allowed(interaction):
             return
@@ -2447,7 +2447,6 @@ class PlaylistGroup(app_commands.Group):
     @app_commands.describe(name="Playlist to add to", songs="Comma-separated song names or links, e.g. 'song a, song b'")
     @app_commands.autocomplete(name=own_playlist_autocomplete)
     @app_commands.checks.cooldown(1, 30.0)
-    @app_commands.guild_only()
     async def add(self, interaction: discord.Interaction, name: str, songs: str) -> None:
         if not await self._ensure_allowed(interaction):
             return
@@ -2508,7 +2507,6 @@ class PlaylistGroup(app_commands.Group):
     @app_commands.describe(name="Playlist name", position="Position shown in /playlist view, starting at 1")
     @app_commands.autocomplete(name=own_playlist_autocomplete)
     @app_commands.checks.cooldown(2, 10.0)
-    @app_commands.guild_only()
     async def removesong(
         self,
         interaction: discord.Interaction,
@@ -2530,7 +2528,6 @@ class PlaylistGroup(app_commands.Group):
     @app_commands.describe(name="Playlist name")
     @app_commands.autocomplete(name=own_playlist_autocomplete)
     @app_commands.checks.cooldown(2, 10.0)
-    @app_commands.guild_only()
     async def shuffle(self, interaction: discord.Interaction, name: str) -> None:
         if not await self._ensure_allowed(interaction):
             return
@@ -2547,7 +2544,6 @@ class PlaylistGroup(app_commands.Group):
     @app_commands.describe(name="Playlist name", description="New description (max 200 characters)")
     @app_commands.autocomplete(name=own_playlist_autocomplete)
     @app_commands.checks.cooldown(2, 10.0)
-    @app_commands.guild_only()
     async def set_description(self, interaction: discord.Interaction, name: str, description: str) -> None:
         if not await self._ensure_allowed(interaction):
             return
@@ -2568,7 +2564,6 @@ class PlaylistGroup(app_commands.Group):
     ])
     @app_commands.autocomplete(name=own_playlist_autocomplete)
     @app_commands.checks.cooldown(2, 10.0)
-    @app_commands.guild_only()
     async def status(self, interaction: discord.Interaction, name: str, status: app_commands.Choice[str]) -> None:
         if not await self._ensure_allowed(interaction):
             return
@@ -2585,7 +2580,6 @@ class PlaylistGroup(app_commands.Group):
     @app_commands.describe(name="Playlist name", user="Whose playlist to view (defaults to you)")
     @app_commands.autocomplete(name=own_playlist_autocomplete)
     @app_commands.checks.cooldown(1, 10.0)
-    @app_commands.guild_only()
     async def view(self, interaction: discord.Interaction, name: str, user: discord.User | None = None) -> None:
         if not await self._ensure_allowed(interaction):
             return
@@ -2642,7 +2636,6 @@ class PlaylistGroup(app_commands.Group):
     @app_commands.command(name="profile", description="List a user's public playlists.")
     @app_commands.describe(user="Whose playlists to list (defaults to you)")
     @app_commands.checks.cooldown(1, 10.0)
-    @app_commands.guild_only()
     async def profile(self, interaction: discord.Interaction, user: discord.User | None = None) -> None:
         if not await self._ensure_allowed(interaction):
             return
@@ -2670,7 +2663,6 @@ class PlaylistGroup(app_commands.Group):
     @app_commands.command(name="like", description="Like a public playlist.")
     @app_commands.describe(user="Playlist owner", name="Playlist name")
     @app_commands.checks.cooldown(1, 5.0)
-    @app_commands.guild_only()
     async def like(self, interaction: discord.Interaction, user: discord.User, name: str) -> None:
         if not await self._ensure_allowed(interaction):
             return
@@ -2688,7 +2680,6 @@ class PlaylistGroup(app_commands.Group):
     @app_commands.command(name="unlike", description="Remove your like from a playlist.")
     @app_commands.describe(user="Playlist owner", name="Playlist name")
     @app_commands.checks.cooldown(1, 5.0)
-    @app_commands.guild_only()
     async def unlike(self, interaction: discord.Interaction, user: discord.User, name: str) -> None:
         if not await self._ensure_allowed(interaction):
             return
@@ -2708,7 +2699,6 @@ class PlaylistGroup(app_commands.Group):
 
     @app_commands.command(name="liked", description="List playlists you've liked.")
     @app_commands.checks.cooldown(1, 10.0)
-    @app_commands.guild_only()
     async def liked(self, interaction: discord.Interaction) -> None:
         if not await self._ensure_allowed(interaction):
             return

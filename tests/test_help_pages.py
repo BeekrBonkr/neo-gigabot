@@ -178,6 +178,9 @@ def test_help_lists_only_what_the_person_can_use_in_that_server(tmp_path):
         update_guild_settings(tmp_path, guild.id, {"blocked_commands": ["music", "ping"], "tags_enabled": False})
         admin, admin_options, _ = listed(discord.Permissions.all())
         assert "music play" not in admin and "ping" not in admin and "tag" not in admin and "settings" in admin
+        assert "playlist view" in admin and "Music" in admin_options  # /playlist is a command of its own now
+        update_guild_settings(tmp_path, guild.id, {"blocked_commands": ["music", "playlist", "ping"]})
+        admin, admin_options, _ = listed(discord.Permissions.all())
         assert "Music" not in admin_options
 
         help_module._usable.set(help_module.usable_by(bot, None, NS(guild_permissions=discord.Permissions.none())))

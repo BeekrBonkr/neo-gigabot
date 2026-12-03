@@ -174,7 +174,6 @@ def test_server_only_music_commands_are_refused_in_the_bots_dms():
     assert asyncio.run(user_app.gate(bot, interaction(MEMBER), command("music play"))) is False
 
 
-@pytest.mark.xfail(strict=True, reason="UX-08: /help and /whatsnew are not opened to the personal app")
 def test_help_works_as_a_personal_app():
     from utils import user_app
 

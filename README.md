@@ -24,8 +24,9 @@ old bot's data (see [Migrating from legacy gigabot](#migrating-from-legacy-gigab
 - Queue management: `queue`, `remove`, `move`, `shuffle`, `loop` (track / queue / off), `resetq`
 - An interactive **remote** (`/music remote`) with buttons for pause/skip/volume — every press
   re-checks that the presser is actually in the voice channel
-- **Playlists** (`/music playlist …`): create, add/remove songs, rename, public/private,
-  like/unlike, browse other users' profiles, and `savenow` to capture the playing track
+- **Playlists** (`/playlist …`): create, add/remove songs, rename, public/private,
+  like/unlike, browse other users' profiles, and `/music savenow` to capture the playing track.
+  `/playlist` also works as a personal app and in DMs; `/music` only works in a server
 - Optional **autoplay** (`/music autoplay`): when the queue runs out, similar tracks keep playing
   until `/music stop` or everyone leaves
 - Per-server DJ mode (role-gated playback control), DJ-admin override role, default volume,
@@ -162,8 +163,8 @@ bot to their own account and use part of it in servers that never added it, in D
 - Every image command (`/image`, `/filter`, `/animate`, `/memegen`, `/edit`) and the right-click menus
   (Edit Image, Quote Message, Datamosh, Set Image Source, Clear Image Source)
 - The fun commands that need no server: `/8ball`, `/roll`, `/coinflip`, `/trivia`, `/wiki`, `/weather`,
-  `/gif`, `/meme`, `/hug`, `/tictactoe`, `/simon` and the like, plus `/about` and `/feedback`
-- A person's own playlists (`/music playlist …`, apart from `play`)
+  `/gif`, `/meme`, `/hug`, `/tictactoe`, `/simon` and the like, plus `/about`, `/feedback`, `/help` and `/whatsnew`
+- A person's own playlists (`/playlist …`, apart from `play`)
 - **Only for people who share a server with the bot**: anyone else is told to join one first
 - Everything else answers "Server Only" there. The list of what is opened lives in `utils/user_app.py`
 - Away from the bot's servers it cannot look back through a channel for an image: attach one, or use
