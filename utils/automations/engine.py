@@ -29,6 +29,8 @@ _LINK = re.compile(r"https?://\S+", re.IGNORECASE)
 # How long "A command is about to run" automations get to decide. Discord
 # gives a command 3 seconds to answer, and the command needs the rest.
 BEFORE_DEADLINE = 1.5
+# Mentions in a signal's value don't ping (like discord.utils.escape_mentions; audit F-73).
+_MENTION = re.compile(r"@(everyone|here|[!&]?[0-9]{17,20})")
 _INVITE = re.compile(r"(?:discord(?:app)?\.com/invite|discord\.gg|dsc\.gg)/[A-Za-z0-9-]+", re.IGNORECASE)
 
 
@@ -632,7 +634,7 @@ async def _flow_run(engine: Engine, step, automation, event, results, dry, rest,
 
 
 async def _flow_signal(engine: Engine, step, automation, event, results, dry, rest, text) -> None:
-    name, value = step["options"]["signal"], text(step["options"].get("value") or "")
+    name, value = step["options"]["signal"], _MENTION.sub("@\u200b\\1", text(step["options"].get("value") or ""))
     label = "Fire a signal"
     listeners = [a for a in store.listening(engine.storage_path, event.guild_id, "signal_received") if a["rule"]["trigger"]["options"].get("signal") == name]
     if dry:

@@ -99,7 +99,8 @@ def build_event(kind: str, guild: Any, *, member: Any = None, channel: Any = Non
         mid = getattr(message, "id", None) or message_id
         attachments = len(getattr(message, "attachments", []) or [])
         facts.update({"content": text, "message_id": mid, "has_attachment": attachments > 0, **link_facts(text)})
-        values.update({"message.content": text, "message.id": str(mid), "message.attachments": str(attachments),
+        # What members wrote never pings anyone, whatever the step allows (audit F-73).
+        values.update({"message.content": discord.utils.escape_mentions(text), "message.id": str(mid), "message.attachments": str(attachments),
                        "message.link": f"https://discord.com/channels/{guild.id}/{getattr(channel, 'id', 0)}/{mid}"})
         objects["message"] = message
         objects["message_id"] = mid
@@ -235,10 +236,17 @@ class DiscordExecutor:
 
     def _mentions(self, step: dict[str, Any], event: Event) -> discord.AllowedMentions:
         """Only the member the automation is about can be pinged, unless the
-        step lets the admin's own @everyone and role mentions through."""
+        step lets the admin's own @everyone and role mentions through: only
+        those written into the step itself, never ones that came in with a
+        value (audit F-73)."""
         member = event.objects.get("member")
-        ping = bool(step["options"].get("ping_roles"))
-        return discord.AllowedMentions(everyone=ping, roles=ping, users=[member] if member is not None else False, replied_user=True)
+        users = [member] if member is not None else False
+        if not step["options"].get("ping_roles"):
+            return discord.AllowedMentions(everyone=False, roles=False, users=users, replied_user=True)
+        written = " ".join(str(step["options"].get(key) or "") for key in ("content", "embed_title", "embed_description"))
+        everyone = "@everyone" in written or "@here" in written
+        roles = [discord.Object(id=int(rid)) for rid in dict.fromkeys(re.findall(r"<@&(\d+)>", written))]
+        return discord.AllowedMentions(everyone=everyone, roles=roles or False, users=users, replied_user=True)
 
     @staticmethod
     def _message_parts(step: dict[str, Any], text: Any) -> dict[str, Any]:
@@ -664,7 +672,7 @@ class Automations(commands.Cog):
         if before.content == after.content or not self._listening(after.guild, "message_edited"):
             return
         self.engine.dispatch(build_event("message_edited", after.guild, member=after.author, channel=after.channel, message=after,
-                                         by_bot=self._by_bot(after.author), extra_values={"message.before": before.content}))
+                                         by_bot=self._by_bot(after.author), extra_values={"message.before": discord.utils.escape_mentions(before.content or "")}))
 
     @commands.Cog.listener()
     async def on_message_delete(self, message: discord.Message) -> None:

@@ -69,7 +69,6 @@ def test_non_matching_messages_use_up_the_servers_hourly_runs(storage):
 
 # ---------- mentions and text ----------
 
-@pytest.mark.xfail(strict=True, reason="AUT-3: with ping_roles on, {message.content} lets any member ping @everyone and roles")
 def test_ping_roles_lets_message_content_ping_everyone(storage):
     bot, guild, channel, mod, sam, low, high = setup_server(storage)
     cog = Automations(bot)
@@ -90,6 +89,32 @@ def test_a_nickname_from_member_name_gets_markdown_backslashes(storage):
     step = {"type": "set_nickname", "options": {"nickname": "{member.name}"}}
     asyncio.run(cog.executor.perform(step, e, {"id": 1, "name": "Nick"}, Text(e, random.Random())))
     assert sam.nick == "cool_guy", sam.nick
+
+
+def test_ping_roles_allows_only_what_the_step_itself_names(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    cog = Automations(bot)
+    message = NS(id=555, content="@here <@&2> <@123456789012345678>", attachments=[])
+    e = build_event("message_sent", guild, member=sam, channel=channel, message=message)
+    assert "@\u200bhere" in e.values["message.content"] and "<@\u200b123456789012345678>" in e.values["message.content"]
+    assert e.facts["content"] == message.content  # matching still sees what was written
+    step = send("@everyone <@&1> news: {message.content}", channel="70", ping_roles=True)
+    asyncio.run(cog.executor.perform(step, e, {"id": 1, "name": "News"}, Text(e, random.Random())))
+    _, _, mentions = channel.sent[0]
+    assert mentions.everyone is True and [r.id for r in mentions.roles] == [1] and mentions.users == [sam]
+    plain = send("news: {message.content}", channel="70", ping_roles=True)
+    asyncio.run(cog.executor.perform(plain, e, {"id": 1, "name": "News"}, Text(e, random.Random())))
+    _, _, mentions = channel.sent[1]
+    assert mentions.everyone is False and mentions.roles is False
+
+
+def test_a_signal_value_carries_no_mentions(storage):
+    executor = FakeExecutor()
+    engine = make_engine(storage, executor)
+    store.save(storage, 1, "Sender", rule(steps=[{"type": "fire_signal", "options": {"signal": "relay", "value": "{message.content}"}}]), 5)
+    store.save(storage, 1, "Receiver", rule("signal_received", options={"signal": "relay"}, steps=[send("got {signal.value}")]), 5)
+    asyncio.run(engine.process(event(content="@everyone hi")))
+    assert executor.done == [("send_message", "got @\u200beveryone hi")]
 
 
 def test_dm_and_ping_roles_off_never_let_member_text_ping(storage):
