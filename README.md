@@ -94,7 +94,7 @@ old bot's data (see [Migrating from legacy gigabot](#migrating-from-legacy-gigab
   (mute/kick/ban at N warnings, optionally only counting recent ones)
 - Role hierarchy enforced everywhere: mods can't act on (or warn) members ranked at/above them
 - Mass tools: `/role` (add/remove for everyone), `/prune`. Auto roles for new members are automations (the "Give new members a role" template); `/autorole` only points there now
-- Channel tools: `/purge`, `/clean`, `/lock`, `/unlock`, `/say`, `/nick`
+- Channel tools: `/purge`, `/clean`, `/lockchannel`, `/unlockchannel`, `/say`, `/nick`
 - **Automod**: known scam links, known scam messages, invite links, banned words, mass mentions, the same message
   posted in several channels (every copy is removed) and message spam, each
   with its own action (delete, warn or mute); automatic warnings feed the same escalation. Scam
@@ -136,8 +136,7 @@ old bot's data (see [Migrating from legacy gigabot](#migrating-from-legacy-gigab
   only-one-of-these mode
 - **Suggestions** (`/suggest`, `/suggestion approve|deny`): numbered suggestions with vote buttons
 - **Tags** (`/tag`, `/tags set|delete|list`): custom canned replies
-- **Sticky messages** (`/stick`, `/stickembed`, `/stickslow`, `/stickstop`, `/stickstart`,
-  `/stickremove`, `/getstickies`): a message kept at the bottom of a channel
+- **Sticky messages** (`/sticky add|edit|pause|resume|remove|list`): a message kept at the bottom of a channel
 - **Scheduled messages** (`/schedule add|list|remove`): announcements at a set time, once or on repeat
 - **Automations** (`/automation list|toggle|log|test`, built on the website): when something happens (a message, a join, a role change, a reaction), check some conditions and do a list of steps. Off until a server turns the module on; steps run with the permissions of whoever last saved them
 - **Temporary voice channels**: joining a hub channel creates a voice channel of your own

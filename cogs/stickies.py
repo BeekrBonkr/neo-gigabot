@@ -15,7 +15,7 @@ NO_MENTIONS = discord.AllowedMentions.none()
 
 
 class Stickies(commands.Cog):
-    """Sticky messages: /stick keeps a message at the bottom of a channel. As
+    """Sticky messages: /sticky add keeps a message at the bottom of a channel. As
     people talk, the bot deletes its last copy and posts a new one, after 15
     seconds or 5 messages (35 seconds or 13 messages for a slow sticky)."""
 
@@ -65,68 +65,91 @@ class Stickies(commands.Cog):
         except Exception:  # noqa: BLE001
             LOGGER.exception("Sticky handling failed in channel %s", message.channel.id)
 
-    async def _stick(self, interaction: discord.Interaction, message: str, *, embed: bool, slow: bool) -> None:
+    sticky = app_commands.Group(
+        name="sticky", description="Keep a message at the bottom of a channel.", guild_only=True,
+        default_permissions=discord.Permissions(manage_messages=True),
+    )
+
+    async def _can_embed(self, interaction: discord.Interaction) -> bool:
+        permissions = interaction.channel.permissions_for(interaction.guild.me) if interaction.guild.me else None
+        if permissions is not None and not permissions.embed_links:
+            await self.bot.embeds.error_interaction(interaction, "Missing Permissions", "I need Embed Links in this channel to post an embed.", ephemeral=True)
+            return False
+        return True
+
+    @sticky.command(name="add", description="Stick a message to the bottom of this channel (or replace the one there).")
+    @app_commands.describe(
+        message="The text to keep at the bottom. Type \\n for a new line",
+        embed="Post it as an embed instead of plain text",
+        slow="Re-post it less often, for busy channels",
+    )
+    @app_commands.checks.has_permissions(manage_messages=True)
+    async def add(self, interaction: discord.Interaction, message: app_commands.Range[str, 1, store.MAX_CONTENT_LENGTH],
+                  embed: bool = False, slow: bool = False) -> None:
+        if embed and not await self._can_embed(interaction):
+            return
         try:
             sticky = store.set_sticky(self.bot.storage_path, interaction.guild.id, interaction.channel.id, message, interaction.user.id, embed=embed, slow=slow)
         except store.StickyError as exc:
             await self.bot.embeds.error_interaction(interaction, "Not Stuck", str(exc), ephemeral=True)
             return
-        await interaction.response.send_message("✅ Stuck. Use `/stickstop` to pause it or `/stickremove` to delete it.", ephemeral=True)
+        await interaction.response.send_message("✅ Stuck. Use `/sticky pause` to pause it or `/sticky remove` to delete it.", ephemeral=True)
         await self.post(interaction.channel, sticky)
 
-    @app_commands.command(name="stick", description="Stick a message to the bottom of this channel (or replace the one there).")
-    @app_commands.describe(message="The text to keep at the bottom. Type \\n for a new line")
+    @sticky.command(name="edit", description="Change this channel's sticky: its text, or how it is posted.")
+    @app_commands.describe(
+        message="New text (leave empty to keep it). Type \\n for a new line",
+        embed="Post it as an embed instead of plain text",
+        slow="Re-post it less often, for busy channels",
+    )
     @app_commands.checks.has_permissions(manage_messages=True)
-    @app_commands.default_permissions(manage_messages=True)
-    @app_commands.guild_only()
-    async def stick(self, interaction: discord.Interaction, message: app_commands.Range[str, 1, store.MAX_CONTENT_LENGTH]) -> None:
-        await self._stick(interaction, message, embed=False, slow=False)
+    async def edit(self, interaction: discord.Interaction, message: app_commands.Range[str, 1, store.MAX_CONTENT_LENGTH] | None = None,
+                   embed: bool | None = None, slow: bool | None = None) -> None:
+        current = store.get(self.bot.storage_path, interaction.channel.id)
+        if current is None:
+            await self.bot.embeds.error_interaction(interaction, "No Sticky", "There is no sticky in this channel. Create one with `/sticky add`.", ephemeral=True)
+            return
+        if message is None and embed is None and slow is None:
+            await self.bot.embeds.error_interaction(interaction, "Nothing To Change", "Give a new message, or choose embed or slow.", ephemeral=True)
+            return
+        as_embed = bool(current["embed"]) if embed is None else embed
+        if as_embed and not await self._can_embed(interaction):
+            return
+        try:
+            sticky = store.set_sticky(self.bot.storage_path, interaction.guild.id, interaction.channel.id, message or current["content"], interaction.user.id,
+                                      embed=as_embed, slow=bool(current["slow"]) if slow is None else slow)
+        except store.StickyError as exc:
+            await self.bot.embeds.error_interaction(interaction, "Not Changed", str(exc), ephemeral=True)
+            return
+        if not current["active"]:
+            store.set_active(self.bot.storage_path, interaction.channel.id, False)  # an edit doesn't resume a paused sticky
+            await interaction.response.send_message("✅ Changed. It stays paused until `/sticky resume`.", ephemeral=True)
+            return
+        await interaction.response.send_message("✅ Changed.", ephemeral=True)
+        await self.post(interaction.channel, sticky)
 
-    @app_commands.command(name="stickembed", description="Stick a message to this channel as an embed.")
-    @app_commands.describe(message="The text to keep at the bottom. Type \\n for a new line")
+    @sticky.command(name="pause", description="Pause the sticky in this channel. /sticky resume brings it back.")
     @app_commands.checks.has_permissions(manage_messages=True)
-    @app_commands.default_permissions(manage_messages=True)
-    @app_commands.checks.bot_has_permissions(embed_links=True)
-    @app_commands.guild_only()
-    async def stickembed(self, interaction: discord.Interaction, message: app_commands.Range[str, 1, store.MAX_CONTENT_LENGTH]) -> None:
-        await self._stick(interaction, message, embed=True, slow=False)
-
-    @app_commands.command(name="stickslow", description="Stick a message that is re-posted less often, for busy channels.")
-    @app_commands.describe(message="The text to keep at the bottom. Type \\n for a new line")
-    @app_commands.checks.has_permissions(manage_messages=True)
-    @app_commands.default_permissions(manage_messages=True)
-    @app_commands.guild_only()
-    async def stickslow(self, interaction: discord.Interaction, message: app_commands.Range[str, 1, store.MAX_CONTENT_LENGTH]) -> None:
-        await self._stick(interaction, message, embed=False, slow=True)
-
-    @app_commands.command(name="stickstop", description="Stop the sticky in this channel. /stickstart brings it back.")
-    @app_commands.checks.has_permissions(manage_messages=True)
-    @app_commands.default_permissions(manage_messages=True)
-    @app_commands.guild_only()
-    async def stickstop(self, interaction: discord.Interaction) -> None:
+    async def pause(self, interaction: discord.Interaction) -> None:
         sticky = store.set_active(self.bot.storage_path, interaction.channel.id, False)
         if sticky is None:
             await self.bot.embeds.error_interaction(interaction, "No Sticky", "There is no sticky in this channel.", ephemeral=True)
             return
-        await interaction.response.send_message("✅ Stopped. The message is kept; `/stickstart` restarts it.", ephemeral=True)
+        await interaction.response.send_message("✅ Paused. The message is kept; `/sticky resume` restarts it.", ephemeral=True)
 
-    @app_commands.command(name="stickstart", description="Restart this channel's stopped sticky with its previous message.")
+    @sticky.command(name="resume", description="Restart this channel's paused sticky with its previous message.")
     @app_commands.checks.has_permissions(manage_messages=True)
-    @app_commands.default_permissions(manage_messages=True)
-    @app_commands.guild_only()
-    async def stickstart(self, interaction: discord.Interaction) -> None:
+    async def resume(self, interaction: discord.Interaction) -> None:
         sticky = store.set_active(self.bot.storage_path, interaction.channel.id, True)
         if sticky is None:
-            await self.bot.embeds.error_interaction(interaction, "No Sticky", "There is no sticky in this channel. Create one with `/stick`.", ephemeral=True)
+            await self.bot.embeds.error_interaction(interaction, "No Sticky", "There is no sticky in this channel. Create one with `/sticky add`.", ephemeral=True)
             return
-        await interaction.response.send_message("✅ Restarted.", ephemeral=True)
+        await interaction.response.send_message("✅ Resumed.", ephemeral=True)
         await self.post(interaction.channel, sticky)
 
-    @app_commands.command(name="stickremove", description="Stop and delete the sticky in this channel.")
+    @sticky.command(name="remove", description="Stop and delete the sticky in this channel.")
     @app_commands.checks.has_permissions(manage_messages=True)
-    @app_commands.default_permissions(manage_messages=True)
-    @app_commands.guild_only()
-    async def stickremove(self, interaction: discord.Interaction) -> None:
+    async def remove(self, interaction: discord.Interaction) -> None:
         sticky = store.remove(self.bot.storage_path, interaction.channel.id)
         if sticky is None:
             await self.bot.embeds.error_interaction(interaction, "No Sticky", "There is no sticky in this channel.", ephemeral=True)
@@ -139,16 +162,14 @@ class Stickies(commands.Cog):
                 pass
         await interaction.response.send_message("✅ Removed.", ephemeral=True)
 
-    @app_commands.command(name="getstickies", description="List the stickies in this server.")
+    @sticky.command(name="list", description="List the stickies in this server.")
     @app_commands.checks.has_permissions(manage_messages=True)
-    @app_commands.default_permissions(manage_messages=True)
-    @app_commands.guild_only()
-    async def getstickies(self, interaction: discord.Interaction) -> None:
+    async def list_stickies(self, interaction: discord.Interaction) -> None:
         stickies = store.list_for_guild(self.bot.storage_path, interaction.guild.id)
         lines = [
-            f"<#{s['channel_id']}> · {'active' if s['active'] else 'stopped'}{', slow' if s['slow'] else ''}{', embed' if s['embed'] else ''}\n> {s['content'][:120]}"
+            f"<#{s['channel_id']}> · {'active' if s['active'] else 'paused'}{', slow' if s['slow'] else ''}{', embed' if s['embed'] else ''}\n> {s['content'][:120]}"
             for s in stickies
-        ] or ["No stickies. Create one with `/stick` in the channel it belongs to."]
+        ] or ["No stickies. Create one with `/sticky add` in the channel it belongs to."]
         await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed(f"Stickies ({len(stickies)})", "\n".join(lines)[:4000]), ephemeral=True)
 
 

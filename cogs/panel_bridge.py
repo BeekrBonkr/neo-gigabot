@@ -1993,7 +1993,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
 
     async def h_stickies_action(self, request: web.Request) -> web.Response:
         """Set, stop, start or remove a channel's sticky message, as a server
-        admin. The same steps as the /stick commands, including posting it."""
+        admin. The same steps as the /sticky commands, including posting it."""
         guild = self._guild(request)
         body = await self._json(request)
         admin = self._rr_admin(guild, self._user_id(request, str(body.get("user_id", ""))))

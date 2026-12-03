@@ -18,7 +18,7 @@ MODULES: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "member_roles": ("member_roles_enabled", "Member roles", ()),
     "moderation": ("moderation_enabled", "Moderation", (
         "kick", "ban", "tempban", "unban", "softban", "slowmode", "mute", "unmute", "warn", "warnings",
-        "purge", "clean", "lock", "unlock", "prune", "modhistory", "note",
+        "purge", "clean", "lockchannel", "unlockchannel", "prune", "modhistory", "note",
     )),
     "automod": ("automod_enabled", "Automod", ()),
     "antiraid": ("raid_protection_enabled", "Anti-raid", ("lockdown",)),
@@ -33,7 +33,7 @@ MODULES: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "music": ("music_enabled", "Music", ("music", "playlist")),
     "tags": ("tags_enabled", "Tags", ("tag", "tags")),
     "forms": ("forms_enabled", "Forms", ("form",)),
-    "stickies": ("stickies_enabled", "Sticky messages", ("stick", "stickembed", "stickslow", "stickstop", "stickstart", "stickremove", "getstickies")),
+    "stickies": ("stickies_enabled", "Sticky messages", ("sticky",)),
     "rolemenus": ("rolemenus_enabled", "Role menus", ("rolemenu",)),
     "reactionroles": ("reactionroles_enabled", "Reaction roles", ("reactionrole",)),
     "schedules": ("schedules_enabled", "Scheduled actions", ("schedule",)),

@@ -1049,7 +1049,7 @@ class Moderation(commands.Cog):
         )
         await interaction.followup.send(embed=self.bot.embeds.success_embed("Cleaned", f"Deleted {len(deleted)} of my own message(s)."))
 
-    @app_commands.command(name="lock", description="Prevent @everyone from sending messages in a channel.")
+    @app_commands.command(name="lockchannel", description="Prevent @everyone from sending messages in a channel.")
     @app_commands.describe(channel="Channel to lock (defaults to the current channel)")
     @app_commands.checks.has_permissions(manage_channels=True)
     @app_commands.default_permissions(manage_channels=True)
@@ -1077,7 +1077,7 @@ class Moderation(commands.Cog):
             return
         await self.bot.embeds.success_interaction(interaction, "Channel Locked", f"{target.mention} is now locked.")
 
-    @app_commands.command(name="unlock", description="Allow @everyone to send messages in a channel again.")
+    @app_commands.command(name="unlockchannel", description="Allow @everyone to send messages in a channel again.")
     @app_commands.describe(channel="Channel to unlock (defaults to the current channel)")
     @app_commands.checks.has_permissions(manage_channels=True)
     @app_commands.default_permissions(manage_channels=True)

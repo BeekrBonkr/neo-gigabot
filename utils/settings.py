@@ -514,6 +514,14 @@ def sync_all_guild_settings(storage_path: Path) -> int:
     return updated_count
 
 
+# Commands that were renamed: a blocked old name blocks the new one (audit UX-24, 2026-12-03).
+RENAMED_COMMANDS: dict[str, list[str]] = {
+    "stick": ["sticky add"], "stickembed": ["sticky add"], "stickslow": ["sticky add"], "stickstop": ["sticky pause"],
+    "stickstart": ["sticky resume"], "stickremove": ["sticky remove"], "getstickies": ["sticky list"],
+    "lock": ["lockchannel"], "unlock": ["unlockchannel"],
+}
+
+
 def migrate_blocked_command_names(storage_path: Path, leaf_to_qualified: dict[str, list[str]]) -> int:
     """One-time upgrade of blocked_commands entries from leaf names to
     qualified names ("add" -> "playlist add" / "reactionrole add" / ...).
@@ -522,8 +530,9 @@ def migrate_blocked_command_names(storage_path: Path, leaf_to_qualified: dict[st
     which preserves the old matching behavior exactly (leaf-name matching
     blocked all of them); admins can then unblock the unintended ones
     individually from the dashboard. Entries containing a space are already
-    qualified and pass through; unknown names are kept as-is. Returns the
-    number of guild rows rewritten."""
+    qualified and pass through; renamed commands (RENAMED_COMMANDS) get their
+    new names; unknown names are kept as-is. Returns the number of guild rows
+    rewritten."""
     ensure_settings_database(storage_path)
     with _connect(storage_path) as connection:
         rows = connection.execute("SELECT guild_id, data FROM guild_settings").fetchall()
@@ -541,7 +550,7 @@ def migrate_blocked_command_names(storage_path: Path, leaf_to_qualified: dict[st
             if " " in name:
                 expanded.append(name)
             else:
-                expanded.extend(leaf_to_qualified.get(name, [name]))
+                expanded.extend(leaf_to_qualified.get(name) or RENAMED_COMMANDS.get(name, [name]))
 
         new_blocked = sorted(set(expanded))
         if new_blocked != blocked:
