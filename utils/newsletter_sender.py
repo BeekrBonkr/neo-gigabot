@@ -105,7 +105,9 @@ class NewsletterSender:
         user = self.bot.get_user(user_id) or await self.bot.fetch_user(user_id)
         if user.bot:
             raise ValueError("bot account")
-        await user.send(embed=embed, view=NewsletterView(self.storage))
+        view = NewsletterView(self.storage)
+        view.stop()  # the persistent registration (bot.add_view) answers its buttons; a live copy per message would never be released
+        await user.send(embed=embed, view=view)
 
     async def send_test(self, title: str, body: str, user_id: int) -> None:
         await self._dm(user_id, build_embed(title, body, self._bot_name(), test=True))

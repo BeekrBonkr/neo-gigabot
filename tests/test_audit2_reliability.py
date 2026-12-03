@@ -232,7 +232,6 @@ def test_a_restart_marks_a_running_newsletter_interrupted_so_it_can_resume(stora
 
 # ---------- in-memory growth ----------
 
-@pytest.mark.xfail(strict=True, reason="REL-5: every newsletter DM leaves its persistent view in discord.py's view store for the life of the process")
 def test_newsletter_dms_do_not_pile_up_in_the_view_store(storage, monkeypatch):
     monkeypatch.setattr(sender_module, "SECONDS_BETWEEN_DMS", 0)
     view_store = ViewStore(NS())
