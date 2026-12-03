@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import math
 
 import discord
 from discord import app_commands
@@ -124,7 +125,7 @@ def parse_field(parameter: app_commands.Parameter, raw: str | None) -> object:
     except ValueError:
         raise ValueError(f"**{field_label(parameter)}** must be a {'whole ' if whole else ''}number.") from None
     low, high = parameter.min_value, parameter.max_value
-    if value != value or (low is not None and value < low) or (high is not None and value > high):
+    if not math.isfinite(value) or (low is not None and value < low) or (high is not None and value > high):
         raise ValueError(f"**{field_label(parameter)}** must be {_range_text(low, high)}.")
     return value
 

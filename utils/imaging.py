@@ -630,6 +630,22 @@ class ImageSourceStore:
         return self._sources.get(user_id)
 
 
+_BOT_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _raised_by_bot_code(exc: BaseException) -> bool:
+    """Whether the innermost frame `exc` was raised from is the bot's own
+    code (not a library in the venv). An exception that was never raised
+    has no frames and counts as the bot's."""
+    tb = exc.__traceback__
+    if tb is None:
+        return True
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    filename = Path(tb.tb_frame.f_code.co_filename).resolve()
+    return "site-packages" not in filename.parts and filename.is_relative_to(_BOT_ROOT)
+
+
 class ImageToolkit:
     """Shared image-command plumbing: access checks, source resolution (attachment
     -> message link -> selected source -> latest image in channel), GIF-aware frame
@@ -851,13 +867,14 @@ class ImageToolkit:
         return write_animation(frames, durations, int(image.info.get("loop", 0) or 0))
 
     def user_error_message(self, exc: Exception) -> str:
-        """ValueError/RuntimeError raised inside the image pipeline carry
+        """ValueError/RuntimeError raised by the bot's own code carry
         deliberately user-facing text ("No recent image was found...", "That
-        took too long..."). Anything else is a bug - log it and keep
-        PIL/aiohttp internals out of the embed."""
+        took too long..."). The same errors raised inside a library (Pillow,
+        numpy, aiohttp) and anything else are bugs: logged, and people see a
+        fixed message instead of the library's internals."""
         if isinstance(exc, Image.DecompressionBombError):
             return TOO_LARGE_MESSAGE
-        if isinstance(exc, (ValueError, RuntimeError)):
+        if isinstance(exc, (ValueError, RuntimeError)) and _raised_by_bot_code(exc):
             return str(exc)
         logging.getLogger(__name__).exception("Unexpected image-command error", exc_info=exc)
         return "Something went wrong while processing that image."

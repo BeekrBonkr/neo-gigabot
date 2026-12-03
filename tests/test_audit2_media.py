@@ -453,7 +453,6 @@ def test_image_fetch_refuses_hosts_off_the_discord_allow_list():
 async def _rotate(interaction: discord.Interaction, angle: float) -> None: ...
 
 
-@pytest.mark.xfail(strict=True, reason="F-60: the Edit Image form accepts inf for unbounded numbers")
 def test_edit_image_form_rejects_infinity():
     parameter = app_commands.Command(name="rotate", description="d", callback=_rotate).parameters[0]
     assert parse_field(parameter, "12.5") == 12.5
@@ -461,6 +460,24 @@ def test_edit_image_form_rejects_infinity():
         parse_field(parameter, "nan")
     with pytest.raises(ValueError):
         parse_field(parameter, "inf")
+    with pytest.raises(ValueError):
+        parse_field(parameter, "-Infinity")
+
+
+def test_library_errors_reach_the_log_not_the_person(caplog):
+    toolkit = ImageToolkit(SimpleNamespace())
+    try:
+        Image.new("RGB", (1, 1)).convert("no such mode")  # Pillow's own ValueError
+    except ValueError as exc:
+        library = exc
+    try:
+        raise ValueError("That picture has no frames.")
+    except ValueError as exc:
+        ours = exc
+    assert toolkit.user_error_message(ours) == "That picture has no frames."
+    shown = toolkit.user_error_message(library)
+    assert shown == "Something went wrong while processing that image."
+    assert "Unexpected image-command error" in caplog.text
 
 
 # ---------- fun ----------
