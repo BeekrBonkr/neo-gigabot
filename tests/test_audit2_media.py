@@ -1,0 +1,466 @@
+"""Audit 2 (2026-12-03), area MED: music, playlists, image paths, fun commands
+and the personal app. Tests marked xfail(strict=True) demonstrate a finding
+and start passing once it is fixed; the rest cover behavior that had no test."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+from types import SimpleNamespace
+
+import discord
+import pytest
+import yarl
+from discord import app_commands
+from PIL import Image
+
+from cogs import music as music_mod
+from cogs.fun import Fun, TicTacToeView, TriviaView
+from cogs.image_menu import parse_field
+from cogs.music import Music, PlaylistGroup, PlaylistPickerView, Track
+from utils import imaging
+from utils import image_animate as an
+from utils import playlists as store
+from utils.embeds import EmbedManager
+from utils.imaging import ImageToolkit, load_frames
+
+
+# ---------- fakes ----------
+
+class Embeds(EmbedManager):
+    """The real embed builders, with the *_interaction senders recorded."""
+
+    def __init__(self) -> None:
+        super().__init__(None)
+        self.sent: list[tuple[str, str, str]] = []
+
+    async def _record(self, kind, interaction, title, description, **_):
+        self.sent.append((kind, title, description))
+
+    async def error_interaction(self, interaction, title, description, **kw):
+        await self._record("error", interaction, title, description)
+
+    async def success_interaction(self, interaction, title, description, **kw):
+        await self._record("success", interaction, title, description)
+
+    async def info_interaction(self, interaction, title, description, **kw):
+        await self._record("info", interaction, title, description)
+
+    async def warning_interaction(self, interaction, title, description, **kw):
+        await self._record("warning", interaction, title, description)
+
+
+class Response:
+    def __init__(self, log: list) -> None:
+        self.log = log
+        self._done = False
+
+    def is_done(self) -> bool:
+        return self._done
+
+    async def defer(self, **kw):
+        self.log.append(("defer", kw))
+        self._done = True
+
+    async def send_message(self, *a, **kw):
+        self.log.append(("send_message", kw))
+        self._done = True
+
+    async def edit_message(self, **kw):
+        self.log.append(("edit_message", kw))
+        self._done = True
+
+
+def make_interaction(user_id: int = 1, *, guild=None, log=None):
+    log = [] if log is None else log
+    followups: list[dict] = []
+
+    async def followup_send(*a, **kw):
+        followups.append(kw)
+
+    async def original_response():
+        return SimpleNamespace(edit=None)
+
+    interaction = SimpleNamespace(
+        user=SimpleNamespace(id=user_id, mention=f"<@{user_id}>", display_name=f"u{user_id}"),
+        guild=guild, guild_id=getattr(guild, "id", None), channel=SimpleNamespace(id=5), channel_id=5,
+        response=Response(log), followup=SimpleNamespace(send=followup_send),
+        original_response=original_response, is_guild_integration=lambda: guild is not None,
+    )
+    interaction.log, interaction.followups = log, followups
+    return interaction
+
+
+def music_cog(storage=None) -> Music:
+    cog = Music.__new__(Music)
+    cog.bot = SimpleNamespace(embeds=Embeds(), storage_path=storage, user=SimpleNamespace(name="Bot"))
+    cog.guild_states = {}
+    return cog
+
+
+def gif(edge: int, frames: int) -> bytes:
+    base = Image.new("P", (edge, edge), 0)
+    pictures = []
+    for index in range(frames):
+        picture = base.copy()
+        picture.putpixel((index % edge, 0), 1 + index % 200)
+        pictures.append(picture)
+    out = io.BytesIO()
+    pictures[0].save(out, format="GIF", save_all=True, append_images=pictures[1:], duration=50, loop=0)
+    return out.getvalue()
+
+
+# ---------- playlists: ownership (coverage) ----------
+
+def test_playlist_commands_only_ever_touch_the_callers_own_playlists(storage):
+    store.create_playlist(storage, 1, "mine")
+    cog = music_cog(storage)
+    group = PlaylistGroup(cog)
+
+    async def allowed(_interaction):
+        return True, None
+
+    cog.ensure_bot_channel_allowed = allowed
+
+    async def go():
+        other = make_interaction(2)
+        await PlaylistGroup.delete.callback(group, other, "mine")
+        await PlaylistGroup.rename.callback(group, make_interaction(2), "mine", "stolen")
+        await PlaylistGroup.set_description.callback(group, make_interaction(2), "mine", "pwned")
+        await PlaylistGroup.status.callback(group, make_interaction(2), "mine", app_commands.Choice(name="private", value="private"))
+
+    asyncio.run(go())
+    assert [kind for kind, *_ in cog.bot.embeds.sent] == ["error"] * 4
+    kept = store.get_playlist(storage, 1, "mine")
+    assert kept is not None and kept["description"] == "" and kept["status"] == "public"
+
+
+def test_someone_elses_private_playlist_cannot_be_viewed_or_liked(storage):
+    store.create_playlist(storage, 1, "secret")
+    store.set_status(storage, 1, "secret", "private")
+    cog = music_cog(storage)
+    group = PlaylistGroup(cog)
+
+    async def allowed(_interaction):
+        return True, None
+
+    cog.ensure_bot_channel_allowed = allowed
+    owner = SimpleNamespace(id=1, mention="<@1>")
+
+    async def go():
+        await PlaylistGroup.view.callback(group, make_interaction(2), "secret", owner)
+        await PlaylistGroup.like.callback(group, make_interaction(2), owner, "secret")
+
+    asyncio.run(go())
+    assert [(kind, desc) for kind, _, desc in cog.bot.embeds.sent] == [
+        ("error", "That playlist is private."), ("error", "That playlist is private.")]
+    assert store.get_playlist(storage, 1, "secret")["likes"] == []
+
+
+# ---------- music ----------
+
+@pytest.mark.xfail(strict=True, reason="MED-2: /music commands crash in the bot's own DMs (guild assumed)")
+def test_music_commands_in_the_bots_dms_refuse_instead_of_crashing():
+    # utils/user_app.gate lets every command through in the bot's DMs, and the
+    # subcommands' @guild_only() is not sent to Discord nor checked locally.
+    cog = music_cog()
+    interaction = make_interaction(1, guild=None)
+    allowed, reason = asyncio.run(cog.ensure_music_allowed(interaction))
+    assert allowed is False and reason
+
+
+@pytest.mark.xfail(strict=True, reason="F-24: allow list is checked on the typed URL only; stored URLs are re-extracted unchecked")
+def test_stream_refresh_refuses_a_url_off_the_allow_list(monkeypatch):
+    asked: list[str] = []
+
+    class FakeYDL:
+        def __init__(self, options):
+            self.options = options
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def extract_info(self, url, download=False):
+            asked.append(url)
+            return {"url": "http://127.0.0.1:8080/internal"}
+
+    monkeypatch.setattr(music_mod.yt_dlp, "YoutubeDL", FakeYDL)
+
+    async def go():
+        cog = music_cog()
+        cog._extraction_semaphore = asyncio.Semaphore(1)
+        track = Track(title="x", webpage_url="http://127.0.0.1:8080/internal")
+        with pytest.raises(RuntimeError):
+            await cog.refresh_stream_url(track)
+
+    asyncio.run(go())
+    assert asked == []
+    assert "allowed_extractors" in music_mod.YTDL_OPTIONS
+    assert not music_mod.is_allowed_media_url("http://youtube.com:6379/x")
+
+
+@pytest.mark.xfail(strict=True, reason="F-29: /music search puts the 300-char query in a 256-char embed title")
+def test_music_search_title_fits_discords_limit():
+    cog = music_cog()
+
+    async def allowed(_interaction):
+        return True, None
+
+    async def search(query, **kw):
+        return [Track(title="t", webpage_url="https://youtube.com/watch?v=t")]
+
+    cog.ensure_music_allowed = allowed
+    cog.search_tracks = search
+
+    async def go():
+        interaction = make_interaction(1)
+        await Music.search.callback(cog, interaction, "q" * music_mod.MAX_QUERY_LENGTH)
+        return interaction.followups[0]["embed"]
+
+    embed = asyncio.run(go())
+    assert len(embed.title) <= 256
+
+
+@pytest.mark.xfail(strict=True, reason="F-29: /music playlist add echoes every failed query in full, overflowing 4096")
+def test_playlist_add_failure_summary_fits_discords_limit(storage):
+    store.create_playlist(storage, 1, "mine")
+    cog = music_cog(storage)
+    group = PlaylistGroup(cog)
+
+    async def allowed(_interaction):
+        return True, None
+
+    async def extract(query, **kw):
+        raise RuntimeError("That query is too long.")
+
+    cog.ensure_bot_channel_allowed = allowed
+    cog.extract_track = extract
+
+    async def go():
+        interaction = make_interaction(1)
+        await PlaylistGroup.add.callback(group, interaction, "mine", ",".join(["x" * 500] * 10))
+        return interaction.followups[-1]["embed"]
+
+    embed = asyncio.run(go())
+    assert len(embed.description) <= 4096
+
+
+@pytest.mark.xfail(strict=True, reason="MED-4: /music playlist liked builds a dropdown with more than 25 options")
+def test_liked_playlist_picker_stays_within_25_options():
+    async def go():
+        entries = [(i, {"display_name": f"p{i}", "name": f"p{i}", "songs": []}) for i in range(30)]
+        view = PlaylistPickerView(cog=music_cog(), viewer_id=1, entries=entries)
+        return view.children[0]
+
+    select = asyncio.run(go())
+    assert len(select.options) <= 25
+
+
+@pytest.mark.xfail(strict=True, reason="MED-5: /music remove, move and loop do not require being in the bot's voice channel")
+def test_queue_edits_require_being_in_voice():
+    cog = music_cog()
+    seen: list[bool] = []
+
+    async def allowed(_interaction, *, require_voice=False):
+        seen.append(require_voice)
+        return False, "stop here"
+
+    cog.ensure_music_allowed = allowed
+
+    async def go():
+        await Music.remove.callback(cog, make_interaction(1), 1)
+        await Music.move.callback(cog, make_interaction(1), 1, 2)
+
+    asyncio.run(go())
+    assert seen == [True, True]
+
+
+# ---------- images ----------
+
+@pytest.mark.xfail(strict=True, reason="MED-1: the pixel budget is per input, so multi-input commands hold several budgets at once")
+def test_togif_with_six_animations_stays_within_one_pixel_budget(monkeypatch):
+    # Shrunk so the test is quick: the real budget is 64 MP, so six videos in
+    # /animate togif hold about 384 MP (1.5 GiB as RGBA) in one job.
+    monkeypatch.setattr(imaging, "MAX_TOTAL_PIXELS", 200 * 200 * 4)
+    data = gif(200, 8)
+    pictures = [load_frames(data, "x.gif", max_edge=an.GIF_MAX_EDGE) for _ in range(6)]
+    for picture in pictures:  # each one on its own is inside the budget
+        assert sum(f.width * f.height for f in picture.frames) <= imaging.MAX_TOTAL_PIXELS
+    held = sum(f.width * f.height for picture in pictures for f in picture.frames)
+    assert held <= imaging.MAX_TOTAL_PIXELS
+
+
+@pytest.mark.xfail(strict=True, reason="F-30: quote images are drawn on the event loop")
+def test_quote_image_is_drawn_off_the_event_loop():
+    from pathlib import Path
+
+    from cogs.images import Images
+    from utils.richtext import RichText
+
+    calls: list[str] = []
+
+    async def run_cpu_bound(func, **kw):
+        calls.append("cpu")
+        return func()
+
+    async def prepare_text(text, guild=None):
+        return RichText(text, {})
+
+    avatar = io.BytesIO()
+    Image.new("RGBA", (64, 64), (200, 0, 0, 255)).save(avatar, "PNG")
+
+    async def read():
+        return avatar.getvalue()
+
+    images = Images.__new__(Images)
+    root = Path(imaging.__file__).resolve().parents[1]
+    images.bot = SimpleNamespace(image_tools=SimpleNamespace(run_cpu_bound=run_cpu_bound, prepare_text=prepare_text), project_root=root)
+    images.assets_dir = root / "assets" / "images"
+    message = SimpleNamespace(
+        content="hello there", guild=None,
+        author=SimpleNamespace(display_name="A", display_avatar=SimpleNamespace(replace=lambda size: SimpleNamespace(read=read))),
+    )
+    data, name = asyncio.run(images.build_quote_image(message))
+    assert name == "quote.png" and data
+    assert calls
+
+
+@pytest.mark.xfail(strict=True, reason="F-59: image fetch accepts plain http and follows redirects")
+def test_image_fetch_requires_https_and_no_redirects():
+    gets: list[dict] = []
+
+    class Resp:
+        content_length = None
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        def raise_for_status(self):
+            pass
+
+        @property
+        def content(self):
+            async def chunks(size):
+                yield b"x"
+            return SimpleNamespace(iter_chunked=chunks)
+
+    def get(url, **kw):
+        gets.append(kw)
+        return Resp()
+
+    toolkit = ImageToolkit(SimpleNamespace(http_session=SimpleNamespace(get=get)))
+    asyncio.run(toolkit.fetch_bytes_from_url("https://cdn.discordapp.com/a.png"))
+    assert gets[-1].get("allow_redirects") is False
+    with pytest.raises(ValueError):
+        asyncio.run(toolkit.fetch_bytes_from_url("http://cdn.discordapp.com/a.png"))
+
+
+def test_image_fetch_refuses_hosts_off_the_discord_allow_list():
+    toolkit = ImageToolkit(SimpleNamespace(http_session=None))
+    for url in ("https://127.0.0.1/a.png", "file:///etc/passwd", "https://cdn.discordapp.com.evil.test/a.png",
+                "https://images-ext-1.discordapp.net.evil.test/a.png"):
+        with pytest.raises(ValueError):
+            asyncio.run(toolkit.fetch_bytes_from_url(url))
+
+
+async def _rotate(interaction: discord.Interaction, angle: float) -> None: ...
+
+
+@pytest.mark.xfail(strict=True, reason="F-60: the Edit Image form accepts inf for unbounded numbers")
+def test_edit_image_form_rejects_infinity():
+    parameter = app_commands.Command(name="rotate", description="d", callback=_rotate).parameters[0]
+    assert parse_field(parameter, "12.5") == 12.5
+    with pytest.raises(ValueError):
+        parse_field(parameter, "nan")
+    with pytest.raises(ValueError):
+        parse_field(parameter, "inf")
+
+
+# ---------- fun ----------
+
+@pytest.mark.xfail(strict=True, reason="F-25: tic-tac-toe takes several player moves during the bot's pause")
+def test_tictactoe_ignores_presses_while_the_bot_is_thinking():
+    async def go():
+        view = TicTacToeView(author_id=1)
+        at_result: list[list] = []
+
+        class R(Response):
+            async def edit_message(self, **kw):
+                if kw.get("content"):
+                    at_result.append(list(view.board))
+
+        def press():
+            return SimpleNamespace(response=R([]))
+
+        tasks = []
+        for position in (0, 1, 2):
+            tasks.append(asyncio.ensure_future(view.handle_move(press(), position)))
+            await asyncio.sleep(0.05)
+        await asyncio.gather(*tasks, return_exceptions=True)
+        return at_result
+
+    at_result = asyncio.run(go())
+    # three in a row needs at least two bot turns in between
+    assert at_result and at_result[0].count(TicTacToeView.BOT_EMOJI) >= 2
+
+
+@pytest.mark.xfail(strict=True, reason="F-26: /catfact, /fact, /joke, /trivia call a web API before acknowledging")
+def test_catfact_acknowledges_before_calling_the_api():
+    fun = Fun.__new__(Fun)
+    order: list[str] = []
+
+    async def gate(interaction, name):
+        return True
+
+    async def fetch(url):
+        order.append("fetch")
+        return {"fact": "cats"}
+
+    fun.bot = SimpleNamespace(ensure_command_allowed=gate, embeds=Embeds())
+    fun._fetch_json = fetch
+    interaction = make_interaction(1)
+
+    async def defer(**kw):
+        order.append("defer")
+        interaction.response._done = True
+
+    interaction.response.defer = defer
+    asyncio.run(Fun.catfact.callback(fun, interaction))
+    assert order[0] == "defer"
+
+
+@pytest.mark.xfail(strict=True, reason="MED-6: trivia answers over 80 chars make invalid buttons; timeout edit is unguarded")
+def test_trivia_buttons_fit_and_timeout_survives_a_deleted_message():
+    async def go():
+        long = "a" * 120
+        view = TriviaView(cog=None, author_id=1, correct_answer=long, options=[long, "b", "c", "d"])
+        assert all(len(item.label) <= 80 for item in view.children)
+
+        async def edit(**kw):
+            raise discord.NotFound(SimpleNamespace(status=404, reason="Not Found"), "Unknown Message")
+
+        view.message = SimpleNamespace(embeds=[], edit=edit)
+        await view.on_timeout()
+
+    asyncio.run(go())
+
+
+@pytest.mark.xfail(strict=True, reason="F-58: /reddit builds the API path from unvalidated text")
+def test_reddit_listing_path_stays_under_r():
+    fun = Fun.__new__(Fun)
+    urls: list[str] = []
+
+    async def fetch(url, *, headers=None):
+        urls.append(url)
+        return 404, None
+
+    fun.bot = SimpleNamespace(config=SimpleNamespace(reddit_api_enabled=False, reddit_user_agent=""))
+    fun._fetch_json_with_status = fetch
+    asyncio.run(fun._fetch_reddit_listing("a/../../api/v1/me"))
+    assert yarl.URL(urls[-1]).path.startswith("/r/")
