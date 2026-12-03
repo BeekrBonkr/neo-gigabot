@@ -15,6 +15,8 @@ from typing import Any
 
 from utils import schedules as old
 from utils.automations import graph, model, schedule, store
+from utils.modules import enabled_in
+from utils.settings import get_guild_settings, update_guild_settings
 
 LOGGER = logging.getLogger(__name__)
 WEEKDAYS = schedule.WEEKDAYS
@@ -79,6 +81,11 @@ def migrate(storage_path: Path) -> list[int]:
         guilds = [int(r[0]) for r in connection.execute("SELECT DISTINCT guild_id FROM scheduled_messages")]
     made = []
     for guild_id in guilds:
+        # Schedules that ran before keep running: the Automations module is
+        # switched on for them. A server that had Scheduled actions switched off
+        # gets them as switched-off automations instead (audit 3 UX-57).
+        running = enabled_in(get_guild_settings(storage_path, guild_id), "schedules")
+        made_here = 0
         for entry in old.list_for_guild(storage_path, guild_id):
             key = f"schedule:{entry['id']}"
             if store.migration_done(storage_path, guild_id, key):
@@ -86,7 +93,7 @@ def migrate(storage_path: Path) -> list[int]:
                 continue
             try:
                 saved = store.save(storage_path, guild_id, _name(storage_path, guild_id, entry), rule_for(entry), int(entry["created_by"]),
-                                   enabled=True, bypass_limit=True)
+                                   enabled=running, bypass_limit=True)
             except (model.RuleError, store.AutomationError) as exc:
                 LOGGER.warning("Scheduled action %s in guild %s could not become an automation: %s", entry["id"], guild_id, exc)
                 continue
@@ -96,4 +103,7 @@ def migrate(storage_path: Path) -> list[int]:
             store.mark_migration(storage_path, guild_id, key, [saved["id"]], {"entry": entry})
             old.remove(storage_path, guild_id, entry["id"])
             made.append(saved["id"])
+            made_here += 1
+        if made_here and running and not get_guild_settings(storage_path, guild_id).get("automations_enabled"):
+            update_guild_settings(storage_path, guild_id, {"automations_enabled": True})
     return made

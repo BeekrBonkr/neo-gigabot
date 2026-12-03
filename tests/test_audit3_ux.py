@@ -46,7 +46,6 @@ def test_a_closed_dm_is_not_reported_as_a_missing_permission(storage):
     assert "permission" not in str(caught.value).lower()
 
 
-@pytest.mark.xfail(strict=True, reason="UXR-4: moved scheduled actions don't switch the Automations module on, so they stop firing")
 def test_moved_scheduled_actions_keep_running(storage):
     from utils import schedules as old
 
@@ -55,6 +54,16 @@ def test_moved_scheduled_actions_keep_running(storage):
     made = migrate_schedules.migrate(storage)
     assert len(made) == 1 and store.get(storage, 1, made[0])["active"]
     assert get_guild_settings(storage, 1).get("automations_enabled")
+
+
+def test_scheduled_actions_that_were_switched_off_stay_off(storage):
+    from utils import schedules as old
+
+    update_guild_settings(storage, 2, {"schedules_enabled": False})
+    old.add(storage, 2, 70, "Weekly", datetime.now(timezone.utc).replace(microsecond=0) + timedelta(hours=2), 10080, 5)
+    made = migrate_schedules.migrate(storage)
+    assert len(made) == 1 and not store.get(storage, 2, made[0])["active"]
+    assert not get_guild_settings(storage, 2).get("automations_enabled")
 
 
 @pytest.mark.xfail(strict=True, reason="UXR-7: Publish leaves a never-published draft switched off, but switches a brand-new one on")
