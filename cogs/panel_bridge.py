@@ -1049,7 +1049,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             "toggle": "music resume" if voice_client is not None and voice_client.is_paused() else "music pause",
             "skip": "music skip", "stop": "music stop", "shuffle": "music shuffle", "loop": "music loop",
             "volume": "music volume", "remove": "music remove", "move": "music move", "play": "music play",
-            "playlist": "music playlist play", "seek": "music seek",
+            "playlist": "playlist play", "seek": "music seek",
         }.get(action)
         if command is None:
             raise BridgeError(400, "Unknown action.")

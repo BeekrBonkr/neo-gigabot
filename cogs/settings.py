@@ -30,7 +30,7 @@ CATEGORIES: list[tuple[str, str, str, str]] = [
     ("modlog", "Mod Log", "📋", "Where moderation actions get posted, which ones, and member DMs."),
     ("welcome", "Welcome", "👋", "Greet new members and announce departures."),
     ("starboard", "Starboard", "🌟", "Repost popular messages that collect enough star reactions."),
-    ("music", "Music", "🎵", "DJ restrictions, playback defaults, and queue limits."),
+    ("music", "Music", "🎵", "DJ mode, default volume, autoplay, and queue limits."),
 ]
 
 # A join event only earns a greeting in a known guild when the bot joined this
@@ -748,6 +748,15 @@ class SettingsDashboardView(discord.ui.View):
         length_btn.callback = self._on_edit_max_track_minutes
         self.add_item(length_btn)
 
+        autoplay = bool(settings.get("music_autoplay"))
+        autoplay_btn = discord.ui.Button(
+            label=f"Autoplay: {'On' if autoplay else 'Off'}",
+            emoji="🔁",
+            style=discord.ButtonStyle.success if autoplay else discord.ButtonStyle.secondary,
+        )
+        autoplay_btn.callback = self._on_toggle_autoplay
+        self.add_item(autoplay_btn)
+
     # ---------- button/modal callbacks ----------
 
     async def _on_toggle_listen_to_bots(self, interaction: discord.Interaction) -> None:
@@ -829,6 +838,11 @@ class SettingsDashboardView(discord.ui.View):
     async def _on_toggle_dj_mode(self, interaction: discord.Interaction) -> None:
         settings = get_guild_settings(self.bot.storage_path, self.guild_id)
         update_guild_settings(self.bot.storage_path, self.guild_id, {"music_dj_enabled": not settings.get("music_dj_enabled", False)})
+        await self.refresh(interaction)
+
+    async def _on_toggle_autoplay(self, interaction: discord.Interaction) -> None:
+        settings = get_guild_settings(self.bot.storage_path, self.guild_id)
+        update_guild_settings(self.bot.storage_path, self.guild_id, {"music_autoplay": not settings.get("music_autoplay", False)})
         await self.refresh(interaction)
 
     async def _on_edit_dj_role_name(self, interaction: discord.Interaction) -> None:
@@ -1153,6 +1167,11 @@ class SettingsDashboardView(discord.ui.View):
             max_minutes = int(settings.get("music_max_track_minutes", 0) or 0)
             embed.add_field(
                 name="Max Track Length", value=f"{max_minutes} minute(s)" if max_minutes else "Default (3h)", inline=True
+            )
+            embed.add_field(
+                name="Autoplay",
+                value="On: similar tracks keep playing when the queue runs out" if settings.get("music_autoplay") else "Off",
+                inline=True,
             )
 
         return embed

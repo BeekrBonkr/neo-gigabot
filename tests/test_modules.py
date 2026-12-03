@@ -101,10 +101,10 @@ def test_deleted_messages_are_not_kept_where_sniping_is_off(storage):
 
     cog = Fun.__new__(Fun)
     cog.bot = SimpleNamespace(storage_path=storage)
-    cog._snipes = {}
+    cog._snipes, cog._own_deletes, cog._audit_counts = {}, {}, {}
     avatar = SimpleNamespace(url="https://cdn.discordapp.com/a.png")
     author = SimpleNamespace(bot=False, display_avatar=avatar, __str__=lambda: "robin")
-    message = SimpleNamespace(author=author, guild=SimpleNamespace(id=GUILD_ID), channel=SimpleNamespace(id=7), content="oops", attachments=[])
+    message = SimpleNamespace(id=1, author=author, guild=SimpleNamespace(id=GUILD_ID), channel=SimpleNamespace(id=7), content="oops", attachments=[])
     asyncio.run(cog.on_message_delete(message))
     assert cog._snipes[7]["content"] == "oops"
     update_guild_settings(storage, GUILD_ID, {"snipe_enabled": False})

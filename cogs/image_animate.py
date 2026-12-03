@@ -9,7 +9,7 @@ from discord.ext import commands
 from utils import audio_fx
 from utils import image_animate as an
 from utils import image_mosh as mosh
-from utils.imaging import encode_frames, load_frames, set_video_sound_filter
+from utils.imaging import encode_frames, load_frames, load_inputs, set_video_sound_filter
 
 SOURCE_HELP = {
     "attachment": "Optional image attachment.",
@@ -236,8 +236,8 @@ class ImageAnimate(commands.GroupCog, group_name="animate", group_description="T
         crush = bitcrush.value if bitcrush and bitcrush.value != "clean" else None
 
         def work(image_bytes: bytes, filename: str, *more: bytes) -> tuple[bytes, str, str]:
-            clip = load_frames(image_bytes, filename, max_edge=mosh.MOSH_MAX_EDGE)
-            second = load_frames(more[0], max_edge=mosh.MOSH_MAX_EDGE) if more else None
+            clip, *rest = load_inputs((image_bytes, *more[:1]), max_edge=mosh.MOSH_MAX_EDGE)  # one pixel budget for both
+            second = rest[0] if rest else None
             frames, durations = mosh.datamosh(clip, settings, second)
             summary = f"Melt {melt} every {every} frames · blockiness {blockiness} · seed {settings.seed}"
             if crush and set_video_sound_filter(audio_fx.crush_filter(*audio_fx.CRUSH_PRESETS[crush])):
@@ -265,7 +265,7 @@ class ImageAnimate(commands.GroupCog, group_name="animate", group_description="T
         others = [image for image in (image2, image3, image4, image5, image6) if image is not None]
 
         def work(image_bytes: bytes, filename: str, *more: bytes) -> tuple[bytes, str]:
-            pictures = [load_frames(data, max_edge=an.GIF_MAX_EDGE) for data in (image_bytes, *more)]
+            pictures = load_inputs((image_bytes, *more), max_edge=an.GIF_MAX_EDGE)  # one pixel budget for all of them
             frames, durations = an.join(pictures, delay)
             return encode_frames(frames, durations, "joined", keep_gif=True)  # the command is named for it
 

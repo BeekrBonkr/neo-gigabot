@@ -44,11 +44,11 @@ class SuggestionView(discord.ui.View):
             for item in self.children:
                 item.disabled = True
 
-    @discord.ui.button(emoji="👍", style=discord.ButtonStyle.secondary, custom_id=UP_ID)
+    @discord.ui.button(label="Upvote", emoji="👍", style=discord.ButtonStyle.secondary, custom_id=UP_ID)
     async def up(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await self.cog.handle_vote(interaction, 1)
 
-    @discord.ui.button(emoji="👎", style=discord.ButtonStyle.secondary, custom_id=DOWN_ID)
+    @discord.ui.button(label="Downvote", emoji="👎", style=discord.ButtonStyle.secondary, custom_id=DOWN_ID)
     async def down(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await self.cog.handle_vote(interaction, -1)
 
@@ -111,7 +111,7 @@ class Suggestions(commands.Cog):
 
     @suggestion.command(name="channel", description="Choose the channel suggestions are posted in, or turn them off.")
     @app_commands.describe(channel="Where suggestions go (leave empty to turn suggestions off)")
-    @app_commands.checks.has_permissions(manage_guild=True)
+    @app_commands.checks.has_permissions(manage_messages=True)  # the group's default, so everyone who sees it can use it
     async def set_channel(self, interaction: discord.Interaction, channel: discord.TextChannel | None = None) -> None:
         update_guild_settings(self.bot.storage_path, interaction.guild.id, {"suggestions_channel_id": str(channel.id) if channel else ""})
         if channel is None:

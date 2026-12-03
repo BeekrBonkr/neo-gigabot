@@ -89,7 +89,6 @@ def test_every_error_reply_is_private():
     assert public == []
 
 
-@pytest.mark.xfail(strict=True, reason="UX-43: generated images are sent with no alt text (discord.File description)")
 def test_generated_images_carry_alt_text():
     tree = ast.parse((ROOT / "utils" / "imaging.py").read_text())
     files = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "File"]
@@ -191,7 +190,6 @@ def test_tag_delete_asks_first(storage, server):
 
 # ---------- the bot's DMs and the personal app ----------
 
-@pytest.mark.xfail(strict=True, reason="UX-22: in the bot's DMs /music play passes the gate and then fails on interaction.guild (None)")
 def test_server_only_music_commands_are_refused_in_the_bots_dms():
     from test_user_app import MEMBER, command, interaction
     from test_user_app import make_bot as app_bot
@@ -201,7 +199,6 @@ def test_server_only_music_commands_are_refused_in_the_bots_dms():
     assert asyncio.run(user_app.gate(bot, interaction(MEMBER), command("music play"))) is False
 
 
-@pytest.mark.xfail(strict=True, reason="UX-08: /help and /whatsnew are not opened to the personal app")
 def test_help_works_as_a_personal_app():
     from utils import user_app
 
@@ -210,7 +207,6 @@ def test_help_works_as_a_personal_app():
 
 # ---------- image panels ----------
 
-@pytest.mark.xfail(strict=True, reason="UX-26: Edit Image and Datamosh panels keep live-looking buttons after they time out")
 def test_image_panels_disable_themselves_on_timeout():
     from cogs.image_menu import EffectPicker, MoshPanel
 
@@ -235,3 +231,15 @@ def test_automation_new_warns_when_the_module_is_off(storage):
     text = said(interaction)
     assert "Automation Created" in text
     assert "module" in text.lower() and "off" in text.lower()
+
+
+def test_vote_and_simon_buttons_have_text_labels():
+    from cogs.fun import SimonView
+    from cogs.suggestions import SuggestionView
+
+    async def build():
+        return SuggestionView(None), SimonView(author_id=1)
+
+    votes, simon = asyncio.run(build())
+    for view in (votes, simon):
+        assert all(getattr(item, "label", None) for item in view.children), type(view).__name__

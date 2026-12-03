@@ -46,7 +46,7 @@ CATEGORY_DEFS: Final[list[tuple[str, str, str, list[str]]]] = [
     ),
     ("images", "🖼️", "Images & Memes", ["image", "filter", "animate", "memegen", "edit"]),
     ("audio", "🔊", "Audio", ["audio"]),
-    ("music", "🎵", "Music", ["music"]),
+    ("music", "🎵", "Music", ["music", "playlist"]),
     (
         "moderation",
         "🛡️",
@@ -349,7 +349,7 @@ class Help(commands.Cog):
             return embed, []
         data, filename = sample
         embed.set_image(url=f"attachment://{filename}")
-        return embed, [discord.File(io.BytesIO(data), filename=filename)]
+        return embed, [discord.File(io.BytesIO(data), filename=filename, description=f"An example of what /{command.qualified_name} makes"[:1024])]
 
     @app_commands.command(name="whatsnew", description="See the commands added in the last month, with examples.")
     @app_commands.checks.cooldown(1, 5.0)

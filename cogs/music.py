@@ -25,7 +25,6 @@ from utils.settings import (
     get_music_max_queue_length,
     get_music_max_track_seconds,
     is_bot_channel,
-    update_guild_settings,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -39,6 +38,10 @@ YTDL_OPTIONS: dict[str, Any] = {
     "extract_flat": False,
     "source_address": "0.0.0.0",
     "socket_timeout": 10,
+    # Only the extractors of the sites in ALLOWED_URL_HOSTS (and their search
+    # and playlist variants) are loaded, so a link that redirects elsewhere
+    # cannot fall through to the generic extractor and fetch any URL.
+    "allowed_extractors": [r"(youtube|soundcloud|bandcamp|vimeo)(:.*)?"],
 }
 
 FFMPEG_BEFORE_OPTIONS = "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
@@ -94,8 +97,14 @@ def is_probably_url(value: str) -> bool:
 
 
 def is_allowed_media_url(value: str) -> bool:
-    host = (urlparse(value).hostname or "").lower()
-    if not host:
+    """An https link on the standard port to one of ALLOWED_URL_HOSTS."""
+    try:
+        parsed = urlparse(value)
+        port = parsed.port
+    except ValueError:  # a port that is not a number
+        return False
+    host = (parsed.hostname or "").lower()
+    if not host or parsed.scheme.lower() != "https" or port not in (None, 443):
         return False
     return any(host == allowed or host.endswith(f".{allowed}") for allowed in ALLOWED_URL_HOSTS)
 
@@ -691,7 +700,8 @@ class PlaylistView(discord.ui.View):
                 pass
 
 
-class Music(commands.GroupCog, group_name="music", group_description="Music playback, queue, and playlist commands."):
+@app_commands.guild_only()  # live playback needs a server; a person's playlists are /playlist, which works anywhere
+class Music(commands.GroupCog, group_name="music", group_description="Music playback and the queue."):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         self.guild_states: dict[int, GuildMusicState] = {}
@@ -701,10 +711,12 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
         super().__init__()
 
     async def cog_load(self) -> None:
-        self.app_command.add_command(self.playlist_group)
+        # A top-level command of its own, so it can be opened to the personal
+        # app (Discord sets that per top-level command) while /music stays server-only.
+        self.bot.tree.add_command(self.playlist_group, override=True)
 
     async def cog_unload(self) -> None:
-        self.app_command.remove_command(self.playlist_group.name)
+        self.bot.tree.remove_command(self.playlist_group.name)
         for state in self.guild_states.values():
             if state.playback_task and not state.playback_task.done():
                 state.playback_task.cancel()
@@ -783,6 +795,8 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
         outside voice can't kill everyone else's music. When the bot isn't
         connected there's no live playback to protect and each command's own
         "nothing playing" path answers."""
+        if home_guild(interaction) is None:  # the bot's DMs, or a server without the bot
+            return False, "Music only works in a server that has the bot."
         allowed, reason = await self.ensure_bot_channel_allowed(interaction)
         if not allowed:
             return allowed, reason
@@ -1032,6 +1046,10 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
         return [Track.from_extracted_info(entry) for entry in entries]
 
     async def refresh_stream_url(self, track: Track) -> str:
+        # A stored track (queue, playlist, an old import) is checked again
+        # before anything is fetched for it.
+        if not is_allowed_media_url(track.webpage_url or ""):
+            raise RuntimeError("That track's link is not from a site I can play.")
         loop = asyncio.get_running_loop()
 
         def _refresh() -> str:
@@ -1722,9 +1740,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
         try:
             track, started_now = await self.resolve_and_queue(interaction, query, requester=interaction.user)
         except RuntimeError as exc:
-            await interaction.followup.send(
-                embed=self.bot.embeds.error_embed("Could Not Queue Track", str(exc)), ephemeral=True
-            )
+            await self.bot.embeds.error_after_public_defer(interaction, "Could Not Queue Track", str(exc))
             return
 
         description = (
@@ -1759,7 +1775,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
         try:
             results = await self.search_tracks(query)
         except RuntimeError as exc:
-            await interaction.followup.send(embed=self.bot.embeds.error_embed("Search Failed", str(exc)), ephemeral=True)
+            await self.bot.embeds.error_after_public_defer(interaction, "Search Failed", str(exc))
             return
 
         embed = self.bot.embeds.info_embed(
@@ -1794,7 +1810,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
     @app_commands.checks.cooldown(1, 5.0)
     @app_commands.guild_only()
     async def remove(self, interaction: discord.Interaction, position: app_commands.Range[int, 1, MAX_QUEUE_SIZE]) -> None:
-        allowed, reason = await self.ensure_music_allowed(interaction)
+        allowed, reason = await self.ensure_music_allowed(interaction, require_voice=True)
         if not allowed:
             await self.bot.embeds.error_interaction(interaction, "Music Unavailable", reason or "Not allowed.", ephemeral=True)
             return
@@ -1822,7 +1838,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
         from_position: app_commands.Range[int, 1, MAX_QUEUE_SIZE],
         to_position: app_commands.Range[int, 1, MAX_QUEUE_SIZE],
     ) -> None:
-        allowed, reason = await self.ensure_music_allowed(interaction)
+        allowed, reason = await self.ensure_music_allowed(interaction, require_voice=True)
         if not allowed:
             await self.bot.embeds.error_interaction(interaction, "Music Unavailable", reason or "Not allowed.", ephemeral=True)
             return
@@ -1859,7 +1875,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
     @app_commands.checks.cooldown(1, 5.0)
     @app_commands.guild_only()
     async def loop(self, interaction: discord.Interaction, mode: app_commands.Choice[str]) -> None:
-        allowed, reason = await self.ensure_music_allowed(interaction)
+        allowed, reason = await self.ensure_music_allowed(interaction, require_voice=True)
         if not allowed:
             await self.bot.embeds.error_interaction(interaction, "Music Unavailable", reason or "Not allowed.", ephemeral=True)
             return
@@ -2027,15 +2043,22 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
 
         await self.bot.embeds.success_interaction(interaction, "Stopped", "Playback stopped and queue cleared.")
 
-    @app_commands.command(name="resetq", description="Force-clear the queue and disconnect. For when things get stuck.")
-    @app_commands.checks.has_permissions(manage_guild=True)
+    @app_commands.command(name="clear", description="Force-clear the queue and disconnect. For when things get stuck.")
     @app_commands.checks.cooldown(1, 10.0)
     @app_commands.guild_only()
-    async def resetq(self, interaction: discord.Interaction) -> None:
+    async def clear(self, interaction: discord.Interaction) -> None:
         guild = interaction.guild
         if guild is None:
             await self.bot.embeds.error_interaction(interaction, "Reset Failed", "This command can only be used in a server.", ephemeral=True)
             return
+        # Whoever may stop the music (in its voice channel, DJ rules applying)
+        # may unstick it; Manage Server works from anywhere.
+        member_permissions = getattr(interaction.user, "guild_permissions", None)
+        if not (member_permissions is not None and member_permissions.manage_guild):
+            allowed, reason = await self.ensure_music_allowed(interaction, require_voice=True)
+            if not allowed:
+                await self.bot.embeds.error_interaction(interaction, "Music Unavailable", reason or "Not allowed.", ephemeral=True)
+                return
 
         state = self.get_state(guild.id)
         state.clear_queue()
@@ -2046,7 +2069,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
             try:
                 await guild.voice_client.disconnect(force=True)
             except Exception:
-                LOGGER.exception("Failed to force-disconnect during /resetq in guild %s", guild.id)
+                LOGGER.exception("Failed to force-disconnect during /music clear in guild %s", guild.id)
 
         await self.bot.embeds.success_interaction(interaction, "Reset", "Music queue cleared and voice connection reset.")
 
@@ -2154,90 +2177,6 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
             f"Saved `{state.current.title}` to `{updated['display_name']}`.",
         )
 
-    @app_commands.command(name="musicdj", description="Enable or disable DJ mode.")
-    @app_commands.describe(enabled="Whether DJ mode should be enabled")
-    @app_commands.checks.has_permissions(manage_guild=True)
-    @app_commands.guild_only()
-    async def musicdj(self, interaction: discord.Interaction, enabled: bool) -> None:
-        if interaction.guild is None:
-            await self.bot.embeds.error_interaction(interaction, "Settings Error", "This command can only be used in a server.", ephemeral=True)
-            return
-
-        update_guild_settings(
-            self.bot.storage_path,
-            interaction.guild.id,
-            {"music_dj_enabled": enabled},
-        )
-
-        await self.bot.embeds.success_interaction(
-            interaction,
-            "DJ Mode Updated",
-            f"DJ mode is now {'enabled' if enabled else 'disabled'}.",
-            ephemeral=True,
-        )
-
-    @app_commands.command(name="autoplay", description="Keep playing similar tracks when the queue runs out.")
-    @app_commands.describe(enabled="Whether autoplay should be on in this server")
-    @app_commands.checks.has_permissions(manage_guild=True)
-    @app_commands.guild_only()
-    async def autoplay(self, interaction: discord.Interaction, enabled: bool) -> None:
-        if interaction.guild is None:
-            await self.bot.embeds.error_interaction(interaction, "Settings Error", "This command can only be used in a server.", ephemeral=True)
-            return
-
-        update_guild_settings(self.bot.storage_path, interaction.guild.id, {"music_autoplay": enabled})
-        await self.bot.embeds.success_interaction(
-            interaction,
-            "Autoplay Updated",
-            "Autoplay is on. When the queue runs out I'll keep playing similar tracks until `/music stop` or everyone leaves."
-            if enabled else "Autoplay is off. I'll leave a few minutes after the queue runs out.",
-            ephemeral=True,
-        )
-
-    @app_commands.command(name="musicdjrole", description="Set the role name used for DJ mode.")
-    @app_commands.describe(role_name="Exact server role name")
-    @app_commands.checks.has_permissions(manage_guild=True)
-    @app_commands.guild_only()
-    async def musicdjrole(self, interaction: discord.Interaction, role_name: str) -> None:
-        if interaction.guild is None:
-            await self.bot.embeds.error_interaction(interaction, "Settings Error", "This command can only be used in a server.", ephemeral=True)
-            return
-
-        update_guild_settings(
-            self.bot.storage_path,
-            interaction.guild.id,
-            {"music_dj_role_name": role_name},
-        )
-
-        await self.bot.embeds.success_interaction(
-            interaction,
-            "DJ Role Updated",
-            f"Music DJ role name set to `{role_name}`.",
-            ephemeral=True,
-        )
-
-    @app_commands.command(name="musicdefaultvolume", description="Set the default volume used each time the bot joins voice.")
-    @app_commands.describe(percent="Default volume percentage")
-    @app_commands.checks.has_permissions(manage_guild=True)
-    @app_commands.guild_only()
-    async def musicdefaultvolume(self, interaction: discord.Interaction, percent: app_commands.Range[int, 0, 100]) -> None:
-        if interaction.guild is None:
-            await self.bot.embeds.error_interaction(interaction, "Settings Error", "This command can only be used in a server.", ephemeral=True)
-            return
-
-        update_guild_settings(
-            self.bot.storage_path,
-            interaction.guild.id,
-            {"music_default_volume": int(percent)},
-        )
-
-        await self.bot.embeds.success_interaction(
-            interaction,
-            "Default Volume Updated",
-            f"Default music volume is now `{percent}%` whenever I freshly join a voice channel.",
-            ephemeral=True,
-        )
-
     # No local error handler on purpose: a local handler that re-raises would
     # prevent the global handler in main.py from running at all (see the note
     # in cogs/info.py), losing both the user-facing error message and the
@@ -2245,8 +2184,13 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
     # transformer errors, and unexpected failures for every command here.
 
 
+# A select menu holds at most 25 options, so a longer list of playlists is paged.
+PICKER_PAGE_SIZE = 25
+
+
 class PlaylistPickerView(discord.ui.View):
-    """Select menu used by /playlist profile and /playlist liked to open one playlist."""
+    """Select menu used by /playlist profile and /playlist liked to open one
+    playlist, 25 to a page with Previous and Next once there are more."""
 
     def __init__(
         self,
@@ -2254,27 +2198,72 @@ class PlaylistPickerView(discord.ui.View):
         cog: "Music",
         viewer_id: int,
         entries: list[tuple[int, dict[str, Any]]],
+        lines: list[str] | None = None,
+        title: str = "Playlists",
         timeout: float = 60.0,
     ) -> None:
         super().__init__(timeout=timeout)
         self.cog = cog
         self.viewer_id = viewer_id
         self.entries = entries
+        self.lines = lines if lines is not None else [f"**{playlist['display_name']}**" for _, playlist in entries]
+        self.title = title
+        self.page = 0
         self.message: discord.Message | None = None
 
-        select = discord.ui.Select(
-            placeholder="Open a playlist...",
-            options=[
-                discord.SelectOption(
-                    label=playlist["display_name"][:100],
-                    description=f"{len(playlist['songs'])} song(s)"[:100],
-                    value=str(index),
-                )
-                for index, (_, playlist) in enumerate(entries)
-            ],
-        )
-        select.callback = self._on_select
-        self.add_item(select)
+        self.select = discord.ui.Select(placeholder="Open a playlist...")
+        self.select.callback = self._on_select
+        self.add_item(self.select)
+        self.previous_button: discord.ui.Button | None = None
+        self.next_button: discord.ui.Button | None = None
+        if len(entries) > PICKER_PAGE_SIZE:
+            self.previous_button = discord.ui.Button(label="Previous", style=discord.ButtonStyle.secondary)
+            self.next_button = discord.ui.Button(label="Next", style=discord.ButtonStyle.secondary)
+            self.previous_button.callback = self._previous
+            self.next_button.callback = self._next
+            self.add_item(self.previous_button)
+            self.add_item(self.next_button)
+        self._fill()
+
+    @property
+    def max_page(self) -> int:
+        return max(0, (len(self.entries) - 1) // PICKER_PAGE_SIZE)
+
+    def _page_range(self) -> range:
+        start = self.page * PICKER_PAGE_SIZE
+        return range(start, min(start + PICKER_PAGE_SIZE, len(self.entries)))
+
+    def _fill(self) -> None:
+        self.select.options = [
+            discord.SelectOption(
+                label=self.entries[index][1]["display_name"][:100],
+                description=f"{len(self.entries[index][1]['songs'])} song(s)"[:100],
+                value=str(index),
+            )
+            for index in self._page_range()
+        ]
+        if self.previous_button is not None and self.next_button is not None:
+            self.previous_button.disabled = self.page <= 0
+            self.next_button.disabled = self.page >= self.max_page
+
+    def build_embed(self) -> discord.Embed:
+        """The current page's lines, cut to fit an embed."""
+        shown = [self.lines[index][:150] for index in self._page_range()]
+        embed = self.cog.bot.embeds.info_embed(self.title[:256], "\n".join(shown)[:4096])
+        if self.max_page:
+            embed.set_footer(text=f"Page {self.page + 1} of {self.max_page + 1} ({len(self.entries)} playlists)")
+        return embed
+
+    async def _turn(self, interaction: discord.Interaction, step: int) -> None:
+        self.page = max(0, min(self.max_page, self.page + step))
+        self._fill()
+        await interaction.response.edit_message(embed=self.build_embed(), view=self)
+
+    async def _previous(self, interaction: discord.Interaction) -> None:
+        await self._turn(interaction, -1)
+
+    async def _next(self, interaction: discord.Interaction) -> None:
+        await self._turn(interaction, 1)
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.viewer_id:
@@ -2283,11 +2272,10 @@ class PlaylistPickerView(discord.ui.View):
         return True
 
     async def _on_select(self, interaction: discord.Interaction) -> None:
-        for item in self.children:
-            if isinstance(item, discord.ui.Select):
-                index = int(item.values[0])
-                break
-        else:
+        if not self.select.values:
+            return
+        index = int(self.select.values[0])
+        if not 0 <= index < len(self.entries):
             return
 
         owner_id, playlist = self.entries[index]
@@ -2317,11 +2305,58 @@ class PlaylistPickerView(discord.ui.View):
                 pass
 
 
+class PlaylistDeleteConfirmView(discord.ui.View):
+    """Delete or Cancel, for /playlist delete."""
+
+    def __init__(self, *, cog: "Music", owner_id: int, name: str, timeout: float = 60.0) -> None:
+        super().__init__(timeout=timeout)
+        self.cog = cog
+        self.owner_id = owner_id
+        self.name = name
+        self.message: discord.InteractionMessage | None = None
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return interaction.user.id == self.owner_id
+
+    def _close(self) -> None:
+        for item in self.children:
+            item.disabled = True
+        self.stop()
+
+    @discord.ui.button(label="Delete", style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        self._close()
+        try:
+            playlist = playlist_store.delete_playlist(self.cog.bot.storage_path, self.owner_id, self.name)
+        except PlaylistError as exc:
+            embed = self.cog.bot.embeds.error_embed("Could Not Delete Playlist", str(exc))
+        else:
+            embed = self.cog.bot.embeds.success_embed("Playlist Deleted", f"Deleted `{playlist['display_name']}`.")
+        await interaction.response.edit_message(embed=embed, view=None)
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        self._close()
+        await interaction.response.edit_message(
+            embed=self.cog.bot.embeds.info_embed("Kept", "Nothing was deleted."), view=None
+        )
+
+    async def on_timeout(self) -> None:
+        self._close()
+        if self.message is not None:
+            try:
+                await self.message.edit(
+                    embed=self.cog.bot.embeds.info_embed("Kept", "No answer, so nothing was deleted."), view=None
+                )
+            except discord.HTTPException:
+                pass
+
+
 class PlaylistGroup(app_commands.Group):
     """`/playlist ...` - personal song playlists, backed by utils/playlists.py (SQLite)."""
 
     def __init__(self, cog: Music) -> None:
-        super().__init__(name="playlist", description="Create and manage your personal song playlists.")
+        super().__init__(name="playlist", description="Your personal song playlists. They work anywhere, also in DMs.")
         self.cog = cog
 
     async def _ensure_allowed(self, interaction: discord.Interaction) -> bool:
@@ -2333,7 +2368,6 @@ class PlaylistGroup(app_commands.Group):
     @app_commands.command(name="create", description="Create a new playlist.")
     @app_commands.describe(name="Letters, numbers, underscores, and hyphens only (max 20 chars)")
     @app_commands.checks.cooldown(2, 20.0)
-    @app_commands.guild_only()
     async def create(self, interaction: discord.Interaction, name: str) -> None:
         if not await self._ensure_allowed(interaction):
             return
@@ -2350,24 +2384,32 @@ class PlaylistGroup(app_commands.Group):
     @app_commands.describe(name="Playlist to delete")
     @app_commands.autocomplete(name=own_playlist_autocomplete)
     @app_commands.checks.cooldown(2, 20.0)
-    @app_commands.guild_only()
     async def delete(self, interaction: discord.Interaction, name: str) -> None:
         if not await self._ensure_allowed(interaction):
             return
         try:
-            playlist = playlist_store.delete_playlist(self.cog.bot.storage_path, interaction.user.id, name)
+            playlist = playlist_store.get_playlist(self.cog.bot.storage_path, interaction.user.id, name)
         except PlaylistError as exc:
-            await self.cog.bot.embeds.error_interaction(interaction, "Could Not Delete Playlist", str(exc), ephemeral=True)
+            playlist, problem = None, str(exc)
+        else:
+            problem = f"You don't have a playlist named `{name}`."
+        if playlist is None:
+            await self.cog.bot.embeds.error_interaction(interaction, "Could Not Delete Playlist", problem, ephemeral=True)
             return
-        await self.cog.bot.embeds.success_interaction(
-            interaction, "Playlist Deleted", f"Deleted `{playlist['display_name']}`.", ephemeral=True
+        # Deleting cannot be undone, so it is asked first.
+        view = PlaylistDeleteConfirmView(cog=self.cog, owner_id=interaction.user.id, name=playlist["name"])
+        songs = len(playlist["songs"])
+        embed = self.cog.bot.embeds.warning_embed(
+            "Delete This Playlist?",
+            f"`{playlist['display_name']}` and its {songs} song(s) will be gone for good, likes included. This can't be undone.",
         )
+        await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+        view.message = await interaction.original_response()
 
     @app_commands.command(name="rename", description="Rename one of your playlists.")
     @app_commands.describe(name="Current playlist name", new_name="New name (letters, numbers, _ and - only)")
     @app_commands.autocomplete(name=own_playlist_autocomplete)
     @app_commands.checks.cooldown(2, 20.0)
-    @app_commands.guild_only()
     async def rename(self, interaction: discord.Interaction, name: str, new_name: str) -> None:
         if not await self._ensure_allowed(interaction):
             return
@@ -2384,7 +2426,6 @@ class PlaylistGroup(app_commands.Group):
     @app_commands.describe(name="Playlist to add to", songs="Comma-separated song names or links, e.g. 'song a, song b'")
     @app_commands.autocomplete(name=own_playlist_autocomplete)
     @app_commands.checks.cooldown(1, 30.0)
-    @app_commands.guild_only()
     async def add(self, interaction: discord.Interaction, name: str, songs: str) -> None:
         if not await self._ensure_allowed(interaction):
             return
@@ -2445,7 +2486,6 @@ class PlaylistGroup(app_commands.Group):
     @app_commands.describe(name="Playlist name", position="Position shown in /playlist view, starting at 1")
     @app_commands.autocomplete(name=own_playlist_autocomplete)
     @app_commands.checks.cooldown(2, 10.0)
-    @app_commands.guild_only()
     async def removesong(
         self,
         interaction: discord.Interaction,
@@ -2467,7 +2507,6 @@ class PlaylistGroup(app_commands.Group):
     @app_commands.describe(name="Playlist name")
     @app_commands.autocomplete(name=own_playlist_autocomplete)
     @app_commands.checks.cooldown(2, 10.0)
-    @app_commands.guild_only()
     async def shuffle(self, interaction: discord.Interaction, name: str) -> None:
         if not await self._ensure_allowed(interaction):
             return
@@ -2484,7 +2523,6 @@ class PlaylistGroup(app_commands.Group):
     @app_commands.describe(name="Playlist name", description="New description (max 200 characters)")
     @app_commands.autocomplete(name=own_playlist_autocomplete)
     @app_commands.checks.cooldown(2, 10.0)
-    @app_commands.guild_only()
     async def set_description(self, interaction: discord.Interaction, name: str, description: str) -> None:
         if not await self._ensure_allowed(interaction):
             return
@@ -2505,7 +2543,6 @@ class PlaylistGroup(app_commands.Group):
     ])
     @app_commands.autocomplete(name=own_playlist_autocomplete)
     @app_commands.checks.cooldown(2, 10.0)
-    @app_commands.guild_only()
     async def status(self, interaction: discord.Interaction, name: str, status: app_commands.Choice[str]) -> None:
         if not await self._ensure_allowed(interaction):
             return
@@ -2522,7 +2559,6 @@ class PlaylistGroup(app_commands.Group):
     @app_commands.describe(name="Playlist name", user="Whose playlist to view (defaults to you)")
     @app_commands.autocomplete(name=own_playlist_autocomplete)
     @app_commands.checks.cooldown(1, 10.0)
-    @app_commands.guild_only()
     async def view(self, interaction: discord.Interaction, name: str, user: discord.User | None = None) -> None:
         if not await self._ensure_allowed(interaction):
             return
@@ -2567,7 +2603,7 @@ class PlaylistGroup(app_commands.Group):
         try:
             added = await self.cog.connect_and_enqueue(interaction, tracks)
         except RuntimeError as exc:
-            await interaction.followup.send(embed=self.cog.bot.embeds.error_embed("Could Not Queue Playlist", str(exc)), ephemeral=True)
+            await self.cog.bot.embeds.error_after_public_defer(interaction, "Could Not Queue Playlist", str(exc))
             return
 
         await interaction.followup.send(
@@ -2579,7 +2615,6 @@ class PlaylistGroup(app_commands.Group):
     @app_commands.command(name="profile", description="List a user's public playlists.")
     @app_commands.describe(user="Whose playlists to list (defaults to you)")
     @app_commands.checks.cooldown(1, 10.0)
-    @app_commands.guild_only()
     async def profile(self, interaction: discord.Interaction, user: discord.User | None = None) -> None:
         if not await self._ensure_allowed(interaction):
             return
@@ -2597,16 +2632,16 @@ class PlaylistGroup(app_commands.Group):
             marker = "🔒" if playlist["status"] == "private" else "🌐"
             lines.append(f"{marker} **{playlist['display_name']}** — {len(playlist['songs'])} song(s), ❤️ {len(playlist['likes'])}")
 
-        embed = self.cog.bot.embeds.info_embed(f"{target.display_name}'s Playlists", "\n".join(lines))
         entries = [(target.id, playlist) for playlist in visible]
-        view = PlaylistPickerView(cog=self.cog, viewer_id=interaction.user.id, entries=entries)
-        await interaction.response.send_message(embed=embed, view=view)
+        view = PlaylistPickerView(
+            cog=self.cog, viewer_id=interaction.user.id, entries=entries, lines=lines, title=f"{target.display_name}'s Playlists"
+        )
+        await interaction.response.send_message(embed=view.build_embed(), view=view)
         view.message = await interaction.original_response()
 
     @app_commands.command(name="like", description="Like a public playlist.")
     @app_commands.describe(user="Playlist owner", name="Playlist name")
     @app_commands.checks.cooldown(1, 5.0)
-    @app_commands.guild_only()
     async def like(self, interaction: discord.Interaction, user: discord.User, name: str) -> None:
         if not await self._ensure_allowed(interaction):
             return
@@ -2624,7 +2659,6 @@ class PlaylistGroup(app_commands.Group):
     @app_commands.command(name="unlike", description="Remove your like from a playlist.")
     @app_commands.describe(user="Playlist owner", name="Playlist name")
     @app_commands.checks.cooldown(1, 5.0)
-    @app_commands.guild_only()
     async def unlike(self, interaction: discord.Interaction, user: discord.User, name: str) -> None:
         if not await self._ensure_allowed(interaction):
             return
@@ -2644,7 +2678,6 @@ class PlaylistGroup(app_commands.Group):
 
     @app_commands.command(name="liked", description="List playlists you've liked.")
     @app_commands.checks.cooldown(1, 10.0)
-    @app_commands.guild_only()
     async def liked(self, interaction: discord.Interaction) -> None:
         if not await self._ensure_allowed(interaction):
             return
@@ -2655,10 +2688,11 @@ class PlaylistGroup(app_commands.Group):
             return
 
         lines = [f"**{p['display_name']}** (owner <@{p['owner_id']}>) — {len(p['songs'])} song(s)" for p in liked_playlists]
-        embed = self.cog.bot.embeds.info_embed("Playlists You've Liked", "\n".join(lines))
         entries = [(p["owner_id"], p) for p in liked_playlists]
-        view = PlaylistPickerView(cog=self.cog, viewer_id=interaction.user.id, entries=entries)
-        await interaction.response.send_message(embed=embed, view=view)
+        view = PlaylistPickerView(
+            cog=self.cog, viewer_id=interaction.user.id, entries=entries, lines=lines, title="Playlists You've Liked"
+        )
+        await interaction.response.send_message(embed=view.build_embed(), view=view)
         view.message = await interaction.original_response()
 
     # No on_error override here on purpose: discord.py runs the tree-level

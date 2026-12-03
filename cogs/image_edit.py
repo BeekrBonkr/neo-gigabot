@@ -6,7 +6,7 @@ from discord.ext import commands
 from PIL import Image
 
 from utils import image_edit as ed
-from utils.imaging import VIDEO_MAX_FRAMES, apply_to_frames, compose_frames, encode_frames, fit_within, frame_budget, load_frames
+from utils.imaging import VIDEO_MAX_FRAMES, apply_to_frames, compose_frames, encode_frames, fit_within, frame_budget, load_frames, load_inputs
 
 SOURCE_HELP = {
     "attachment": "Optional image attachment.",
@@ -149,7 +149,7 @@ class ImageEdit(commands.GroupCog, group_name="edit", group_description="Resize,
 
         def work(image_bytes: bytes, filename: str, *more: bytes) -> tuple[bytes, str]:
             # a GIF or a video among them makes the collage a GIF, with every moving picture playing
-            pictures = [load_frames(data, max_edge=WORK_MAX_EDGE) for data in (image_bytes, *more)]
+            pictures = load_inputs((image_bytes, *more), max_edge=WORK_MAX_EDGE)  # one pixel budget for all of them
             if any(picture.animated for picture in pictures):
                 for picture in pictures:
                     picture.frames = [fit_within(frame, MOVING_MAX_EDGE) for frame in picture.frames]

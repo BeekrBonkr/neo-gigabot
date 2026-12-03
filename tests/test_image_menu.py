@@ -374,3 +374,20 @@ def test_quote_menu_quotes_the_clicked_message(storage):
         assert harness.sent == [] and "Command Disabled" in interaction.response.sent[0]["embed"].title
 
     run(storage, blocked)
+
+
+def test_the_picker_and_the_datamosh_panel_say_when_they_time_out(storage):
+    # audit UX-26
+    async def body(harness):
+        origin = FakeInteraction()
+        picker = EffectPicker(harness.cog, origin, message_with_image())
+        await picker.on_timeout()
+        assert origin.edited == 1 and all(item.disabled for item in picker.children)
+
+        command = harness.bot.tree.get_command("animate").get_command("datamosh")
+        panel = image_menu.MoshPanel(harness.cog, command, message_with_image(gif=True))
+        panel.origin = FakeInteraction()
+        await panel.on_timeout()
+        assert panel.origin.edited == 1 and all(item.disabled for item in panel.children)
+
+    run(storage, body)

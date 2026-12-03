@@ -198,8 +198,9 @@ def test_the_softban_notice_is_not_titled_kicked(server):
 
 def test_command_permission_defaults_match_their_runtime_checks():
     """Every command that checks a member permission is hidden by default from
-    people without it. /music admin subcommands and /suggestion channel are
-    the known exceptions (MOD-10), listed here so a new one shows up."""
+    people without it. The /music admin subcommands moved to /settings and
+    /suggestion channel checks its group's default (MOD-10, UX-53), so there
+    are no exceptions left: a new one shows up here."""
     from command_tree import real_tree
     from utils.checks import required_permissions
 
@@ -214,7 +215,7 @@ def test_command_permission_defaults_match_their_runtime_checks():
         granted = {name for name, on in default if on} if default is not None else set()
         if "administrator" not in granted and set(needed) - granted:
             mismatched.add(command.qualified_name)
-    assert mismatched == {"music autoplay", "music musicdefaultvolume", "music musicdj", "music musicdjrole", "music resetq", "suggestion channel"}
+    assert mismatched == set()
 
 
 # ---------------------------------------------------------------- automod and scam filtering

@@ -562,53 +562,58 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
         avatar = message.author.display_avatar.replace(size=512)
         avatar_bytes = await avatar.read()
 
-        with Image.open(io.BytesIO(avatar_bytes)) as avatar_image:
-            profile_pic = avatar_image.convert("RGBA").resize((400, 400), Image.LANCZOS)
-
-        vig = None
-        vig_path = self.assets_dir / "vig.png"
-        if vig_path.exists():
-            with Image.open(vig_path) as vig_image:
-                vig = vig_image.convert("RGBA").resize((400, 400), Image.LANCZOS)
-
-        if vig is not None:
-            img = Image.alpha_composite(profile_pic, vig)
-        else:
-            img = profile_pic
-
-        img = img.convert("RGB").filter(ImageFilter.GaussianBlur(radius=5)).convert("RGBA")
-
-        overlay = Image.new("RGBA", img.size, (0, 0, 0, 110))
-        img = Image.alpha_composite(img, overlay)
-
         author = message.author.display_name
-        max_width = int(img.width * 0.9)
 
-        def arrange(quoted: str) -> richtext.Layout:
-            body = richtext.RichText(f'"{quoted}"\n\n- {author}', content.images)
-            return richtext.layout(body, self.QUOTE_FONT, 23, max_width, gap=6)
+        def draw() -> tuple[bytes, str]:
+            # all the Pillow work, in a worker thread: it takes long enough to stall the bot
+            with Image.open(io.BytesIO(avatar_bytes)) as avatar_image:
+                profile_pic = avatar_image.convert("RGBA").resize((400, 400), Image.LANCZOS)
 
-        # Shrink toward a shorter quote until it fits in 11 lines. Cuts by whichever
-        # is bigger of 10 chars or 10% of what's left, so this converges quickly even
-        # from the full QUOTE_MAX_INPUT_LENGTH, and is capped to guarantee it always
-        # terminates rather than looping on a string that can't shrink further.
-        pieces = richtext.clusters(content.text)
-        arranged = arrange(content.text)
-        keep = len(pieces)
-        attempts = 0
-        while len(arranged.lines) > 11 and keep > 20 and attempts < QUOTE_MAX_SHRINK_ATTEMPTS:
-            attempts += 1
-            keep = max(20, keep - max(10, keep // 10))
-            arranged = arrange("".join(pieces[:keep]).rstrip() + "...")
+            vig = None
+            vig_path = self.assets_dir / "vig.png"
+            if vig_path.exists():
+                with Image.open(vig_path) as vig_image:
+                    vig = vig_image.convert("RGBA").resize((400, 400), Image.LANCZOS)
 
-        arranged.draw(
-            img, (img.width - max_width) // 2, img.height // 2 - arranged.height // 2, max_width,
-            fill=(255, 255, 255, 255), shadow=(2, (0, 0, 0, 255)),
-        )
+            if vig is not None:
+                img = Image.alpha_composite(profile_pic, vig)
+            else:
+                img = profile_pic
 
-        output = io.BytesIO()
-        img.save(output, "PNG")
-        return output.getvalue(), "quote.png"
+            img = img.convert("RGB").filter(ImageFilter.GaussianBlur(radius=5)).convert("RGBA")
+
+            overlay = Image.new("RGBA", img.size, (0, 0, 0, 110))
+            img = Image.alpha_composite(img, overlay)
+
+            max_width = int(img.width * 0.9)
+
+            def arrange(quoted: str) -> richtext.Layout:
+                body = richtext.RichText(f'"{quoted}"\n\n- {author}', content.images)
+                return richtext.layout(body, self.QUOTE_FONT, 23, max_width, gap=6)
+
+            # Shrink toward a shorter quote until it fits in 11 lines. Cuts by whichever
+            # is bigger of 10 chars or 10% of what's left, so this converges quickly even
+            # from the full QUOTE_MAX_INPUT_LENGTH, and is capped to guarantee it always
+            # terminates rather than looping on a string that can't shrink further.
+            pieces = richtext.clusters(content.text)
+            arranged = arrange(content.text)
+            keep = len(pieces)
+            attempts = 0
+            while len(arranged.lines) > 11 and keep > 20 and attempts < QUOTE_MAX_SHRINK_ATTEMPTS:
+                attempts += 1
+                keep = max(20, keep - max(10, keep // 10))
+                arranged = arrange("".join(pieces[:keep]).rstrip() + "...")
+
+            arranged.draw(
+                img, (img.width - max_width) // 2, img.height // 2 - arranged.height // 2, max_width,
+                fill=(255, 255, 255, 255), shadow=(2, (0, 0, 0, 255)),
+            )
+
+            output = io.BytesIO()
+            img.save(output, "PNG")
+            return output.getvalue(), "quote.png"
+
+        return await self.bot.image_tools.run_cpu_bound(draw)
 
     # ---------- slash commands ----------
 
@@ -881,9 +886,8 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
     ) -> None:
         if not await self.bot.image_tools.ensure_command_allowed(interaction, "swirl"):
             return
-        await self.bot.image_tools.note_heavy_command(interaction, "swirl")
-
         await self.bot.image_tools.defer(interaction)
+        await self.bot.image_tools.note_heavy_command(interaction, "swirl")  # after the defer: the reply window is short
         try:
             image_bytes, filename = await self.bot.image_tools.get_source_image(interaction, attachment, message_link)
 
@@ -918,9 +922,8 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
     ) -> None:
         if not await self.bot.image_tools.ensure_command_allowed(interaction, "shake"):
             return
-        await self.bot.image_tools.note_heavy_command(interaction, "shake")
-
         await self.bot.image_tools.defer(interaction)
+        await self.bot.image_tools.note_heavy_command(interaction, "shake")  # after the defer: the reply window is short
         try:
             image_bytes, filename = await self.bot.image_tools.get_source_image(interaction, attachment, message_link)
             output, out_name = await self._run_cpu_bound(lambda: self._shake_bytes(image_bytes, filename, speed))
@@ -975,9 +978,8 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
     ) -> None:
         if not await self.bot.image_tools.ensure_command_allowed(interaction, "deepfry"):
             return
-        await self.bot.image_tools.note_heavy_command(interaction, "deepfry")
-
         await self.bot.image_tools.defer(interaction)
+        await self.bot.image_tools.note_heavy_command(interaction, "deepfry")  # after the defer: the reply window is short
         try:
             image_bytes, filename = await self.bot.image_tools.get_source_image(interaction, attachment, message_link)
 
@@ -1350,7 +1352,7 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
             avatar = user.display_avatar.replace(size=1024)
             avatar_bytes = await avatar.read()
             filename = f"{user.name}.gif" if avatar.url.lower().endswith(".gif") else f"{user.name}.png"
-            file = discord.File(io.BytesIO(avatar_bytes), filename=filename)
+            file = discord.File(io.BytesIO(avatar_bytes), filename=filename, description=f"{user.display_name}'s profile picture"[:1024])
             embed = self.bot.embeds.info_embed("Profile Picture", f"{user.mention}'s avatar.")
             embed.set_image(url=f"attachment://{filename}")
             await interaction.followup.send(embed=embed, file=file)
@@ -1672,9 +1674,8 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
     ) -> None:
         if not await self.bot.image_tools.ensure_command_allowed(interaction, "facebox"):
             return
-        await self.bot.image_tools.note_heavy_command(interaction, "facebox")
-
         await self.bot.image_tools.defer(interaction)
+        await self.bot.image_tools.note_heavy_command(interaction, "facebox")  # after the defer: the reply window is short
         try:
             image_bytes, filename = await self.bot.image_tools.get_source_image(interaction, attachment, message_link)
 
@@ -1734,9 +1735,8 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
     ) -> None:
         if not await self.bot.image_tools.ensure_command_allowed(interaction, "blurfaces"):
             return
-        await self.bot.image_tools.note_heavy_command(interaction, "blurfaces")
-
         await self.bot.image_tools.defer(interaction)
+        await self.bot.image_tools.note_heavy_command(interaction, "blurfaces")  # after the defer: the reply window is short
         chosen_style = style.value if style else "pixelate"
         try:
             image_bytes, filename = await self.bot.image_tools.get_source_image(interaction, attachment, message_link)
@@ -1794,9 +1794,8 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
     ) -> None:
         if not await self.bot.image_tools.ensure_command_allowed(interaction, "facecrop"):
             return
-        await self.bot.image_tools.note_heavy_command(interaction, "facecrop")
-
         await self.bot.image_tools.defer(interaction)
+        await self.bot.image_tools.note_heavy_command(interaction, "facecrop")  # after the defer: the reply window is short
         try:
             image_bytes, filename = await self.bot.image_tools.get_source_image(interaction, attachment, message_link)
 
@@ -1852,9 +1851,8 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
     ) -> None:
         if not await self.bot.image_tools.ensure_command_allowed(interaction, "faceswap"):
             return
-        await self.bot.image_tools.note_heavy_command(interaction, "faceswap")
-
         await self.bot.image_tools.defer(interaction)
+        await self.bot.image_tools.note_heavy_command(interaction, "faceswap")  # after the defer: the reply window is short
         try:
             image_bytes, filename = await self.bot.image_tools.get_source_image(interaction, attachment, message_link)
 
@@ -1893,8 +1891,8 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
         """Run `effect(frame, boxes)` on every face in every frame and send the result."""
         if not await self.bot.image_tools.ensure_command_allowed(interaction, name):
             return
-        await self.bot.image_tools.note_heavy_command(interaction, name)
         await self.bot.image_tools.defer(interaction)
+        await self.bot.image_tools.note_heavy_command(interaction, name)  # after the defer: the reply window is short
         try:
             image_bytes, filename = await self.bot.image_tools.get_source_image(interaction, attachment, message_link)
             data, out_name = await self._run_cpu_bound(
@@ -1964,9 +1962,8 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
     ) -> None:
         if not await self.bot.image_tools.ensure_command_allowed(interaction, "googlyeyes"):
             return
-        await self.bot.image_tools.note_heavy_command(interaction, "googlyeyes")
-
         await self.bot.image_tools.defer(interaction)
+        await self.bot.image_tools.note_heavy_command(interaction, "googlyeyes")  # after the defer: the reply window is short
         try:
             image_bytes, filename = await self.bot.image_tools.get_source_image(interaction, attachment, message_link)
 
@@ -2014,9 +2011,8 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
     ) -> None:
         if not await self.bot.image_tools.ensure_command_allowed(interaction, "contentaware"):
             return
-        await self.bot.image_tools.note_heavy_command(interaction, "contentaware")
-
         await self.bot.image_tools.defer(interaction)
+        await self.bot.image_tools.note_heavy_command(interaction, "contentaware")  # after the defer: the reply window is short
         try:
             image_bytes, filename = await self.bot.image_tools.get_source_image(interaction, attachment, message_link)
 
