@@ -2307,6 +2307,53 @@ class PlaylistPickerView(discord.ui.View):
                 pass
 
 
+class PlaylistDeleteConfirmView(discord.ui.View):
+    """Delete or Cancel, for /playlist delete."""
+
+    def __init__(self, *, cog: "Music", owner_id: int, name: str, timeout: float = 60.0) -> None:
+        super().__init__(timeout=timeout)
+        self.cog = cog
+        self.owner_id = owner_id
+        self.name = name
+        self.message: discord.InteractionMessage | None = None
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return interaction.user.id == self.owner_id
+
+    def _close(self) -> None:
+        for item in self.children:
+            item.disabled = True
+        self.stop()
+
+    @discord.ui.button(label="Delete", style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        self._close()
+        try:
+            playlist = playlist_store.delete_playlist(self.cog.bot.storage_path, self.owner_id, self.name)
+        except PlaylistError as exc:
+            embed = self.cog.bot.embeds.error_embed("Could Not Delete Playlist", str(exc))
+        else:
+            embed = self.cog.bot.embeds.success_embed("Playlist Deleted", f"Deleted `{playlist['display_name']}`.")
+        await interaction.response.edit_message(embed=embed, view=None)
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        self._close()
+        await interaction.response.edit_message(
+            embed=self.cog.bot.embeds.info_embed("Kept", "Nothing was deleted."), view=None
+        )
+
+    async def on_timeout(self) -> None:
+        self._close()
+        if self.message is not None:
+            try:
+                await self.message.edit(
+                    embed=self.cog.bot.embeds.info_embed("Kept", "No answer, so nothing was deleted."), view=None
+                )
+            except discord.HTTPException:
+                pass
+
+
 class PlaylistGroup(app_commands.Group):
     """`/playlist ...` - personal song playlists, backed by utils/playlists.py (SQLite)."""
 
@@ -2343,13 +2390,23 @@ class PlaylistGroup(app_commands.Group):
         if not await self._ensure_allowed(interaction):
             return
         try:
-            playlist = playlist_store.delete_playlist(self.cog.bot.storage_path, interaction.user.id, name)
+            playlist = playlist_store.get_playlist(self.cog.bot.storage_path, interaction.user.id, name)
         except PlaylistError as exc:
-            await self.cog.bot.embeds.error_interaction(interaction, "Could Not Delete Playlist", str(exc), ephemeral=True)
+            playlist, problem = None, str(exc)
+        else:
+            problem = f"You don't have a playlist named `{name}`."
+        if playlist is None:
+            await self.cog.bot.embeds.error_interaction(interaction, "Could Not Delete Playlist", problem, ephemeral=True)
             return
-        await self.cog.bot.embeds.success_interaction(
-            interaction, "Playlist Deleted", f"Deleted `{playlist['display_name']}`.", ephemeral=True
+        # Deleting cannot be undone, so it is asked first.
+        view = PlaylistDeleteConfirmView(cog=self.cog, owner_id=interaction.user.id, name=playlist["name"])
+        songs = len(playlist["songs"])
+        embed = self.cog.bot.embeds.warning_embed(
+            "Delete This Playlist?",
+            f"`{playlist['display_name']}` and its {songs} song(s) will be gone for good, likes included. This can't be undone.",
         )
+        await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+        view.message = await interaction.original_response()
 
     @app_commands.command(name="rename", description="Rename one of your playlists.")
     @app_commands.describe(name="Current playlist name", new_name="New name (letters, numbers, _ and - only)")

@@ -703,3 +703,35 @@ def test_music_clear_is_for_whoever_may_stop_the_music():
     member.user.guild_permissions = SimpleNamespace(manage_guild=False)
     asyncio.run(Music.clear.callback(cog, member))
     assert seen == [True] and cog.bot.embeds.sent[-1][0] == "error"
+
+
+def test_playlist_delete_asks_first_and_only_deletes_on_confirm(storage):
+    from cogs.music import PlaylistDeleteConfirmView
+
+    store.create_playlist(storage, 1, "mine")
+    cog = music_cog(storage)
+    group = PlaylistGroup(cog)
+
+    async def allowed(_interaction):
+        return True, None
+
+    cog.ensure_bot_channel_allowed = allowed
+
+    async def go():
+        interaction = make_interaction(1)
+        await PlaylistGroup.delete.callback(group, interaction, "mine")
+        sent = interaction.log[-1]
+        assert sent[0] == "send_message" and sent[1]["ephemeral"] is True
+        view = sent[1]["view"]
+        assert isinstance(view, PlaylistDeleteConfirmView)
+        assert store.get_playlist(storage, 1, "mine") is not None  # nothing yet
+        await view.cancel.callback(make_interaction(1))
+        assert store.get_playlist(storage, 1, "mine") is not None
+
+        again = make_interaction(1)
+        await PlaylistGroup.delete.callback(group, again, "mine")
+        view = again.log[-1][1]["view"]
+        await view.confirm.callback(make_interaction(1))
+        assert store.get_playlist(storage, 1, "mine") is None
+
+    asyncio.run(go())
