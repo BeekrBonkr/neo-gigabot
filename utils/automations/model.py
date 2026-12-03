@@ -430,7 +430,7 @@ def _clean_value(spec: dict[str, Any], raw: Any, where: str) -> Any:
         return [c for c in spec["choices"] if c in picked]
     if kind in ("channel", "role"):
         text = str(raw).strip()
-        if not is_digits(text):
+        if not is_digits(text) or int(text) == 0:
             raise RuleError(f"{label}: choose one.", where=where)
         return text
     if kind in ("channels", "roles"):

@@ -75,7 +75,9 @@ def test_a_rule_is_normalized_and_bad_rules_say_where_they_are_wrong():
         (rule("member_join", steps=[{"type": "reply", "options": {"content": "x"}}]), "s1.@message"),
         (rule(options={"match": "regex", "text": "(unclosed"}), "trigger.text"),
         (rule(conditions=[{"type": "has_role", "options": {}}]), "c1.roles"),
-        (rule("member_join", cooldown={"scope": "channel", "seconds": 60}), "cooldown"),
+        (rule("member_join", cooldown={"scope": "channel", "seconds": 60},
+              steps=[{"type": "send_message", "options": {"channel": "70", "content": "x"}}]), "cooldown"),
+        (rule("member_join"), "s1.channel"),  # a join happens in no channel, so the message needs one
         (rule(steps=[{"type": "add_role", "options": {"role": "abc"}}]), "s1.role"),
         (rule(steps=[{"type": "send_message", "options": {"content": "x"}}] * 61), None),
         (rule(conditions=[{"type": "time_between", "options": {"start": 5, "end": 5}}]), "c1.start"),

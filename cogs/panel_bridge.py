@@ -2020,51 +2020,8 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         admin = self._rr_admin(guild, self._user_id(request, str(body.get("user_id", ""))))
         action = str(body.get("action", ""))
         if action == "add":
-            kind = str(body.get("kind") or "message")
-            spec = schedule_store.ACTIONS.get(kind)
-            if spec is None:
-                raise BridgeError(400, "Unknown action.")
-            options = body.get("options") if isinstance(body.get("options"), dict) else {}
-            content = str(body.get("content", ""))
-            channel = None
-            if spec["channel"]:
-                channel_raw = str(body.get("channel_id", ""))
-                channel = guild.get_channel(int(channel_raw)) if is_digits(channel_raw) else None
-                if channel is None or not hasattr(channel, "send"):
-                    raise BridgeError(400, "Choose a channel.")
-                permissions = channel.permissions_for(guild.me) if guild.me else discord.Permissions.none()
-                needed = {"message": (), "lock": ("manage_roles",), "unlock": ("manage_roles",), "slowmode": ("manage_channels",),
-                          "purge": ("manage_messages", "read_message_history")}[kind]
-                if kind == "message" or content.strip():
-                    needed += ("send_messages",)
-                missing = [name.replace("_", " ") for name in ("view_channel", *needed) if not getattr(permissions, name)]
-                if missing:
-                    raise BridgeError(409, f"The bot is missing permissions in #{channel.name}: {', '.join(missing)}.")
-            else:
-                try:
-                    cleaned = schedule_store.clean_options(kind, options)
-                except schedule_store.ScheduleError as exc:
-                    raise BridgeError(400, str(exc)) from exc
-                role = guild.get_role(cleaned["role_id"])
-                if role is None:
-                    raise BridgeError(400, "Choose a role.")
-                problem = self._rr_role_problem(guild, role, admin)
-                if problem:
-                    raise BridgeError(409, problem)
-                if guild.get_member(cleaned["user_id"]) is None:
-                    raise BridgeError(404, "That user ID isn't a member of this server.")
-            run_at = schedule_store.parse_utc(str(body.get("run_at", "")))
-            interval = str(body.get("interval_minutes", "0"))
-            if run_at is None or not is_digits(interval):
-                raise BridgeError(400, "Choose when to post it.")
-            try:
-                pings = bool(channel) and channel.permissions_for(admin).send_messages and channel.permissions_for(admin).mention_everyone
-                entry = schedule_store.add(self.storage, guild.id, channel.id if channel else 0, content, run_at, int(interval), admin.id,
-                                           action=kind, options=options, pings=pings)
-            except schedule_store.ScheduleError as exc:
-                raise BridgeError(400, str(exc)) from exc
-            where = f" in #{channel.name}" if channel else ""
-            return web.json_response({"ok": True, "detail": f"Scheduled: {spec['label'].lower()}{where}", "id": entry["id"]})
+            # /schedule became the "On a schedule" automation event (owner decision 2026-12-03)
+            raise BridgeError(410, "Scheduled actions are now automations: start one with the \"On a schedule\" event.")
         if action == "remove":
             raw = str(body.get("id", ""))
             removed = schedule_store.remove(self.storage, guild.id, int(raw)) if is_digits(raw) else None

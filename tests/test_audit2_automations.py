@@ -59,7 +59,7 @@ def test_non_matching_messages_use_up_the_servers_hourly_runs(storage):
     executor = FakeExecutor()
     engine = make_engine(storage, executor, clock=clock)
     store.save(storage, 1, "Keyword reply", fails_condition_rule(), 5)
-    store.save(storage, 1, "Join role", rule("member_join", steps=[send("welcome")]), 5)
+    store.save(storage, 1, "Join role", rule("member_join", steps=[send("welcome", channel="70")]), 5)
     for n in range(model.LIMITS["runs_per_hour_guild"]):
         clock.t += 2.5  # about 24 a minute: never trips the per-automation pause
         asyncio.run(engine.process(event(content="chat", member_id=n)))

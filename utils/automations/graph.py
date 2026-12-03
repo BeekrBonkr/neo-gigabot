@@ -647,6 +647,10 @@ def _check_node(node: dict[str, Any], raw: dict[str, Any], spec: dict[str, Any],
         problems.add(f"\"{spec['label']}\" can't come before a command runs: there is only a moment to decide. "
                      "Use Block the command, If, Stop and variables here, and a \"A command was used\" automation "
                      "(it sees blocked commands too) for the rest.", node_id)
+    # A channel left empty means the event's own; some events don't happen in one (a join, a schedule).
+    if (kind_of(node_type) == "block" and node_type != "run_command" and "channel" not in have and "channel" not in wired
+            and not options.get("channel") and any(f["key"] == "channel" and f["kind"] == "channel" for f in spec["fields"])):
+        problems.add("Choose a channel: this event doesn't happen in one.", node_id, "channel")
     if options.get("scope") == "member" and "member" not in have:
         problems.add("This trigger has no member to keep a value for.", node_id, "scope")
     if node_type in ("send_message", "reply", "dm_member") and not (

@@ -12,8 +12,8 @@ from test_automations_engine import NOW, FakeExecutor, event, make_engine, rule,
 from utils.automations import graph, model, store
 
 
-def send(text):
-    return {"type": "send_message", "options": {"content": text}}
+def send(text, **extra):
+    return {"type": "send_message", "options": {"content": text, **extra}}
 
 
 def test_if_otherwise_picks_a_branch_and_branches_are_checked():
@@ -177,9 +177,9 @@ def test_only_migrated_join_automations_skip_the_rate_limits(storage):
 
     executor = FakeExecutor()
     engine = make_engine(storage, executor)
-    migrated = store.save(storage, 1, "Auto roles (from /autorole)", rule("member_join", steps=[send("migrated")]), 5)
+    migrated = store.save(storage, 1, "Auto roles (from /autorole)", rule("member_join", steps=[send("migrated", channel="70")]), 5)
     store.set_limit_exempt(storage, 1, migrated["id"])
-    built = store.save(storage, 1, "Hand-built join", rule("member_join", steps=[send("built")]), 5)
+    built = store.save(storage, 1, "Hand-built join", rule("member_join", steps=[send("built", channel="70")]), 5)
     for member in range(200):
         asyncio.run(engine.process(event("member_join", member_id=1000 + member)))
     sent = [text for _, text in executor.done]
@@ -190,7 +190,7 @@ def test_only_migrated_join_automations_skip_the_rate_limits(storage):
     assert sent.count("built") == model.LIMITS["actions_per_minute_guild"] and store.get(storage, 1, built["id"])["active"]
     assert store.get(storage, 1, built["id"])["paused_reason"] == "" and len(engine.limits.guild_runs[1]) == 200
     # Saving it again (as the website or Discord would) keeps the mark.
-    resaved = store.save(storage, 1, "Auto roles (from /autorole)", rule("member_join", steps=[send("edited")]), 5, migrated["id"])
+    resaved = store.save(storage, 1, "Auto roles (from /autorole)", rule("member_join", steps=[send("edited", channel="70")]), 5, migrated["id"])
     assert resaved["limit_exempt"] is True and store.get(storage, 1, built["id"])["limit_exempt"] is False
     # Only straight from a join: what it chains into, or another trigger, is limited as usual.
     exempt = store.get(storage, 1, migrated["id"])

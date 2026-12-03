@@ -96,7 +96,7 @@ def test_what_a_block_gave_can_be_wired_into_a_later_one(storage):
 
     executor = Sending()
     engine = make_engine(storage, executor)
-    rule2 = g([{"id": "s", **send("hello")}, {"id": "r", "type": "react", "options": {"emoji": "👀"}}],
+    rule2 = g([{"id": "s", **send("hello", channel="70")}, {"id": "r", "type": "react", "options": {"emoji": "👀"}}],
               [flow("trigger", "s"), flow("s", "r"), data("s", "sent", "r", "@message")], trigger="member_join")
     cleaned = model.validate_rule(rule2)  # a join has no message of its own, but one is wired in
     store.save(storage, 1, "React to my own message", cleaned, 5)

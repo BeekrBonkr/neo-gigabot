@@ -448,36 +448,6 @@ def test_a_join_automation_cannot_give_every_newcomer_a_moderation_role(storage)
 
 # ---------------------------------------------------------------- schedules, stickies, starboard
 
-def test_scheduled_pings_need_the_creators_mention_everyone_permission(storage):
-    from cogs.schedules import Schedules
-
-    sent = []
-
-    class Channel:
-        id, mention = 7, "<#7>"
-
-        def permissions_for(self, member):
-            return discord.Permissions(send_messages=True, mention_everyone=False)
-
-        async def send(self, content, allowed_mentions=None):
-            sent.append(allowed_mentions)
-
-    channel = Channel()
-    guild = NS(id=1, get_channel=lambda cid: channel if cid == 7 else None)
-    replies = []
-
-    async def reply(interaction, title, text, ephemeral=False):
-        replies.append(title)
-
-    cog = Schedules(NS(storage_path=storage, get_guild=lambda gid: guild, embeds=NS(success_interaction=reply, error_interaction=reply),
-                       config=NS(website_url="")))
-    update_guild_settings(storage, 1, {"schedules_enabled": True})
-    interaction = NS(guild=guild, user=NS(id=10))
-    asyncio.run(Schedules.add.callback(cog, interaction, channel, "@everyone free stuff", "1m"))
-    asyncio.run(cog.run_due(datetime.now(timezone.utc) + timedelta(minutes=5)))
-    assert not sent or not sent[0].everyone
-
-
 def test_two_queued_sticky_reposts_leave_a_single_copy(storage):
     from cogs.stickies import Stickies
 
