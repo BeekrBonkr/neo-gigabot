@@ -152,7 +152,7 @@ TRIGGERS: dict[str, dict[str, Any]] = {
     },
     "signal_received": {
         "label": "A signal is fired", "group": "Automations", "provides": ["signal", "member", "channel"],
-        "fields": [field("signal", "Signal name", "name", required=True, help="Another automation fires it with a \"Fire a signal\" step.")],
+        "fields": [field("signal", "Signal name", "name", required=True, help="Another automation sends it with a \"Broadcast\" block.")],
     },
     "command_before": {
         "label": "A command is about to run", "group": "Commands", "provides": ["member", "channel", "command", "block"],

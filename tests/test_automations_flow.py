@@ -118,7 +118,7 @@ def test_running_another_automation_and_signals_go_one_level_deeper(storage):
     results = asyncio.run(engine.process(event(content="three warnings")))
     assert [text for _, text in executor.done] == ["punished Sam", "escalated: three warnings"]
     steps = results[0]["detail"]["steps"]
-    assert steps[0]["result"] == "Ran Punish: ok" and steps[1]["result"] == "Fired escalate: 1 of 1 listening automation ran"
+    assert steps[0]["result"] == "Ran Punish: ok" and steps[1]["result"] == "Broadcast escalate: 1 of 1 listening automation ran"
 
 
 def test_a_signal_loop_stops_at_the_depth_limit(storage):

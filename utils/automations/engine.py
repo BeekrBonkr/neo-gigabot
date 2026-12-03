@@ -744,10 +744,10 @@ async def _flow_run(engine: Engine, step, automation, event, results, dry, rest,
 
 async def _flow_signal(engine: Engine, step, automation, event, results, dry, rest, text) -> None:
     name, value = step["options"]["signal"], _MENTION.sub("@\u200b\\1", text(step["options"].get("value") or ""))
-    label = "Fire a signal"
+    label = model.STEPS["fire_signal"]["label"]
     listeners = [a for a in store.listening(engine.storage_path, event.guild_id, "signal_received") if a["rule"]["trigger"]["options"].get("signal") == name]
     if dry:
-        results.append({"type": "fire_signal", "label": label, "ok": True, "result": f"Would fire {name}, which {len(listeners)} automation{'s' if len(listeners) != 1 else ''} listen{'s' if len(listeners) == 1 else ''} for"})
+        results.append({"type": "fire_signal", "label": label, "ok": True, "result": f"Would broadcast {name}, which {len(listeners)} automation{'s' if len(listeners) != 1 else ''} listen{'s' if len(listeners) == 1 else ''} for"})
         return
     if event.depth + 1 >= model.LIMITS["chain_depth"]:
         results.append({"type": "fire_signal", "label": label, "ok": False, "result": f"Stopped: automations started each other {model.LIMITS['chain_depth']} levels deep."})
@@ -755,7 +755,7 @@ async def _flow_signal(engine: Engine, step, automation, event, results, dry, re
     child = _child(event, "signal_received", {"signal.name": name, "signal.value": value}, {"signal": name}, summary=f"Signal {name} from {automation['name']}")
     outcomes = await engine.process(child)
     ran = sum(1 for o in outcomes if o["status"] in ("ok", "waiting"))
-    results.append({"type": "fire_signal", "label": label, "ok": True, "result": f"Fired {name}: {ran} of {len(listeners)} listening automation{'s' if len(listeners) != 1 else ''} ran"})
+    results.append({"type": "fire_signal", "label": label, "ok": True, "result": f"Broadcast {name}: {ran} of {len(listeners)} listening automation{'s' if len(listeners) != 1 else ''} ran"})
 
 
 def _typed(value: str, kind: str | None) -> str:
