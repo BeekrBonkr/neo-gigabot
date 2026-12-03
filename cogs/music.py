@@ -796,6 +796,8 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
         outside voice can't kill everyone else's music. When the bot isn't
         connected there's no live playback to protect and each command's own
         "nothing playing" path answers."""
+        if home_guild(interaction) is None:  # the bot's DMs, or a server without the bot
+            return False, "Music only works in a server that has the bot."
         allowed, reason = await self.ensure_bot_channel_allowed(interaction)
         if not allowed:
             return allowed, reason

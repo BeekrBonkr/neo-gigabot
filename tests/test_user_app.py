@@ -130,11 +130,22 @@ def test_gate():
     for name in ("music play", "playlist play", "image text quote", "insult", "owner restart"):
         assert allowed(MEMBER, name, guild_id=FOREIGN) == (False, ["Server Only"]), name
         assert allowed(MEMBER, name, private=True) == (False, ["Server Only"]), name
-        assert allowed(MEMBER, name) == (True, []), name  # the bot's DMs work as they always have
+    # the bot's DMs work as they always have, apart from what needs a server
+    for name in ("image text quote", "insult", "owner restart", "playlist view", "help"):
+        assert allowed(MEMBER, name) == (True, []), name
+    for name in ("music play", "music queue", "playlist play"):
+        assert allowed(MEMBER, name) == (False, ["Server Only"]), name
 
     bot = make_bot()
     asyncio.run(user_app.gate(bot, interaction(STRANGER, guild_id=FOREIGN), command("ping")))
     assert "discord.com/oauth2/authorize?client_id=77" in bot.embeds.sent[0][1] and "Neo-GigaBot" in bot.embeds.sent[0][1]
+
+
+def test_a_subcommand_marked_guild_only_is_refused_in_the_bots_dms():
+    group = app_commands.Group(name="things", description="d")
+    marked = types.SimpleNamespace(qualified_name="things stuff", guild_only=True, parent=group)
+    unmarked = types.SimpleNamespace(qualified_name="things other", guild_only=False, parent=group)
+    assert user_app.needs_server(marked) and not user_app.needs_server(unmarked)
 
 
 def test_a_member_list_that_is_not_loaded_is_asked_about():

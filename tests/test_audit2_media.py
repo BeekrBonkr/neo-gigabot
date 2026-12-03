@@ -159,7 +159,6 @@ def test_someone_elses_private_playlist_cannot_be_viewed_or_liked(storage):
 
 # ---------- music ----------
 
-@pytest.mark.xfail(strict=True, reason="MED-2: /music commands crash in the bot's own DMs (guild assumed)")
 def test_music_commands_in_the_bots_dms_refuse_instead_of_crashing():
     # utils/user_app.gate lets every command through in the bot's DMs, and the
     # subcommands' @guild_only() is not sent to Discord nor checked locally.

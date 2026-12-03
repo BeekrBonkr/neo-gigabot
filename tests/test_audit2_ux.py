@@ -164,7 +164,6 @@ def test_tag_delete_asks_first(storage, server):
 
 # ---------- the bot's DMs and the personal app ----------
 
-@pytest.mark.xfail(strict=True, reason="UX-22: in the bot's DMs /music play passes the gate and then fails on interaction.guild (None)")
 def test_server_only_music_commands_are_refused_in_the_bots_dms():
     from test_user_app import MEMBER, command, interaction
     from test_user_app import make_bot as app_bot
