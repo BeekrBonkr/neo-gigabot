@@ -16,7 +16,7 @@ QUOTE_MENU_NAME = "Quote Message"
 QUOTE_COMMAND = "image text quote"  # the slash command the quote menu stands in for
 MOSH_MENU_NAME = "Datamosh"
 MOSH_COMMAND = "animate datamosh"  # the slash command the datamosh panel runs
-MOSH_PANEL_TIMEOUT_SECONDS = 900  # as long as Discord lets the panel be redrawn
+MOSH_PANEL_TIMEOUT_SECONDS = 840  # a little under the 15 minutes Discord lets the panel be redrawn, so it can say it closed
 # The panel's two forms: a form holds five fields, and these are the numbers the command takes.
 MOSH_FORMS = (("Amounts", ("melt", "every", "skip", "shuffle", "blockiness")), ("Range and seed", ("start", "end", "seed")))
 MAX_SELECT_OPTIONS = 25  # Discord's cap on one dropdown
@@ -246,6 +246,18 @@ class EffectPicker(discord.ui.View):
         except discord.HTTPException:
             pass
 
+    async def on_timeout(self) -> None:
+        """Grey out the list and say why, instead of leaving it looking live."""
+        for item in self.children:
+            item.disabled = True
+        embed = self.cog.bot.embeds.info_embed(
+            MENU_NAME, "This list timed out. Right-click the message and pick Apps, then Edit Image, to start again."
+        )
+        try:
+            await self.origin.edit_original_response(embed=embed, view=self)
+        except discord.HTTPException:
+            pass
+
     async def on_error(self, interaction: discord.Interaction, error: Exception, item: discord.ui.Item) -> None:
         log.exception("Edit Image picker failed", exc_info=error)
 
@@ -313,6 +325,7 @@ class MoshPanel(discord.ui.View):
     def __init__(self, cog: ImageMenu, command: app_commands.Command, target: discord.Message) -> None:
         super().__init__(timeout=MOSH_PANEL_TIMEOUT_SECONDS)
         self.cog, self.command, self.target = cog, command, target
+        self.origin: discord.Interaction | None = None  # the menu click whose reply the panel is, to redraw it on timeout
         self.parameters = {parameter.name: parameter for parameter in command.parameters}
         self.values: dict[str, object] = {}  # only what has been changed; the command fills in the rest
         choices = [parameter for parameter in command.parameters if parameter.choices]
@@ -374,6 +387,20 @@ class MoshPanel(discord.ui.View):
             return
         await self.cog.run_effect(interaction, self.command, self.target, dict(self.values))
 
+    async def on_timeout(self) -> None:
+        """Grey out the panel and say why, instead of leaving it looking live."""
+        for item in self.children:
+            item.disabled = True
+        if self.origin is None:
+            return
+        embed = self.cog.bot.embeds.info_embed(
+            MOSH_MENU_NAME, "This panel timed out. Right-click the message and pick Apps, then Datamosh, to open a new one."
+        )
+        try:
+            await self.origin.edit_original_response(embed=embed, view=self)
+        except discord.HTTPException:
+            pass
+
     async def on_error(self, interaction: discord.Interaction, error: Exception, item: discord.ui.Item) -> None:
         log.exception("Datamosh panel failed", exc_info=error)
 
@@ -416,6 +443,7 @@ class ImageMenu(commands.Cog):
         if not await self.bot.command_gate(interaction, command.qualified_name):
             return
         panel = MoshPanel(self, command, message)
+        panel.origin = interaction
         await interaction.response.send_message(embed=panel.embed(), view=panel, ephemeral=True)
 
     async def quote_message(self, interaction: discord.Interaction, message: discord.Message) -> None:
@@ -459,6 +487,7 @@ class ImageMenu(commands.Cog):
             # more settings than a form holds: the list turns into the datamosh panel
             picker.stop()
             panel = MoshPanel(self, command, picker.target)
+            panel.origin = picker.origin  # the panel takes the list's place in the same reply
             await interaction.response.edit_message(embed=panel.embed(), view=panel)
             return
         parameters = form_parameters(command)

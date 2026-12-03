@@ -181,7 +181,6 @@ def test_help_works_as_a_personal_app():
 
 # ---------- image panels ----------
 
-@pytest.mark.xfail(strict=True, reason="UX-26: Edit Image and Datamosh panels keep live-looking buttons after they time out")
 def test_image_panels_disable_themselves_on_timeout():
     from cogs.image_menu import EffectPicker, MoshPanel
 
