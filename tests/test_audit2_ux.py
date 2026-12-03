@@ -326,3 +326,129 @@ def test_greeting_no_longer_claims_settings_does_everything():
     cog.bot.config.website_url = "https://example.test"
     text = cog._intro_text(guild, dm=True)
     assert "does the same" not in text and "automations, forms" in text
+
+
+class _ModalResponse:
+    """A response that keeps what was sent, edited and opened."""
+
+    def __init__(self):
+        self.sent, self.edited, self.modals, self._done = [], [], [], False
+
+    def is_done(self):
+        return self._done
+
+    async def send_message(self, content=None, **kwargs):
+        self._done = True
+        self.sent.append((content, kwargs))
+
+    async def edit_message(self, **kwargs):
+        self._done = True
+        self.edited.append(kwargs)
+
+    async def send_modal(self, modal):
+        self._done = True
+        self.modals.append(modal)
+
+
+def _press():
+    return NS(response=_ModalResponse(), user=NS(id=11), message=None)
+
+
+def test_greeting_modals_list_every_placeholder(storage):
+    """UX-27: the join and leave forms name every placeholder the greeting fills in."""
+    view = _dashboard(storage, "welcome")
+    for opener in (view._on_edit_join_message, view._on_edit_leave_message):
+        interaction = _press()
+        asyncio.run(opener(interaction))
+        label = interaction.response.modals[0].children[0]
+        assert isinstance(label, discord.ui.Label) and label.text in ("Join message", "Leave message")
+        assert all(p in label.description for p in ("{mention}", "{user}", "{name}", "{server}", "{count}"))
+
+
+def test_settings_modals_keep_what_was_typed_after_an_error(storage):
+    """UX-27: a refused value comes back with a Try Again button that reopens the form with the typed text in it."""
+    from cogs.settings import StarboardThresholdModal, WarnEscalationModal
+    from utils.settings import get_guild_settings
+
+    view = _dashboard(storage, "music")
+    interaction = _press()
+    asyncio.run(view._on_edit_default_volume(interaction))
+    modal = interaction.response.modals[0]
+    modal.field._value = "150"
+    submit = _press()
+    asyncio.run(modal.on_submit(submit))
+    error, kwargs = submit.response.sent[0]
+    assert "between 0 and 100" in error and kwargs["ephemeral"] is True
+    retry = _press()
+    asyncio.run(kwargs["view"].children[0].callback(retry))
+    again = retry.response.modals[0]
+    assert again.field.default == "150" and again.title == "Default Volume" and again.key == "music_default_volume"
+    assert get_guild_settings(storage, 42)["music_default_volume"] == 50
+
+    warn = WarnEscalationModal(view, 3, "1h", 0)
+    warn.threshold_input._value, warn.duration_input._value, warn.window_input._value = "5", "soon", "30"
+    submit = _press()
+    asyncio.run(warn.on_submit(submit))
+    retry = _press()
+    asyncio.run(submit.response.sent[0][1]["view"].children[0].callback(retry))
+    again = retry.response.modals[0]
+    assert (again.threshold_input.default, again.duration_input.default, again.window_input.default) == ("5", "soon", "30")
+
+    stars = StarboardThresholdModal(view, 3)
+    stars.threshold_input._value = "zero"
+    submit = _press()
+    asyncio.run(stars.on_submit(submit))
+    retry = _press()
+    asyncio.run(submit.response.sent[0][1]["view"].children[0].callback(retry))
+    assert retry.response.modals[0].threshold_input.default == "zero"
+
+
+def test_a_fixed_value_from_try_again_updates_the_panel(storage):
+    from utils.settings import get_guild_settings
+
+    view = _dashboard(storage, "music")
+    panel_edits = []
+
+    async def edit(**kwargs):
+        panel_edits.append(kwargs)
+
+    view.message = NS(id=1, edit=edit)
+    interaction = _press()
+    asyncio.run(view._on_edit_default_volume(interaction))
+    modal = interaction.response.modals[0]
+    modal.field._value = "80"
+    submit = _press()
+    submit.message = NS(id=2)              # sent from the error message's Try Again button
+    asyncio.run(modal.on_submit(submit))
+    assert get_guild_settings(storage, 42)["music_default_volume"] == 80
+    assert panel_edits and "Saved" in submit.response.edited[0]["content"]
+
+
+def test_settings_reset_says_so_and_labels_read_clearly(storage):
+    from cogs.image_menu import EffectForm, readable_name
+    from utils.settings import get_guild_settings, update_guild_settings
+
+    update_guild_settings(storage, 42, {"listen_to_bots": True})
+    view = _dashboard(storage, "general")
+    view._confirming_reset = True
+    interaction = _press()
+    asyncio.run(view._on_confirm_reset(interaction))
+    embed = interaction.response.edited[0]["embed"]
+    assert embed.description.startswith("✅ All settings were reset to their defaults.")
+    assert get_guild_settings(storage, 42)["listen_to_bots"] is False
+    assert "reset" not in view._build_embed(get_guild_settings(storage, 42)).description  # said once
+
+    labels = [getattr(item, "label", "") for item in view.children]
+    assert "Respond To Other Bots: Off" in labels and not any("Listen To Bots" in (label or "") for label in labels)
+    view.category = "moderation"
+    view._rebuild_items(get_guild_settings(storage, 42))
+    labels = [getattr(item, "label", "") or "" for item in view.children]
+    assert "Warning Escalation (Off)" in labels and not any("/" in label for label in labels)
+
+    changemymind = next(c for c in _slash() if c.name == "changemymind")
+    assert readable_name(changemymind) == "Change my mind"
+
+    async def form():
+        return EffectForm(NS(), NS(), changemymind, [])
+
+    assert asyncio.run(form()).title == "Change my mind"

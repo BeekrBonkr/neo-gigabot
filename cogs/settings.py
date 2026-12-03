@@ -152,6 +152,26 @@ def _format_commands(names: list) -> str:
     return ", ".join(f"`{name}`" for name in names)
 
 
+GREETING_PLACEHOLDERS = "Placeholders: {mention} {user} {name} {server} {count}"  # what cogs/welcome.py _substitute fills in
+
+
+class TryAgainView(discord.ui.View):
+    """Sent with a settings modal's validation error: a modal closes when it is
+    submitted, so this reopens it with what was typed still in it."""
+
+    def __init__(self, reopen: Callable[[], discord.ui.Modal]) -> None:
+        super().__init__(timeout=300.0)
+        self.reopen = reopen
+
+    @discord.ui.button(label="Try Again", emoji="✏️", style=discord.ButtonStyle.primary)
+    async def try_again(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
+        await interaction.response.send_modal(self.reopen())
+
+
+async def refuse_input(interaction: discord.Interaction, error: str, reopen: Callable[[], discord.ui.Modal]) -> None:
+    await interaction.response.send_message(error, view=TryAgainView(reopen), ephemeral=True)
+
+
 class SingleFieldModal(discord.ui.Modal):
     """Generic "edit one text field, save it under one settings key" modal.
     Covers join / leave message / DJ role name / default volume -
@@ -171,21 +191,29 @@ class SingleFieldModal(discord.ui.Modal):
         validator: Callable[[str], str | None] | None = None,
         transform: Callable[[str], Any] | None = None,
         required: bool = True,
+        description: str | None = None,
     ) -> None:
         super().__init__(title=title)
         self.parent_view = parent_view
         self.key = key
         self.validator = validator
         self.transform = transform
-        self.field = discord.ui.TextInput(label=label, default=default, max_length=max_length, style=style, required=required)
-        self.add_item(self.field)
+        self._options = dict(title=title, label=label, key=key, max_length=max_length, style=style, validator=validator,
+                             transform=transform, required=required, description=description)
+        if description:
+            self.field = discord.ui.TextInput(default=default, max_length=max_length, style=style, required=required)
+            self.add_item(discord.ui.Label(text=label, description=description, component=self.field))
+        else:
+            self.field = discord.ui.TextInput(label=label, default=default, max_length=max_length, style=style, required=required)
+            self.add_item(self.field)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         value = self.field.value.strip()
         if self.validator:
             error = self.validator(value)
             if error:
-                await interaction.response.send_message(error, ephemeral=True)
+                typed = self.field.value
+                await refuse_input(interaction, error, lambda: SingleFieldModal(self.parent_view, default=typed, **self._options))
                 return
 
         final_value = self.transform(value) if self.transform else value
@@ -194,7 +222,7 @@ class SingleFieldModal(discord.ui.Modal):
 
 
 class WarnEscalationModal(discord.ui.Modal, title="Warning Escalation"):
-    def __init__(self, parent_view: "SettingsDashboardView", threshold: int, mute_duration: str, window_days: int) -> None:
+    def __init__(self, parent_view: "SettingsDashboardView", threshold: int | str, mute_duration: str, window_days: int | str) -> None:
         super().__init__()
         self.parent_view = parent_view
         self.threshold_input = discord.ui.TextInput(
@@ -204,26 +232,29 @@ class WarnEscalationModal(discord.ui.Modal, title="Warning Escalation"):
             label="Auto-mute duration (e.g. 1h, 1d12h)", default=mute_duration, max_length=20, required=True
         )
         self.window_input = discord.ui.TextInput(
-            label="Only count warnings from last N days (0=all)", default=str(window_days), max_length=4, required=True
+            label="Count warnings from the last N days (0 = all)", default=str(window_days), max_length=4, required=True
         )
         self.add_item(self.threshold_input)
         self.add_item(self.duration_input)
         self.add_item(self.window_input)
 
+    def _typed_again(self) -> "WarnEscalationModal":
+        return WarnEscalationModal(self.parent_view, self.threshold_input.value, self.duration_input.value, self.window_input.value)
+
     async def on_submit(self, interaction: discord.Interaction) -> None:
         threshold_text = self.threshold_input.value.strip()
         if not is_digits(threshold_text):
-            await interaction.response.send_message("Threshold must be a whole number (0 or more).", ephemeral=True)
+            await refuse_input(interaction, "Threshold must be a whole number (0 or more).", self._typed_again)
             return
 
         duration_text = self.duration_input.value.strip()
         if parse_duration(duration_text) is None:
-            await interaction.response.send_message("Use something like `10m`, `2h`, `1d`, or `1d12h`.", ephemeral=True)
+            await refuse_input(interaction, "Use something like `10m`, `2h`, `1d`, or `1d12h`.", self._typed_again)
             return
 
         window_text = self.window_input.value.strip()
         if not is_digits(window_text):
-            await interaction.response.send_message("The warning window must be a whole number of days (0 or more).", ephemeral=True)
+            await refuse_input(interaction, "The warning window must be a whole number of days (0 or more).", self._typed_again)
             return
 
         update_guild_settings(
@@ -239,7 +270,7 @@ class WarnEscalationModal(discord.ui.Modal, title="Warning Escalation"):
 
 
 class StarboardThresholdModal(discord.ui.Modal, title="Starboard Threshold"):
-    def __init__(self, parent_view: "SettingsDashboardView", threshold: int) -> None:
+    def __init__(self, parent_view: "SettingsDashboardView", threshold: int | str) -> None:
         super().__init__()
         self.parent_view = parent_view
         self.threshold_input = discord.ui.TextInput(
@@ -250,7 +281,8 @@ class StarboardThresholdModal(discord.ui.Modal, title="Starboard Threshold"):
     async def on_submit(self, interaction: discord.Interaction) -> None:
         text = self.threshold_input.value.strip()
         if not is_digits(text) or int(text) < 1:
-            await interaction.response.send_message("The threshold must be a whole number of 1 or more.", ephemeral=True)
+            typed = self.threshold_input.value
+            await refuse_input(interaction, "The threshold must be a whole number of 1 or more.", lambda: StarboardThresholdModal(self.parent_view, typed))
             return
 
         update_guild_settings(self.parent_view.bot.storage_path, self.parent_view.guild_id, {"starboard_threshold": int(text)})
@@ -272,6 +304,7 @@ class SettingsDashboardView(discord.ui.View):
         self.command_page = 0
         self.message: discord.InteractionMessage | None = None
         self._confirming_reset = False
+        self._notice: str | None = None  # a one-time line at the top of the next embed
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.author_id:
@@ -294,8 +327,17 @@ class SettingsDashboardView(discord.ui.View):
         embed = self._build_embed(settings)
         if interaction.response.is_done():
             await interaction.edit_original_response(embed=embed, view=self)
-        else:
-            await interaction.response.edit_message(embed=embed, view=self)
+            return
+        clicked = getattr(interaction, "message", None)
+        if self.message is not None and clicked is not None and clicked.id != self.message.id:
+            # A "Try Again" modal: it belongs to the error message, so update the panel itself and close the error.
+            try:
+                await self.message.edit(embed=embed, view=self)
+            except discord.HTTPException:
+                pass
+            await interaction.response.edit_message(content="✅ Saved.", embed=None, view=None)
+            return
+        await interaction.response.edit_message(embed=embed, view=self)
 
     # ---------- item construction ----------
 
@@ -359,7 +401,7 @@ class SettingsDashboardView(discord.ui.View):
 
         listen_enabled = bool(settings.get("listen_to_bots"))
         listen_btn = discord.ui.Button(
-            label=f"Listen To Bots: {'On' if listen_enabled else 'Off'}",
+            label=f"Respond To Other Bots: {'On' if listen_enabled else 'Off'}",
             emoji="🤖",
             style=discord.ButtonStyle.success if listen_enabled else discord.ButtonStyle.secondary,
         )
@@ -528,8 +570,9 @@ class SettingsDashboardView(discord.ui.View):
         sticky_btn.callback = self._on_toggle_sticky_roles
         self.add_item(sticky_btn)
 
+        threshold = int(settings.get("warn_threshold", 0) or 0)
         warn_settings_btn = discord.ui.Button(
-            label=f"Warn Threshold/Duration ({settings.get('warn_threshold', 0)} / {settings.get('warn_mute_duration', '1h')})",
+            label=f"Warning Escalation ({f'After {threshold} Warnings' if threshold else 'Off'})",
             emoji="⚖️",
             style=discord.ButtonStyle.secondary,
         )
@@ -824,6 +867,7 @@ class SettingsDashboardView(discord.ui.View):
         self._confirming_reset = False
         self.category = "general"
         create_guild_settings(self.bot.storage_path, self.guild_id)
+        self._notice = "✅ All settings were reset to their defaults."
         await self.refresh(interaction)
 
     async def _on_cancel_reset(self, interaction: discord.Interaction) -> None:
@@ -858,7 +902,8 @@ class SettingsDashboardView(discord.ui.View):
             SingleFieldModal(
                 self,
                 title="Edit Join Message",
-                label="Placeholders: {mention} {user} {server}",
+                label="Join message",
+                description=GREETING_PLACEHOLDERS,
                 key="join_message",
                 default=str(settings.get("join_message", "")),
                 max_length=500,
@@ -872,7 +917,8 @@ class SettingsDashboardView(discord.ui.View):
             SingleFieldModal(
                 self,
                 title="Edit Leave Message",
-                label="Placeholders: {mention} {user} {server}",
+                label="Leave message",
+                description=GREETING_PLACEHOLDERS,
                 key="leave_message",
                 default=str(settings.get("leave_message", "")),
                 max_length=500,
@@ -1092,13 +1138,16 @@ class SettingsDashboardView(discord.ui.View):
         )
         embed = self.bot.embeds.create(title=f"{emoji} Server Settings — {label}", color=self.bot.embeds.default_color)
         embed.description = blurb
+        if self._notice:
+            embed.description = f"{self._notice}\n\n{blurb}"
+            self._notice = None
         website = site_link(self.bot, "website", f"/app/{self.guild_id}/settings")
         if website and self.category != "modules":
             embed.description += f"\n🌐 Prefer a browser? Every setting here is also on the {website}, with previews and a change history."
         embed.set_footer(text="Changes save instantly • Only you can see this panel")
 
         if self.category == "general":
-            embed.add_field(name="Listen To Bots", value=self._on_off(bool(settings.get("listen_to_bots"))), inline=True)
+            embed.add_field(name="Respond To Other Bots", value=self._on_off(bool(settings.get("listen_to_bots"))), inline=True)
             embed_color = str(settings.get("embed_color") or "")
             embed.add_field(name="Embed Color", value=f"`{embed_color.upper()}`" if embed_color else "Default", inline=True)
             bot_channels = settings.get("bot_channels") or []

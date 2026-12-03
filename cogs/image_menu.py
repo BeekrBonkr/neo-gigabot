@@ -98,6 +98,20 @@ def form_parameters(command: app_commands.Command) -> list[app_commands.Paramete
     return sorted(askable, key=lambda p: not p.required)[:MAX_FORM_FIELDS]
 
 
+# Command names written as one word, spelled out for the form's title.
+READABLE_NAMES = {
+    "blurfaces": "Blur faces", "bottomtext": "Bottom text", "changemymind": "Change my mind", "clearimagesource": "Clear image source",
+    "contentaware": "Content-aware scale", "deepfry": "Deep fry", "facebox": "Face box", "facecrop": "Face crop", "faceswap": "Face swap",
+    "googlyeyes": "Googly eyes", "halflife": "Half-Life", "imageinfo": "Image info", "jpegify": "JPEGify", "keepitem": "Keep item",
+    "middletext": "Middle text", "northkorea": "North Korea", "pfp": "Profile picture", "removebg": "Remove background", "rtx": "RTX",
+    "speechbubble": "Speech bubble", "togif": "To GIF", "toptext": "Top text", "watchmojo": "WatchMojo", "whodidthis": "Who did this",
+}
+
+
+def readable_name(command: app_commands.Command) -> str:
+    return READABLE_NAMES.get(command.name, command.name.capitalize())
+
+
 def field_label(parameter: app_commands.Parameter) -> str:
     return parameter.display_name.replace("_", " ").capitalize()
 
@@ -171,7 +185,7 @@ class EffectForm(discord.ui.Modal):
     """Asks for the options a picked command needs, then runs it."""
 
     def __init__(self, cog: ImageMenu, picker: EffectPicker, command: app_commands.Command, parameters: list[app_commands.Parameter]) -> None:
-        super().__init__(title=command.name.capitalize()[:45], timeout=PICKER_TIMEOUT_SECONDS)
+        super().__init__(title=readable_name(command)[:45], timeout=PICKER_TIMEOUT_SECONDS)
         self.cog, self.picker, self.command = cog, picker, command
         self.fields: list[tuple[app_commands.Parameter, discord.ui.Item]] = []
         for parameter in parameters:
