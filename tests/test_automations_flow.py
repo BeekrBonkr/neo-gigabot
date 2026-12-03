@@ -168,7 +168,7 @@ def test_a_dry_run_walks_through_waits_and_branches(storage):
     engine = make_engine(storage, executor)
     saved = store.save(storage, 1, "Dry", rule(steps=[{"type": "wait", "options": {"seconds": 3600}}, {"type": "change_variable", "options": {"name": "n", "amount": 2}}, send("n is {var.n}")]), 5)
     result = asyncio.run(engine.run(saved, event(), dry=True))
-    assert [s["result"] for s in result["detail"]["steps"]] == ["Would wait 1 hour, then go on", "Would set value n = 2", "would send_message: n is 2"]
+    assert [s["result"] for s in result["detail"]["steps"]] == ["Would wait 1 hour, then go on", "Would set variable n = 2", "would send_message: n is 2"]
     assert store.get_values(storage, 1, None)["server"] == {} and store.take_due(storage, NOW + timedelta(days=2)) == []
 
 

@@ -90,6 +90,7 @@ CATALOG: dict[str, list[tuple[str, str, str]]] = {
     "values": [
         ("var.NAME", "A value stored for the server (put its name in place of NAME)", "12"),
         ("member.var.NAME", "A value stored for the member (put its name in place of NAME)", "3"),
+        ("local.NAME", "A local variable set earlier in this run (put its name in place of NAME)", "5"),
     ],
     "time": [
         ("time", "The time now (UTC), shown in each reader's own time zone", "<t:1767268800:t>"),

@@ -574,11 +574,24 @@ class Engine:
         return await self._go(run, at, stack, {"resumed": True})
 
     def load_values(self, automation: dict[str, Any], event: Event) -> None:
-        """Stored values, for text ({var.x}, {member.var.x}) and conditions."""
+        """Variables, for text ({var.x}, {member.var.x}, {local.x}), conditions
+        and Get nodes. A declared variable that was never set has its default.
+        Local ones come back from the event's values (a run that waited)."""
+        local = {key[6:]: value for key, value in event.values.items() if key.startswith("local.")}
         if not store.variable_names(graph.ensure_v2(automation["rule"])):
+            event.facts["vars"] = {"server": {}, "member": {}, "local": local}
             return
-        stored = store.get_values(self.storage_path, event.guild_id, event.facts.get("member_id"))
-        event.facts["vars"] = stored
+        member_id = event.facts.get("member_id")
+        stored = store.get_values(self.storage_path, event.guild_id, member_id)
+        kinds = {}
+        for definition in store.variable_defs(self.storage_path, event.guild_id):
+            kinds[definition["name"]] = definition["kind"]
+            scope = definition["scope"]
+            if scope == "member" and not member_id:
+                continue
+            stored[scope].setdefault(definition["name"], definition["default"])
+        event.facts["vars"] = {**stored, "local": local}
+        event.facts["var_kinds"] = kinds
         for name, value in stored["server"].items():
             event.values[f"var.{name}"] = value
         for name, value in stored["member"].items():
@@ -681,7 +694,9 @@ def snapshot(event: Event) -> dict[str, Any]:
 
 
 def _child(event: Event, kind: str, extra_values: dict[str, Any] | None = None, extra_facts: dict[str, Any] | None = None, summary: str = "") -> Event:
-    return Event(guild_id=event.guild_id, type=kind, facts={**event.facts, **(extra_facts or {})}, values={**event.values, **(extra_values or {})},
+    """The event an automation calls or broadcasts to. Local variables stay behind: they belong to one run."""
+    values = {key: value for key, value in event.values.items() if not key.startswith("local.")}
+    return Event(guild_id=event.guild_id, type=kind, facts={**event.facts, **(extra_facts or {})}, values={**values, **(extra_values or {})},
                  objects=dict(event.objects), by_bot=False, depth=event.depth + 1, summary=summary or event.summary)
 
 
@@ -722,6 +737,18 @@ async def _flow_signal(engine: Engine, step, automation, event, results, dry, re
     results.append({"type": "fire_signal", "label": label, "ok": True, "result": f"Fired {name}: {ran} of {len(listeners)} listening automation{'s' if len(listeners) != 1 else ''} ran"})
 
 
+def _typed(value: str, kind: str | None) -> str:
+    """A value as a declared variable keeps it: numbers as numbers, yes/no as true/false."""
+    from utils.automations.flow import as_bool, as_number
+
+    if kind == "number":
+        number = as_number(value)
+        return str(int(number)) if number == int(number) else str(number)
+    if kind == "boolean":
+        return "true" if as_bool(value) else "false"
+    return value
+
+
 async def _flow_value(engine: Engine, step, automation, event, results, dry, rest, text) -> None:
     options = step["options"]
     name, scope = options["name"], options.get("scope", "server")
@@ -730,9 +757,10 @@ async def _flow_value(engine: Engine, step, automation, event, results, dry, res
     if scope == "member" and not member_id:
         results.append({"type": step["type"], "label": label, "ok": False, "result": "There is no member to keep this value for."})
         raise StepError("member")
-    stored = event.facts.setdefault("vars", {"server": {}, "member": {}}).setdefault(scope, {})
+    stored = event.facts.setdefault("vars", {"server": {}, "member": {}, "local": {}}).setdefault(scope, {})
+    kind = None if scope == "local" else (event.facts.get("var_kinds") or {}).get(name)
     if step["type"] == "set_variable":
-        value = text(options.get("value") or "")
+        value = _typed(text(options.get("value") or ""), kind)
     else:
         try:
             current = float(stored.get(name) or 0)
@@ -740,8 +768,10 @@ async def _flow_value(engine: Engine, step, automation, event, results, dry, res
             current = 0
         total = current + int(options["amount"])
         value = str(int(total)) if total == int(total) else str(total)
-    shown = f"{'member ' if scope == 'member' else ''}value {name} = {value}"
-    if dry:
+    shown = f"{ {'member': 'per-member variable', 'local': 'local variable'}.get(scope, 'variable') } {name} = {value}"
+    if scope == "local":
+        results.append({"type": step["type"], "label": label, "ok": True, "result": f"{'Would set' if dry else 'Set'} {shown}"})
+    elif dry:
         results.append({"type": step["type"], "label": label, "ok": True, "result": f"Would set {shown}"})
     else:
         try:
@@ -751,7 +781,7 @@ async def _flow_value(engine: Engine, step, automation, event, results, dry, res
             raise StepError(str(exc)) from exc
         results.append({"type": step["type"], "label": label, "ok": True, "result": f"Set {shown}"})
     stored[name] = value
-    event.values[("member.var." if scope == "member" else "var.") + name] = value
+    event.values[{"member": "member.var.", "local": "local."}.get(scope, "var.") + name] = value
 
 
 async def _flow_block(engine: Engine, step, automation, event, results, dry, rest, text) -> None:

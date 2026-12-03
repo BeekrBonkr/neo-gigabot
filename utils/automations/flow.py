@@ -173,6 +173,8 @@ class Run:
         self.evaluated += 1
         node_type = node["type"]
         options = self.options(node)
+        if node_type == "get_variable":
+            return self._variable(options)
         if node_type in graph.OPERATORS:
             return _operate(node_type, options)
         facts = self.event.facts
@@ -185,6 +187,17 @@ class Run:
         if len(self.checks) < 50:
             self.checks.append(entry)
         return passed
+
+    def _variable(self, options: dict[str, Any]) -> Any:
+        """A variable's value, as its declared type (text when undeclared)."""
+        name, scope = options.get("name") or "", options.get("scope") or "server"
+        raw = (self.event.facts.get("vars") or {}).get(scope, {}).get(name)
+        kind = (self.event.facts.get("var_kinds") or {}).get(name, "text")
+        if kind == "number":
+            return as_number(raw)
+        if kind == "boolean":
+            return as_bool(raw)
+        return "" if raw is None else str(raw)
 
     # ---------- running ----------
 

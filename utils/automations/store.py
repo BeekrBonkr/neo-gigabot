@@ -53,6 +53,17 @@ CREATE TABLE IF NOT EXISTS automation_vars (
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (guild_id, member_id, name)
 );
+CREATE TABLE IF NOT EXISTS automation_var_defs (
+    guild_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    scope TEXT NOT NULL DEFAULT 'server',
+    kind TEXT NOT NULL DEFAULT 'text',
+    default_value TEXT NOT NULL DEFAULT '',
+    created_by INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    auto INTEGER NOT NULL DEFAULT 0,  -- 1: declared by publishing an automation that used it, not on the Variables page
+    PRIMARY KEY (guild_id, name)
+);
 CREATE TABLE IF NOT EXISTS automation_pending (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     automation_id INTEGER NOT NULL,
@@ -222,6 +233,7 @@ def save(storage_path: Path, guild_id: int, name: Any, rule: Any, user_id: int, 
     except sqlite3.IntegrityError:
         raise AutomationError(f"There is already an automation called \"{name}\".") from None
     _drop_index(storage_path)
+    declare_missing(storage_path, guild_id, cleaned, user_id)
     return get(storage_path, guild_id, automation_id)
 
 
@@ -352,11 +364,32 @@ def unfinished(entry: dict[str, Any]) -> str | None:
     return f"It isn't finished: {errors[0]['message']}" if errors else None
 
 
+VARIABLE_NODES = ("set_variable", "change_variable", "variable", "get_variable")
+
+
+def variable_uses(rule: dict[str, Any]) -> dict[str, str]:
+    """Global and per-member variables a rule uses: name -> scope (server or member)."""
+    found: dict[str, str] = {}
+    for node in [*model.blocks(rule), *model.reporters(rule)]:
+        options = node.get("options") or {}
+        if node.get("type") in VARIABLE_NODES and options.get("name") and options.get("scope", "server") in ("server", "member"):
+            found.setdefault(options["name"], options.get("scope", "server"))
+    text = json.dumps(rule)
+    for prefix, scope in (("{member.var.", "member"), ("{var.", "server")):
+        start = 0
+        while (at := text.find(prefix, start)) != -1:
+            end = text.find("}", at)
+            if end != -1 and model._NAME.match(text[at + len(prefix):end]):
+                found.setdefault(text[at + len(prefix):end], scope)
+            start = at + 1
+    return found
+
+
 def variable_names(rule: dict[str, Any]) -> set[str]:
-    """Stored values a rule reads or writes."""
+    """Variables a rule reads or writes (any scope)."""
     names = set()
     for node in [*model.blocks(rule), *model.reporters(rule)]:
-        if node.get("type") in ("set_variable", "change_variable", "variable") and (node.get("options") or {}).get("name"):
+        if node.get("type") in VARIABLE_NODES and (node.get("options") or {}).get("name"):
             names.add(node["options"]["name"])
     text = json.dumps(rule)
     for prefix in ("{var.", "{member.var."):
@@ -387,13 +420,15 @@ def delete(storage_path: Path, guild_id: int, automation_id: int) -> dict[str, A
     for other in list_for_guild(storage_path, guild_id):
         if other["id"] != entry["id"]:
             still_used |= variable_names(other["rule"])
-    orphans = variable_names(entry["rule"]) - still_used
+    kept = {d["name"] for d in variable_defs(storage_path, guild_id) if not d["auto"]}  # declared on the Variables page
+    orphans = set(variable_uses(entry["rule"])) - still_used - kept
     with connect(storage_path) as connection:
         connection.execute("DELETE FROM automations WHERE id = ?", (int(automation_id),))
         connection.execute("DELETE FROM automation_runs WHERE automation_id = ?", (int(automation_id),))
         connection.execute("DELETE FROM automation_pending WHERE automation_id = ?", (int(automation_id),))
         for name in orphans:
             connection.execute("DELETE FROM automation_vars WHERE guild_id = ? AND name = ?", (int(guild_id), name))
+            connection.execute("DELETE FROM automation_var_defs WHERE guild_id = ? AND name = ? AND auto = 1", (int(guild_id), name))
     _drop_index(storage_path)
     return entry
 
@@ -433,6 +468,115 @@ def set_value(storage_path: Path, guild_id: int, member_id: int | None, name: st
             " ON CONFLICT (guild_id, member_id, name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
             (int(guild_id), member, name, str(value)[:200], _iso(datetime.now(timezone.utc))),
         )
+
+
+def _clean_variable(name: Any, scope: Any, kind: Any, default: Any) -> tuple[str, str, str, str]:
+    from utils.automations.engine import _typed
+
+    name = str(name or "").strip().lower()
+    if not model._NAME.match(name):
+        raise AutomationError("A variable name is up to 32 lowercase letters, digits, - and _.")
+    if scope not in ("server", "member"):
+        raise AutomationError("Choose Global (one value for the server) or Per-member.")
+    if kind not in model.VARIABLE_KINDS:
+        raise AutomationError("Choose number, text or yes/no.")
+    default = str(default if default is not None else "")[:200]
+    if kind == "number" and default.strip():
+        try:
+            float(default)
+        except ValueError:
+            raise AutomationError("The starting value of a number variable must be a number.") from None
+    return name, scope, kind, _typed(default, kind) if default.strip() or kind != "text" else default
+
+
+def variable_defs(storage_path: Path, guild_id: int) -> list[dict[str, Any]]:
+    """The server's declared global and per-member variables."""
+    ensure_tables(storage_path)
+    with connect(storage_path) as connection:
+        rows = connection.execute("SELECT name, scope, kind, default_value, auto FROM automation_var_defs WHERE guild_id = ? ORDER BY name",
+                                  (int(guild_id),)).fetchall()
+    return [{"name": r["name"], "scope": r["scope"], "kind": r["kind"], "default": r["default_value"], "auto": bool(r["auto"])} for r in rows]
+
+
+def define_variable(storage_path: Path, guild_id: int, name: Any, scope: Any, kind: Any, default: Any, user_id: int,
+                    *, auto: bool = False) -> dict[str, Any]:
+    """Declare a variable, or change one's type and starting value. Its scope
+    can only change while nothing uses it and nothing is stored in it. `auto`
+    is for declare_missing: saving it on the Variables page makes it the
+    server's own, kept when the automations that used it are deleted."""
+    name, scope, kind, default = _clean_variable(name, scope, kind, default)
+    existing = {d["name"]: d for d in variable_defs(storage_path, guild_id)}
+    if name not in existing and len(existing) >= MAX_VARIABLE_NAMES:
+        raise AutomationError(f"A server can have up to {MAX_VARIABLE_NAMES} variables.")
+    if name in existing and existing[name]["scope"] != scope:
+        users = [a["name"] for a in list_for_guild(storage_path, guild_id) if name in variable_uses(a["draft"] or a["rule"])]
+        values = next((v for v in list_values(storage_path, guild_id) if v["name"] == name), None)
+        if users or (values and (values["value"] is not None or values["members"])):
+            raise AutomationError("Reset the variable and take it out of every automation before changing whether it is global or per-member.")
+    with connect(storage_path) as connection:
+        connection.execute(
+            "INSERT INTO automation_var_defs (guild_id, name, scope, kind, default_value, created_by, created_at, auto) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT (guild_id, name) DO UPDATE SET scope = excluded.scope, kind = excluded.kind, default_value = excluded.default_value,"
+            " auto = MIN(auto, excluded.auto)",
+            (int(guild_id), name, scope, kind, default, int(user_id), _iso(datetime.now(timezone.utc)), int(auto)))
+    return {"name": name, "scope": scope, "kind": kind, "default": default, "auto": auto}
+
+
+def declare_missing(storage_path: Path, guild_id: int, rule: dict[str, Any], user_id: int) -> list[str]:
+    """Declare the global and per-member variables a published rule uses that
+    the server hasn't declared yet (as text, or number for Change), so the
+    Variables page lists every one."""
+    declared = {d["name"] for d in variable_defs(storage_path, guild_id)}
+    counters = {(n.get("options") or {}).get("name") for n in model.blocks(rule) if n.get("type") == "change_variable"}
+    added = []
+    for name, scope in variable_uses(rule).items():
+        if name in declared:
+            continue
+        try:
+            define_variable(storage_path, guild_id, name, scope, "number" if name in counters else "text", "", user_id, auto=True)
+        except AutomationError:
+            break  # past the cap: still usable, just not listed
+        added.append(name)
+    return added
+
+
+def delete_variable(storage_path: Path, guild_id: int, name: str) -> None:
+    """Forget a variable and every value kept in it. Refused while an automation uses it."""
+    users = [a["name"] for a in list_for_guild(storage_path, guild_id) if name in variable_uses(a["draft"] or a["rule"])]
+    if users:
+        raise AutomationError(f"{', '.join(users[:3])} {'uses' if len(users) == 1 else 'use'} this variable. Take it out of them first.")
+    with connect(storage_path) as connection:
+        connection.execute("DELETE FROM automation_var_defs WHERE guild_id = ? AND name = ?", (int(guild_id), name))
+        connection.execute("DELETE FROM automation_vars WHERE guild_id = ? AND name = ?", (int(guild_id), name))
+
+
+def reset_variable(storage_path: Path, guild_id: int, name: str) -> int:
+    """Clear every value kept in a variable, so it starts again from its starting value."""
+    with connect(storage_path) as connection:
+        return connection.execute("DELETE FROM automation_vars WHERE guild_id = ? AND name = ?", (int(guild_id), name)).rowcount
+
+
+def list_variables(storage_path: Path, guild_id: int) -> list[dict[str, Any]]:
+    """For the Variables page: declared variables with their current value and
+    how many members have one, then names automations use without a declaration."""
+    values = {v["name"]: v for v in list_values(storage_path, guild_id)}
+    used: dict[str, list[str]] = {}
+    scopes: dict[str, str] = {}
+    for automation in list_for_guild(storage_path, guild_id):
+        for name, scope in variable_uses(automation["draft"] or automation["rule"]).items():
+            used.setdefault(name, []).append(automation["name"])
+            scopes.setdefault(name, scope)
+    out = []
+    for definition in variable_defs(storage_path, guild_id):
+        kept = values.pop(definition["name"], {})
+        out.append({**definition, "declared": True, "value": kept.get("value"), "members": int(kept.get("members") or 0),
+                    "used_by": used.pop(definition["name"], [])})
+    for name in sorted(set(values) | set(used)):
+        kept = values.get(name, {})
+        scope = scopes.get(name) or ("member" if kept.get("members") else "server")
+        out.append({"name": name, "scope": scope, "kind": "text", "default": "", "declared": False, "value": kept.get("value"),
+                    "members": int(kept.get("members") or 0), "used_by": used.get(name, [])})
+    return out
 
 
 def list_values(storage_path: Path, guild_id: int) -> list[dict[str, Any]]:

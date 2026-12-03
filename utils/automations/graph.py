@@ -83,6 +83,10 @@ OPERATORS: dict[str, dict[str, Any]] = {
     "or": _gate("or", "Yes when any input is yes.", False),
     "not": {"label": "not", "group": "Logic", "help": "Yes when the input is no, and no when it is yes.", "output": "boolean",
             "fields": [field("in1", "Input", "bool", default=False)]},
+    "get_variable": {"label": "variable", "group": "Values", "output": "any",
+                     "help": "The value of a variable: a number, text or yes/no, as the Variables page declares it (text when it isn't declared).",
+                     "fields": [field("name", "Name", "name", required=True),
+                                field("scope", "Kept", "choice", default="server", choices=list(model.VARIABLE_SCOPES))]},
 }
 
 # Toolbox category of each group (Scratch's words, owner decision 2026-12-03).

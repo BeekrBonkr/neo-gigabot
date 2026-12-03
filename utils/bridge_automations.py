@@ -31,6 +31,8 @@ class AutomationRoutes:
         router.add_get("/v1/guilds/{guild_id}/automations", self.h_automations)
         router.add_get("/v1/guilds/{guild_id}/automations/{automation_id}", self.h_automation)
         router.add_post("/v1/guilds/{guild_id}/automations", self.h_automations_action)
+        router.add_get("/v1/guilds/{guild_id}/automation-variables", self.h_automation_variables)
+        router.add_post("/v1/guilds/{guild_id}/automation-variables", self.h_automation_variables_action)
 
     def _builder(self, guild: discord.Guild, user_id: int) -> discord.Member:
         member = guild.get_member(user_id)
@@ -97,6 +99,44 @@ class AutomationRoutes:
             view["problems"] = [{"level": "error", "message": str(exc), "node": None, "field": None}]
         view["runs"] = store.runs(self.storage, guild.id, entry["id"], int(request.query.get("runs", "100")) if is_digits(request.query.get("runs", "100")) else 100)
         return web.json_response({"automation": view, "module_on": module_enabled(self.storage, guild.id, "automations")})
+
+    async def h_automation_variables(self, request: web.Request) -> web.Response:
+        guild = self._guild(request)
+        self._builder(guild, self._user_id(request, request.query.get("user_id", "")))
+        return web.json_response({"variables": store.list_variables(self.storage, guild.id), "limit": store.MAX_VARIABLE_NAMES,
+                                  "kinds": list(model.VARIABLE_KINDS)})
+
+    async def h_automation_variables_action(self, request: web.Request) -> web.Response:
+        """The Variables page: declare (or change), delete, reset, or set a global value."""
+        guild = self._guild(request)
+        body = await self._json(request)
+        member = self._builder(guild, self._user_id(request, str(body.get("user_id", ""))))
+        action, name = str(body.get("action", "")), str(body.get("name", "")).strip().lower()
+        try:
+            if action == "define":
+                saved = store.define_variable(self.storage, guild.id, name, body.get("scope"), body.get("kind"), body.get("default"), member.id)
+                return web.json_response({"ok": True, "detail": f"Saved the variable {saved['name']}", "variable": saved})
+            known = {d["name"]: d for d in store.variable_defs(self.storage, guild.id)}
+            in_use = {v["name"] for v in store.list_variables(self.storage, guild.id)}
+            if name not in known and name not in in_use:
+                raise self.Error(404, "That variable doesn't exist.")
+            if action == "delete":
+                store.delete_variable(self.storage, guild.id, name)
+                return web.json_response({"ok": True, "detail": f"Deleted the variable {name}"})
+            if action == "reset":
+                store.reset_variable(self.storage, guild.id, name)
+                return web.json_response({"ok": True, "detail": f"Reset {name} to its starting value"})
+            if action == "set":
+                definition = known.get(name)
+                if definition is not None and definition["scope"] != "server":
+                    raise self.Error(400, "Only a global variable has one value to set here.")
+                from utils.automations.engine import _typed
+
+                store.set_value(self.storage, guild.id, None, name, _typed(str(body.get("value", ""))[:200], definition and definition["kind"]))
+                return web.json_response({"ok": True, "detail": f"Set {name}"})
+        except store.AutomationError as exc:
+            raise self.Error(400, str(exc), field="variable") from None
+        raise self.Error(400, "Unknown action.")
 
     def _rule_or_error(self, raw: Any) -> dict[str, Any]:
         try:

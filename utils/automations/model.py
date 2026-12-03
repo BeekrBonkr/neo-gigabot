@@ -52,6 +52,11 @@ LIMITS: dict[str, int] = {
     "text_length": 2000,
 }
 COOLDOWN_SCOPES = ("none", "member", "channel", "server")
+# Where a variable lives (owner decision 2026-12-03): local (one run), server
+# (Global: one value per server, shared by its automations) and member
+# (Per-member: one value per member, shared by the server's automations).
+VARIABLE_SCOPES = ("local", "server", "member")
+VARIABLE_KINDS = ("number", "text", "boolean")
 MAX_COOLDOWN_SECONDS = 7 * 24 * 3600
 TEXT_MATCHES = ("contains", "word", "exact", "starts", "regex")
 MAX_REGEX_LENGTH = 200
@@ -204,7 +209,7 @@ CONDITIONS: dict[str, dict[str, Any]] = {
                            field("timezone", "Time zone", "timezone", default="UTC")]},
     "variable": {"label": "A stored value", "group": "Values", "needs": None,
                  "fields": [field("name", "Name", "name", required=True),
-                            field("scope", "Kept", "choice", default="server", choices=["server", "member"]),
+                            field("scope", "Kept", "choice", default="server", choices=list(VARIABLE_SCOPES)),
                             field("compare", "Is", "choice", default="eq", choices=["eq", "ne", "gt", "lt"]),
                             field("value", "Value", "text", max=200)]},
     "command_option": {"label": "A command option", "group": "Command", "needs": "command",
@@ -286,11 +291,11 @@ STEPS: dict[str, dict[str, Any]] = {
                                field("value", "Value to send with it (optional)", "template", max=200)]},
     "set_variable": {"label": "Store a value", "group": "Values", "bot": [], "editor": [],
                      "fields": [field("name", "Name", "name", required=True),
-                                field("scope", "Keep it", "choice", default="server", choices=["server", "member"]),
+                                field("scope", "Keep it", "choice", default="server", choices=list(VARIABLE_SCOPES)),
                                 field("value", "Value", "template", max=200)]},
     "change_variable": {"label": "Add to a counter", "group": "Values", "bot": [], "editor": [],
                         "fields": [field("name", "Name", "name", required=True),
-                                   field("scope", "Keep it", "choice", default="server", choices=["server", "member"]),
+                                   field("scope", "Keep it", "choice", default="server", choices=list(VARIABLE_SCOPES)),
                                    field("amount", "Add (use a minus sign to take away)", "integer", required=True, min=-1000000, max=1000000, default=1)]},
     "stop": {"label": "Stop here", "group": "Flow", "bot": [], "editor": [], "fields": []},
     "run_command": {"label": "Run a command", "group": "Commands", "bot": [], "editor": [],
