@@ -26,7 +26,7 @@ from utils import settings as settings_module
 from utils.command_log import format_entry, parse_entry, record_command, log_path_for_date
 from utils.newsletter_sender import NewsletterSender, NewsletterView
 from utils.settings import clear_settings_caches, get_guild_settings, update_guild_settings
-from utils.storage import ensure_storage_layout
+from utils.storage import clear_caches, ensure_storage_layout
 from utils.ticket_names import Renamer
 
 TOKEN = "t" * 40
@@ -149,12 +149,14 @@ def test_backup_then_restore_into_a_fresh_install_round_trips(storage, tmp_path)
     assert restored["warn_threshold"] == 3 and restored["bot_channels"] == [111]
 
 
-@pytest.mark.xfail(strict=True, reason="REL-3: a restore while the bot runs is invisible to it and is undone by its cache on the next save")
 def test_a_restore_while_running_is_what_the_bot_then_uses(storage):
     update_guild_settings(storage, GUILD, {"warn_threshold": 3})
     snapshot = db_module.backup_database(storage)
     update_guild_settings(storage, GUILD, {"warn_threshold": 9, "bot_channels": [222]})
-    _restore(snapshot, storage)  # no restore command exists: done by hand while the bot is up
+    # what /owner restore does while the bot is up (F-105): restore, then drop the caches
+    db_module.restore_database(storage, snapshot.name)
+    clear_caches()
+    assert get_guild_settings(storage, GUILD)["warn_threshold"] == 3  # without a clear_settings_caches() of the test's own
     update_guild_settings(storage, GUILD, {"music_default_volume": 70})  # any later save in that server
     clear_settings_caches()
     after = get_guild_settings(storage, GUILD)

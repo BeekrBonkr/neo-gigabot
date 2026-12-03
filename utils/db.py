@@ -1,15 +1,16 @@
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 
 DB_FILENAME = "settings.db"
 BACKUP_DIR_NAME = "backups"
-BACKUP_FILENAME_FORMAT = "settings-%Y%m%d-%H%M%S.db"
+BACKUP_FILENAME_FORMAT = "settings-%Y%m%d-%H%M%S.db"  # scam.db snapshots: scam-...
 DEFAULT_BACKUPS_KEPT = 14
 
 # Generous busy timeout so concurrent writers (e.g. a burst of playlist edits)
@@ -39,16 +40,19 @@ def connect(storage_path: Path) -> sqlite3.Connection:
     return connection
 
 
-def backup_database(storage_path: Path, *, keep: int = DEFAULT_BACKUPS_KEPT) -> Path:
-    """Snapshot settings.db into storage/backups/ using SQLite's online backup
-    API (safe while the bot is running - it takes a consistent copy even with
-    concurrent writes, unlike cp). Prunes to the newest `keep` snapshots and
-    returns the new snapshot's path."""
-    backups_dir = storage_path / BACKUP_DIR_NAME
-    backups_dir.mkdir(parents=True, exist_ok=True)
-    dest_path = backups_dir / datetime.now(timezone.utc).strftime(BACKUP_FILENAME_FORMAT)
+# The databases that get snapshots: settings.db (everything per server) and
+# scam.db (scam domains, shared fingerprints, flags). Daily automatic snapshots
+# come from cogs/upkeep.py; /owner backup takes one on demand.
+BACKED_UP = {"settings": DB_FILENAME, "scam": "scam.db"}
+PRE_RESTORE_PREFIX = "pre-restore-"
+SNAPSHOT_PATTERN = re.compile(r"^(?:pre-restore-)?(settings|scam)-(\d{8}-\d{6})\.db$")
+PRE_RESTORE_KEPT = 3
 
-    source = connect(storage_path)
+
+def _snapshot(source_path: Path, dest_path: Path) -> None:
+    """Copy one SQLite file with the online backup API (a consistent copy even
+    while the bot writes to it, unlike cp), readable by the owner only."""
+    source = sqlite3.connect(source_path, timeout=BUSY_TIMEOUT_SECONDS)
     try:
         dest = sqlite3.connect(dest_path)
         try:
@@ -57,18 +61,88 @@ def backup_database(storage_path: Path, *, keep: int = DEFAULT_BACKUPS_KEPT) -> 
             dest.close()
     finally:
         source.close()
-
     os.chmod(dest_path, 0o600)  # same posture as the live DB
 
+
+def _prune(backups_dir: Path, pattern: str, keep: int) -> None:
     if keep > 0:
-        snapshots = sorted(backups_dir.glob("settings-*.db"))
-        for old in snapshots[:-keep]:
+        for old in sorted(backups_dir.glob(pattern))[:-keep]:
             try:
                 old.unlink()
             except OSError:
                 pass
 
+
+def backup_database(storage_path: Path, *, keep: int = DEFAULT_BACKUPS_KEPT, name: str = "settings") -> Path:
+    """Snapshot settings.db (or, with name="scam", scam.db) into
+    storage/backups/ as <name>-YYYYMMDD-HHMMSS.db. Prunes to the newest `keep`
+    snapshots of that database and returns the new snapshot's path."""
+    backups_dir = storage_path / BACKUP_DIR_NAME
+    backups_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(backups_dir, 0o700)
+    dest_path = backups_dir / datetime.now(timezone.utc).strftime(f"{name}-%Y%m%d-%H%M%S.db")
+    if name == "settings":
+        connect(storage_path).close()  # creates it (in WAL mode) on a fresh install
+    _snapshot(storage_path / BACKED_UP[name], dest_path)
+    _prune(backups_dir, f"{name}-*.db", keep)
     return dest_path
+
+
+def list_snapshots(storage_path: Path) -> list[Path]:
+    """Snapshots that can be restored, newest first."""
+    backups_dir = storage_path / BACKUP_DIR_NAME
+    if not backups_dir.is_dir():
+        return []
+    found = [path for path in backups_dir.iterdir() if SNAPSHOT_PATTERN.match(path.name)]
+    return sorted(found, key=lambda path: SNAPSHOT_PATTERN.match(path.name).group(2), reverse=True)
+
+
+def newest_snapshot_age(storage_path: Path, name: str, now: datetime | None = None) -> float | None:
+    """Seconds since the newest snapshot of one database, or None if there is none."""
+    stamps = []
+    for path in list_snapshots(storage_path):
+        if path.name.startswith(name + "-"):  # not the pre-restore copies
+            try:
+                stamps.append(datetime.strptime(path.name[len(name) + 1:], "%Y%m%d-%H%M%S.db").replace(tzinfo=timezone.utc))
+            except ValueError:
+                continue
+    if not stamps:
+        return None
+    return ((now or datetime.now(timezone.utc)) - max(stamps)).total_seconds()
+
+
+def restore_database(storage_path: Path, snapshot_name: str) -> Path:
+    """Copy a snapshot back over the live database it came from. The current
+    database is saved first as pre-restore-<name>-....db (the newest 3 are
+    kept), so a restore can be undone. Callers must clear the in-memory caches
+    afterwards (utils/storage.py clear_caches). Returns the safety copy."""
+    match = SNAPSHOT_PATTERN.match(snapshot_name or "")
+    if not match:
+        raise ValueError("That is not the name of a snapshot in storage/backups.")
+    backups_dir = storage_path / BACKUP_DIR_NAME
+    snapshot = backups_dir / snapshot_name
+    if not snapshot.is_file():
+        raise ValueError(f"There is no snapshot called {snapshot_name}.")
+    name = match.group(1)
+    live = storage_path / BACKED_UP[name]
+    check = sqlite3.connect(f"{snapshot.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        if check.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+            raise ValueError(f"{snapshot_name} is damaged, so it was not restored.")
+    except sqlite3.DatabaseError as exc:
+        raise ValueError(f"{snapshot_name} is not a readable database, so it was not restored.") from exc
+    finally:
+        check.close()
+    moment = datetime.now(timezone.utc)
+    safety = backups_dir / moment.strftime(f"{PRE_RESTORE_PREFIX}{name}-%Y%m%d-%H%M%S.db")
+    while safety.exists():  # two restores within a second must not overwrite each other's copy
+        moment += timedelta(seconds=1)
+        safety = backups_dir / moment.strftime(f"{PRE_RESTORE_PREFIX}{name}-%Y%m%d-%H%M%S.db")
+    if live.is_file():
+        _snapshot(live, safety)
+    _snapshot(snapshot, live)
+    _prune(backups_dir, f"{PRE_RESTORE_PREFIX}{name}-*.db", PRE_RESTORE_KEPT)
+    return safety
 
 
 @contextmanager

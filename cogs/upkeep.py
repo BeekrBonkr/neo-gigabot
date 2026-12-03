@@ -1,15 +1,21 @@
-"""Housekeeping that runs on its own: forgetting servers the bot was removed from."""
+"""Housekeeping that runs on its own: forgetting servers the bot was removed
+from, and daily snapshots of settings.db and scam.db."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import discord
 from discord.ext import commands, tasks
 
 from utils import departures
+from utils.db import BACKED_UP, DEFAULT_BACKUPS_KEPT, backup_database, newest_snapshot_age
 
 LOGGER = logging.getLogger(__name__)
+
+SNAPSHOT_EVERY = 24 * 3600
+SNAPSHOT_SLACK = 15 * 60  # the hourly check may come a little early
 
 
 class Upkeep(commands.Cog):
@@ -20,9 +26,11 @@ class Upkeep(commands.Cog):
 
     async def cog_load(self) -> None:
         self._departed.start()
+        self._snapshots.start()
 
     async def cog_unload(self) -> None:
         self._departed.cancel()
+        self._snapshots.cancel()
 
     @commands.Cog.listener()
     async def on_guild_remove(self, guild: discord.Guild) -> None:
@@ -44,6 +52,33 @@ class Upkeep(commands.Cog):
 
     @_departed.before_loop
     async def _before_departed(self) -> None:
+        await self.bot.wait_until_ready()
+
+    async def take_due_snapshots(self) -> list[str]:
+        """A snapshot of each database whose newest one is a day old (or missing).
+        Checked hourly rather than run every 24 hours, so restarts do not keep
+        putting it off. storage/backups keeps the newest 14 of each."""
+        taken = []
+        for name, filename in BACKED_UP.items():
+            if not (self.bot.storage_path / filename).is_file():
+                continue
+            age = newest_snapshot_age(self.bot.storage_path, name)
+            if age is None or age >= SNAPSHOT_EVERY - SNAPSHOT_SLACK:
+                path = await asyncio.to_thread(backup_database, self.bot.storage_path, keep=DEFAULT_BACKUPS_KEPT, name=name)
+                taken.append(path.name)
+        return taken
+
+    @tasks.loop(hours=1)
+    async def _snapshots(self) -> None:
+        try:
+            taken = await self.take_due_snapshots()
+            if taken:
+                LOGGER.info("Daily snapshot taken: %s", ", ".join(taken))
+        except Exception:  # noqa: BLE001 - try again next hour
+            LOGGER.exception("Taking the daily database snapshots failed")
+
+    @_snapshots.before_loop
+    async def _before_snapshots(self) -> None:
         await self.bot.wait_until_ready()
 
 

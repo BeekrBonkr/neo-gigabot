@@ -18,9 +18,10 @@ from utils.command_log import log_path_for_date, parse_day, parse_entry, summari
 from utils import scamflags
 from utils import scamlinks
 from utils import scamposts
-from utils.db import backup_database
+from utils.db import backup_database, list_snapshots, restore_database
 from utils.migration import default_legacy_path, migrate_all
 from utils.settings import get_guild_settings, guild_settings_exists
+from utils.storage import clear_caches
 
 LOGGER = logging.getLogger(__name__)
 
@@ -403,6 +404,30 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
                     f"Snapshot written to `{snapshot}` but it couldn't be uploaded: {exc}",
                 )
             )
+
+    @app_commands.command(name="restore", description="Put a snapshot from storage/backups back in place of its database.")
+    @app_commands.describe(snapshot="The snapshot to restore (settings-... or scam-...)")
+    async def restore(self, interaction: discord.Interaction, snapshot: str) -> None:
+        await interaction.response.defer(thinking=True, ephemeral=True)
+        try:
+            safety = await asyncio.to_thread(restore_database, self.bot.storage_path, snapshot)
+        except (ValueError, OSError) as exc:
+            await interaction.followup.send(embed=self.bot.embeds.error_embed("Restore Failed", str(exc)))
+            return
+        clear_caches()  # or the next save in each server writes the old cached values back
+        LOGGER.warning("Owner restored %s (the database before it is saved as %s)", snapshot, safety.name)
+        await interaction.followup.send(
+            embed=self.bot.embeds.success_embed(
+                "Snapshot Restored",
+                f"`{snapshot}` is back in place and the bot now uses it. The database as it was a moment ago "
+                f"is saved as `{safety.name}`, so you can restore that to undo this.",
+            )
+        )
+
+    @restore.autocomplete("snapshot")
+    async def restore_autocomplete(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+        names = [path.name for path in list_snapshots(self.bot.storage_path)]
+        return [app_commands.Choice(name=name, value=name) for name in names if current.lower() in name.lower()][:25]
 
     @app_commands.command(name="settings", description="Dump a server's stored settings as JSON.")
     @app_commands.describe(server_id="The server's ID")
