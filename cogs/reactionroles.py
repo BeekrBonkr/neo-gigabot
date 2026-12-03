@@ -258,6 +258,14 @@ class ReactionRoles(
                 return
             parsed_color = discord.Color(color_value)
 
+        permissions_for = getattr(interaction.channel, "permissions_for", None)
+        if permissions_for is not None:  # a command can be run where its user can't post
+            own = permissions_for(interaction.user)
+            if not (own.view_channel and own.send_messages):
+                await self.bot.embeds.error_interaction(
+                    interaction, "Not Created", "You can only post a reaction-role message in a channel you can send messages in.", ephemeral=True)
+                return
+
         embed = self.bot.embeds.create(title=title, description=description, color=parsed_color)
         try:
             message = await interaction.channel.send(embed=embed)

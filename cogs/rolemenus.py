@@ -95,11 +95,11 @@ class RoleMenus(commands.Cog):
                      description: app_commands.Range[str, 1, 1000] | None = None, channel: discord.TextChannel | None = None) -> None:
         style_value, mode_value = (style.value if style else "buttons"), (mode.value if mode else "multiple")
         target = channel or interaction.channel
-        if channel is not None:
-            own = channel.permissions_for(interaction.user)
+        if hasattr(target, "permissions_for"):  # the channel given, or this one: a command can be run where its user can't post
+            own = target.permissions_for(interaction.user)
             if not (own.view_channel and own.send_messages):
                 await self.bot.embeds.error_interaction(
-                    interaction, "Role Menu Not Created", f"You can only post a role menu in a channel you can send messages in, and {channel.mention} isn't one.",
+                    interaction, "Role Menu Not Created", f"You can only post a role menu in a channel you can send messages in, and {target.mention} isn't one.",
                     ephemeral=True,
                 )
                 return

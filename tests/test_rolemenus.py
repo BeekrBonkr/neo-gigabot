@@ -252,6 +252,9 @@ def test_a_menu_is_only_posted_in_a_channel_the_invoker_can_send_in(storage):
     owner = make_interaction(guild, SimpleNamespace(id=999, top_role=Role(92, position=6)))
     asyncio.run(RoleMenus.create.callback(cog, owner, "<@&1>", channel=Channel()))
     assert len(posted) == 1
+    here = make_interaction(guild, SimpleNamespace(id=10, top_role=Role(91, position=5)), channel=Channel())  # audit 3: this channel too
+    asyncio.run(RoleMenus.create.callback(cog, here, "<@&1>"))
+    assert len(posted) == 1 and "isn't one" in said(here)
 
 
 def test_a_menu_role_that_later_gained_moderation_permissions_is_not_given(storage, monkeypatch):
