@@ -295,10 +295,13 @@ class FormsService:
             return
         user_id = int(response["user_id"])
         closer = guild.get_member(user_id) or await self.bot.fetch_user(user_id)
+        problems: list[str] = []
         try:
-            await self.close_ticket(guild, channel, form, response, closer, "They withdrew their response.")
+            await self.close_ticket(guild, channel, form, response, closer, "They withdrew their response.", problems=problems)
         except discord.HTTPException as exc:
             raise FormError("Discord refused to close your ticket, so your response was not withdrawn. Try again, or ask the staff.") from exc
+        if problems:
+            raise FormError("Your ticket couldn't be closed because its transcript couldn't be saved, so your response was not withdrawn. Ask the staff to close the ticket.")
 
     async def too_many_tickets(self, guild: discord.Guild, form: dict[str, Any], user_id: int) -> str:
         """Why this person can't open another ticket from this form ("" when
@@ -739,35 +742,25 @@ class FormsService:
         """The person the ticket is for, and the staff who answer it."""
         return user.id == int(response["user_id"]) or self.answers_tickets(guild, form, user)
 
-    async def close_ticket(self, guild: discord.Guild, channel: Any, form: dict[str, Any], response: dict[str, Any], closer: Any, reason: str = "") -> bool:
+    async def close_ticket(self, guild: discord.Guild, channel: Any, form: dict[str, Any], response: dict[str, Any], closer: Any, reason: str = "",
+                           *, without_transcript: bool = False, problems: list[str] | None = None) -> bool:
         """Save the ticket's conversation to the transcript channel, if one was
         chosen, tell the person why it was closed if a reason was given, then
-        delete the ticket channel. Returns whether a transcript was saved."""
+        delete the ticket channel. Returns whether a transcript was saved.
+        When a transcript channel is chosen but the transcript can't be saved
+        there, nothing is deleted: why is added to `problems` and False is
+        returned. `without_transcript` closes it anyway, without one."""
         reason = " ".join(reason.split())[:500]
         action = self.ticket_action(form) or {}
-        log_channel = guild.get_channel(int(action["log_channel_id"])) if action.get("log_channel_id") else None
         saved = False
-        if log_channel is not None:
-            lines = []
-            async for message in channel.history(limit=2000, oldest_first=True):
-                when = f"{message.created_at:%Y-%m-%d %H:%M}"
-                body = message.content or ""
-                for embed in message.embeds:
-                    body += "".join(f"\n[embed] {part}" for part in (embed.title, embed.description) if part)
-                for attachment in message.attachments:
-                    body += f"\n[file] {attachment.url}"
-                lines.append(f"[{when} UTC] {message.author} ({message.author.id}): {body}")
-            text = (f"{forms.plain(form['title'])}, response {response.get('number') or response['id']}, in #{channel.name}\n"
-                    + (f"Closed by {closer} ({closer.id}). Reason: {reason}\n" if reason else f"Closed by {closer} ({closer.id}).\n") + "\n" + "\n".join(lines))
-            embed = self.bot.embeds.info_embed(
-                f"🎫 Ticket closed: {forms.plain(form['title'])[:200]} #{response.get('number') or response['id']}",
-                f"Opened by <@{response['user_id']}>, closed by {closer.mention}. {len(lines)} message{'s' if len(lines) != 1 else ''}."
-                + (" It was marked solved." if self._state(response, channel) == forms.SOLVED else "") + (f"\n**Reason:** {reason}" if reason else ""))
-            try:
-                await log_channel.send(embed=embed, file=discord.File(io.BytesIO(text.encode("utf-8")), filename=f"ticket-{response.get('number') or response['id']}.txt"))
-                saved = True
-            except discord.HTTPException as exc:
-                log.warning("Could not save a ticket transcript in guild %s: %s", guild.id, exc)
+        if action.get("log_channel_id") and not without_transcript:
+            problem = await self._save_transcript(guild, channel, form, response, closer, reason, action)
+            if problem:
+                log.warning("Could not save a ticket transcript in guild %s, so the ticket was kept: %s", guild.id, problem)
+                if problems is not None:
+                    problems.append(problem)
+                return False
+            saved = True
         if reason and closer.id != int(response["user_id"]):
             opener = guild.get_member(int(response["user_id"]))
             try:
@@ -780,6 +773,36 @@ class FormsService:
         forms.set_ticket_state(self.storage, response["id"], forms.CLOSED)
         self.desk.channels.discard(channel.id)
         return saved
+
+    async def _save_transcript(self, guild: discord.Guild, channel: Any, form: dict[str, Any], response: dict[str, Any], closer: Any, reason: str,
+                               action: dict[str, Any]) -> str:
+        """Post the ticket's conversation in its transcript channel. Returns why it couldn't be, or "" once it is saved."""
+        log_channel = guild.get_channel(int(action["log_channel_id"]))
+        if log_channel is None:
+            return "The transcript channel no longer exists."
+        lines = []
+        try:
+            async for message in channel.history(limit=2000, oldest_first=True):
+                when = f"{message.created_at:%Y-%m-%d %H:%M}"
+                body = message.content or ""
+                for embed in message.embeds:
+                    body += "".join(f"\n[embed] {part}" for part in (embed.title, embed.description) if part)
+                for attachment in message.attachments:
+                    body += f"\n[file] {attachment.url}"
+                lines.append(f"[{when} UTC] {message.author} ({message.author.id}): {body}")
+        except discord.HTTPException as exc:
+            return f"The bot couldn't read this ticket's messages ({exc})."
+        text = (f"{forms.plain(form['title'])}, response {response.get('number') or response['id']}, in #{channel.name}\n"
+                + (f"Closed by {closer} ({closer.id}). Reason: {reason}\n" if reason else f"Closed by {closer} ({closer.id}).\n") + "\n" + "\n".join(lines))
+        embed = self.bot.embeds.info_embed(
+            f"🎫 Ticket closed: {forms.plain(form['title'])[:200]} #{response.get('number') or response['id']}",
+            f"Opened by <@{response['user_id']}>, closed by {closer.mention}. {len(lines)} message{'s' if len(lines) != 1 else ''}."
+            + (" It was marked solved." if self._state(response, channel) == forms.SOLVED else "") + (f"\n**Reason:** {reason}" if reason else ""))
+        try:
+            await log_channel.send(embed=embed, file=discord.File(io.BytesIO(text.encode("utf-8")), filename=f"ticket-{response.get('number') or response['id']}.txt"))
+        except discord.HTTPException as exc:
+            return f"Discord refused to post it in #{log_channel.name} ({exc})."
+        return ""
 
     async def solve_ticket(self, channel: Any, solver: Any, response: dict[str, Any]) -> None:
         """Mark a ticket solved: say so in the channel and show it in the

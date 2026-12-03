@@ -337,7 +337,6 @@ def test_everyone_is_not_an_answering_role(storage):
     run(storage, scenario)
 
 
-@pytest.mark.xfail(strict=True, reason="FRM-7: a transcript that fails to save does not stop the ticket channel being deleted")
 def test_ticket_is_not_deleted_when_its_transcript_fails(storage):
     async def scenario(w, get, post):
         made = ticket_world(w)
@@ -354,6 +353,38 @@ def test_ticket_is_not_deleted_when_its_transcript_fails(storage):
         saved = await service.close_ticket(w.guild, made[0], form, response, w.people[STAFF])
         assert saved is False                                                                 # it knows it failed
         assert not made[0].deleted, "the conversation is gone with no transcript"
+
+    run(storage, scenario)
+
+
+def test_the_closer_is_told_why_and_offered_to_close_without_a_transcript(storage):
+    async def scenario(w, get, post):
+        made = ticket_world(w)
+        form_id = await make_ticket_form(w, post)
+        service, cog = service_for(w), cog_for(w)
+        await service.respond(w.guild, service.get(GUILD, form_id), ROBIN, "robin", {"q1": "A question", "q2": "help"}, via="discord")
+        channel = made[0]
+        rid = forms.responses_of(storage, form_id, ROBIN)[0]["id"]
+        asking = interaction(w, w.people[STAFF], channel)
+        await cog.ask_to_close(asking, rid)
+        assert "A transcript is saved" in asking.response.sent[0][1]["embed"].description
+        del w.channels[12]                                                                     # the transcript channel was deleted
+        asking = interaction(w, w.people[STAFF], channel)
+        await cog.ask_to_close(asking, rid)
+        assert "no longer exists" in asking.response.sent[0][1]["embed"].description
+        status, body = await post(f"forms/{form_id}/withdraw", user_id=str(ROBIN), response_id=str(rid))
+        assert status == 409 and "transcript" in body["error"] and forms.get_response(storage, GUILD, rid) is not None   # nothing is lost
+        closing = interaction(w, w.people[STAFF], channel)
+        await cog.close(closing, rid)
+        assert not channel.deleted
+        told = closing.followups[0]
+        assert told["embed"].title == "Transcript Not Saved" and "no longer exists" in told["embed"].description
+        offered = told["view"]
+        assert offered.children[0].label == "Close without transcript"
+        await offered.confirm.callback(interaction(w, w.people[SAM], channel))                 # not whoever tried
+        assert not channel.deleted
+        await offered.confirm.callback(interaction(w, w.people[STAFF], channel))
+        assert channel.deleted and forms.ticket_in(storage, channel.id) is None
 
     run(storage, scenario)
 

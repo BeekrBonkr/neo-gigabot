@@ -164,6 +164,21 @@ class ConfirmClose(discord.ui.View):
         await self.cog.close(interaction, self.response_id)
 
 
+class CloseWithoutTranscript(discord.ui.View):
+    """Offered when a ticket's transcript couldn't be saved: close it anyway, losing the conversation."""
+
+    def __init__(self, cog: "Forms", response_id: int, user_id: int, reason: str = "") -> None:
+        super().__init__(timeout=300)
+        self.cog, self.response_id, self.user_id, self.reason = cog, response_id, user_id, reason
+
+    @discord.ui.button(label="Close without transcript", style=discord.ButtonStyle.danger, emoji="🗑️")
+    async def confirm(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
+        if interaction.user.id != self.user_id:
+            await interaction.response.send_message("Only whoever tried to close it can do this.", ephemeral=True)
+            return
+        await self.cog.close(interaction, self.response_id, self.reason, without_transcript=True)
+
+
 class FormPopup(discord.ui.Modal):
     """One page of a form answered in Discord: up to five questions and section
     headings. Headings and their text are shown with their formatting."""
@@ -523,20 +538,30 @@ class Forms(commands.Cog):
             return
         guild, form, response = found
         action = self.service.ticket_action(form) or {}
-        saved = " A transcript is saved for the staff first." if action.get("log_channel_id") else ""
+        saved = ""
+        if action.get("log_channel_id"):
+            saved = (" A transcript is saved for the staff first." if guild.get_channel(int(action["log_channel_id"])) is not None
+                     else " Its transcript channel no longer exists, so no transcript can be saved: you will be asked before it is closed without one.")
         await interaction.response.send_message(embed=self.bot.embeds.warning_embed("Close This Ticket?", f"This {'thread' if isinstance(interaction.channel, discord.Thread) else 'channel'} will be deleted.{saved}"),
                                                 view=ConfirmClose(self, response_id, interaction.user.id), ephemeral=True)
 
-    async def close(self, interaction: discord.Interaction, response_id: int, reason: str = "") -> None:
+    async def close(self, interaction: discord.Interaction, response_id: int, reason: str = "", *, without_transcript: bool = False) -> None:
         guild, form, response = self._ticket(interaction, response_id)
         if form is None or response is None or not self.service.may_close(guild, form, response, interaction.user):
             await self.bot.embeds.error_interaction(interaction, "Ticket", "This ticket can't be closed from here.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True, thinking=True)
+        problems: list[str] = []
         try:
-            await self.service.close_ticket(guild, interaction.channel, form, response, interaction.user, reason)
+            await self.service.close_ticket(guild, interaction.channel, form, response, interaction.user, reason,
+                                            without_transcript=without_transcript, problems=problems)
         except discord.HTTPException as exc:
             await interaction.followup.send(embed=self.bot.embeds.error_embed("Not Closed", f"Discord refused: {exc}"), ephemeral=True)
+            return
+        if problems:
+            await interaction.followup.send(embed=self.bot.embeds.error_embed(
+                "Transcript Not Saved", f"{problems[0]} The ticket was not closed, so nothing is lost. Fix that and close it again, or close it without a transcript."),
+                view=CloseWithoutTranscript(self, response_id, interaction.user.id, reason), ephemeral=True)
 
     # ---------- /form ----------
 
