@@ -11,6 +11,7 @@ from utils.settings import (
     get_starboard_emoji,
     get_starboard_threshold,
     starboard_ignores_nsfw,
+    starboard_includes_private,
     starboard_selfstar_allowed,
 )
 from utils.starboard import delete_starboard_post, get_starboard_post, save_starboard_post
@@ -69,6 +70,9 @@ class Starboard(commands.Cog):
             if callable(is_nsfw) and is_nsfw():
                 return
 
+        if not starboard_includes_private(self.bot.storage_path, guild.id) and not self._everyone_sees(guild, source_channel):
+            return  # a staff-only channel's messages don't belong on a public board
+
         try:
             message = await source_channel.fetch_message(payload.message_id)
         except (discord.NotFound, discord.Forbidden, discord.HTTPException):
@@ -102,6 +106,22 @@ class Starboard(commands.Cog):
             return
 
         save_starboard_post(self.bot.storage_path, guild.id, message.id, starboard_message.id, star_count)
+
+    @staticmethod
+    def _everyone_sees(guild: discord.Guild, channel) -> bool:
+        """Whether @everyone can see this channel (for a thread: its channel,
+        and private threads never)."""
+        if isinstance(channel, discord.Thread):
+            if channel.type == discord.ChannelType.private_thread:
+                return False
+            channel = channel.parent
+            if channel is None:
+                return False
+        everyone = guild.default_role
+        overwrite = channel.overwrites_for(everyone).view_channel
+        if overwrite is not None:
+            return overwrite
+        return bool(everyone.permissions.view_channel or everyone.permissions.administrator)
 
     async def _author_reacted(self, reaction: discord.Reaction, author_id: int) -> bool:
         """Whether the message author is among a reaction's reactors. Costs a

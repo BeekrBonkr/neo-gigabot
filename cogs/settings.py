@@ -680,6 +680,15 @@ class SettingsDashboardView(discord.ui.View):
         nsfw_btn.callback = self._on_toggle_starboard_nsfw
         self.add_item(nsfw_btn)
 
+        include_private = bool(settings.get("starboard_include_private", False))
+        private_btn = discord.ui.Button(
+            label=f"Private Channels: {'Included' if include_private else 'Ignored'}",
+            emoji="🔒",
+            style=discord.ButtonStyle.success if include_private else discord.ButtonStyle.secondary,
+        )
+        private_btn.callback = self._on_toggle_starboard_private
+        self.add_item(private_btn)
+
     def _build_music_items(self, settings: dict) -> None:
         dj_enabled = bool(settings.get("music_dj_enabled"))
         dj_btn = discord.ui.Button(
@@ -902,6 +911,13 @@ class SettingsDashboardView(discord.ui.View):
         )
         await self.refresh(interaction)
 
+    async def _on_toggle_starboard_private(self, interaction: discord.Interaction) -> None:
+        settings = get_guild_settings(self.bot.storage_path, self.guild_id)
+        update_guild_settings(
+            self.bot.storage_path, self.guild_id, {"starboard_include_private": not settings.get("starboard_include_private", False)}
+        )
+        await self.refresh(interaction)
+
     async def _on_edit_welcome_delete_after(self, interaction: discord.Interaction) -> None:
         settings = get_guild_settings(self.bot.storage_path, self.guild_id)
 
@@ -1119,6 +1135,11 @@ class SettingsDashboardView(discord.ui.View):
             embed.add_field(
                 name="NSFW Channels",
                 value="Ignored" if settings.get("starboard_ignore_nsfw", False) else "Included",
+                inline=True,
+            )
+            embed.add_field(
+                name="Private Channels",
+                value="Included" if settings.get("starboard_include_private", False) else "Ignored",
                 inline=True,
             )
         elif self.category == "music":

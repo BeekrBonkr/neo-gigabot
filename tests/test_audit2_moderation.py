@@ -431,7 +431,7 @@ def _starboard(storage, *, source_private=False):
             return message
 
     board, source = TextChannel(20), TextChannel(21)
-    everyone = Role(1, "@everyone", 0, default=True)
+    everyone = Role(1, "@everyone", 0, discord.Permissions(view_channel=True), default=True)
     source._ow = {everyone: discord.PermissionOverwrite(view_channel=False)} if source_private else {}
     author = NS(id=5, display_avatar=NS(url="https://cdn.example/a.png"), __str__=lambda: "author")
     message = NS(id=77, content="staff only: ban list", author=author, attachments=[], jump_url="https://discord.com/channels/1/21/77",
@@ -454,8 +454,14 @@ def test_two_star_events_at_once_post_a_message_once(storage):
     assert len(posted) == 1
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-7: starboard reposts messages from channels @everyone cannot see")
 def test_starboard_does_not_repost_from_a_hidden_channel(storage):
     cog, payload, posted = _starboard(storage, source_private=True)
     asyncio.run(cog._handle_star_change(payload))
     assert posted == []
+
+
+def test_starboard_reposts_from_a_hidden_channel_when_the_server_asks(storage):
+    cog, payload, posted = _starboard(storage, source_private=True)
+    update_guild_settings(storage, 1, {"starboard_include_private": True})
+    asyncio.run(cog._handle_star_change(payload))
+    assert len(posted) == 1

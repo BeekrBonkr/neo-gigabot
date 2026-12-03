@@ -40,6 +40,7 @@ DEFAULT_GUILD_SETTINGS: dict[str, Any] = {
     "starboard_emoji": "⭐",
     "starboard_allow_selfstar": True,
     "starboard_ignore_nsfw": False,
+    "starboard_include_private": False,   # repost from channels @everyone can't see
     "welcome_delete_after": 0,
     "leave_channel_ids": [],
     "embed_color": "",
@@ -653,6 +654,11 @@ def starboard_selfstar_allowed(storage_path: Path, guild_id: int | str) -> bool:
 def starboard_ignores_nsfw(storage_path: Path, guild_id: int | str) -> bool:
     settings = get_guild_settings(storage_path, guild_id)
     return bool(settings.get("starboard_ignore_nsfw", False))
+
+
+def starboard_includes_private(storage_path: Path, guild_id: int | str) -> bool:
+    settings = get_guild_settings(storage_path, guild_id)
+    return bool(settings.get("starboard_include_private", False))
 
 
 # ==============================
