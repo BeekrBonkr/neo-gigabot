@@ -254,7 +254,6 @@ def test_starboard_still_skips_a_staff_channel(storage):
     assert posted == []
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-2: in a verification-gated server the starboard skips every channel")
 def test_starboard_works_in_a_server_closed_to_unverified_accounts(storage):
     # the setup /verification recommends: @everyone sees nothing, Verified sees the community channels and the starboard
     cog, payload, posted = _starboard(storage, everyone_base=False,
@@ -262,6 +261,15 @@ def test_starboard_works_in_a_server_closed_to_unverified_accounts(storage):
                                       board_overwrites=lambda e, m: {m: discord.PermissionOverwrite(view_channel=True)})
     asyncio.run(cog._handle_star_change(payload))
     assert len(posted) == 1
+
+
+def test_starboard_in_a_closed_server_still_skips_a_channel_members_cannot_see(storage):
+    # @everyone sees nothing, Verified sees the starboard but not the source (a staff channel)
+    cog, payload, posted = _starboard(storage, everyone_base=False,
+                                      source_overwrites=lambda e, m: {m: discord.PermissionOverwrite(view_channel=False)},
+                                      board_overwrites=lambda e, m: {m: discord.PermissionOverwrite(view_channel=True)})
+    asyncio.run(cog._handle_star_change(payload))
+    assert posted == []
 
 
 # ---------------------------------------------------------------- reaction roles and role menus

@@ -75,7 +75,7 @@ class Starboard(commands.Cog):
             if callable(is_nsfw) and is_nsfw():
                 return
 
-        if not starboard_includes_private(self.bot.storage_path, guild.id) and not self._everyone_sees(guild, source_channel):
+        if not starboard_includes_private(self.bot.storage_path, guild.id) and not self._everyone_sees(guild, source_channel, starboard_channel):
             return  # a staff-only channel's messages don't belong on a public board
 
         key = (guild.id, payload.message_id)
@@ -123,9 +123,11 @@ class Starboard(commands.Cog):
         save_starboard_post(self.bot.storage_path, guild.id, message.id, starboard_message.id, star_count)
 
     @staticmethod
-    def _everyone_sees(guild: discord.Guild, channel) -> bool:
-        """Whether @everyone can see this channel (for a thread: its channel,
-        and private threads never)."""
+    def _everyone_sees(guild: discord.Guild, channel, board=None) -> bool:
+        """Whether this channel is as public as the starboard: @everyone can
+        see it, or every role (and @everyone) that can see the starboard can
+        see it too, as in a server closed to unverified accounts. A thread
+        counts as its channel; private threads never do."""
         if isinstance(channel, discord.Thread):
             if channel.type == discord.ChannelType.private_thread:
                 return False
@@ -133,10 +135,37 @@ class Starboard(commands.Cog):
             if channel is None:
                 return False
         everyone = guild.default_role
-        overwrite = channel.overwrites_for(everyone).view_channel
-        if overwrite is not None:
-            return overwrite
-        return bool(everyone.permissions.view_channel or everyone.permissions.administrator)
+        if Starboard._role_sees(everyone, everyone, channel):
+            return True
+        if board is None:
+            return False
+        roles = [everyone, *getattr(guild, "roles", ())]
+        for source in (board, channel):
+            roles += [target for target in getattr(source, "overwrites", {}) if hasattr(target, "permissions")]  # roles, not members
+        board_viewers = [role for role in roles if Starboard._role_sees(everyone, role, board)]
+        if not board_viewers:
+            return False  # a starboard only staff see: keep to the old rule
+        return all(Starboard._role_sees(everyone, role, channel) for role in board_viewers)
+
+    @staticmethod
+    def _role_sees(everyone, role, channel) -> bool:
+        """Whether a member holding only `role` (and @everyone) can see the
+        channel, by Discord's order: base permissions, Administrator, then the
+        @everyone overwrite, then the role's own. Administrators are left out
+        (they see everything, so they never make a channel count as public)."""
+        if role.permissions.administrator and role is not everyone:
+            return False
+        if everyone.permissions.administrator:
+            return True
+        view = bool(everyone.permissions.view_channel or role.permissions.view_channel)
+        base = channel.overwrites_for(everyone).view_channel
+        if base is not None:
+            view = base
+        if role is not everyone:
+            own = channel.overwrites_for(role).view_channel
+            if own is not None:
+                view = own
+        return view
 
     async def _author_reacted(self, reaction: discord.Reaction, author_id: int) -> bool:
         """Whether the message author is among a reaction's reactors. Costs a
