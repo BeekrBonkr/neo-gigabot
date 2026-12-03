@@ -298,7 +298,6 @@ def test_lockdown_commands_start_report_and_end_a_lockdown(storage):
     assert replies == ["Lockdown Started", "Lockdown", "Lockdown Ended", "No Lockdown"]
 
 
-@pytest.mark.xfail(strict=True, reason="F-23: a member anti-raid kicks is still greeted in public and by DM")
 def test_a_member_turned_away_by_antiraid_is_not_greeted(storage, monkeypatch):
     from cogs.antiraid import AntiRaid
     from cogs.welcome import Welcome
@@ -318,7 +317,46 @@ def test_a_member_turned_away_by_antiraid_is_not_greeted(storage, monkeypatch):
     bot = NS(storage_path=storage, user=NS(id=42), embeds=NS(warning_embed=lambda *a: None))
     for cog in (AntiRaid(bot), Welcome(bot)):  # discord.py runs every on_member_join listener
         asyncio.run(cog.on_member_join(member))
-    assert member.kicked and sent == [] and dms == []
+    # the one DM is anti-raid's own notice (an embed, so no text); the welcome DM text never goes out
+    assert member.kicked and sent == [] and dms == [None]
+
+
+def test_join_automations_skip_a_member_antiraid_turns_away(storage, monkeypatch):
+    import cogs.automations as automations
+    from cogs.antiraid import AntiRaid
+
+    monkeypatch.setattr(automations, "build_event", lambda kind, guild, member=None: (kind, member.id))
+    update_guild_settings(storage, 1, {"antiraid_min_account_age_days": 7})
+    bot = NS(storage_path=storage)
+    raid = AntiRaid(bot)
+    bot.get_cog = lambda name: raid if name == "AntiRaid" else None
+    cog = automations.Automations.__new__(automations.Automations)
+    dispatched = []
+    cog.bot, cog.engine, cog._listening = bot, NS(dispatch=dispatched.append), lambda guild, kind: True
+    for member_id, age in ((5, timedelta(hours=2)), (6, timedelta(days=30))):
+        asyncio.run(cog.on_member_join(NS(id=member_id, bot=False, guild=NS(id=1), created_at=datetime.now(timezone.utc) - age)))
+    assert dispatched == [("member_join", 6)]
+
+
+def test_the_member_who_starts_a_lockdown_is_still_greeted_whichever_listener_runs_first(storage):
+    """F-23: the decision is made once per join, so a lockdown that this very
+    join starts does not stop its greeting (anti-raid does not kick them)."""
+    from cogs.antiraid import AntiRaid
+    from cogs.welcome import Welcome
+    from tests.test_welcome import _member
+
+    dms = []
+    member, sent = _member(dms)
+    member.id, member.created_at = 5, datetime.now(timezone.utc) - timedelta(days=400)
+    update_guild_settings(storage, 1, {"antiraid_enabled": True, "antiraid_join_limit": 1, "welcome_enabled": True, "welcome_channel_ids": ["7"],
+                                       "join_message": "Welcome {name}!", "welcome_dm_message": "Hi {name}", "welcome_styles": ["text"]})
+    bot = NS(storage_path=storage, user=NS(id=42), embeds=NS(warning_embed=lambda *a: None))
+    raid = AntiRaid(bot)
+    bot.get_cog = lambda name: raid if name == "AntiRaid" else None
+    asyncio.run(raid.on_member_join(member))          # the limit is 1: this join starts a lockdown
+    assert raid.tracker.remaining(1) > 0
+    asyncio.run(Welcome(bot).on_member_join(member))
+    assert sent and dms
 
 
 def test_a_modules_manager_cannot_point_verification_at_an_admin_role(storage):
