@@ -312,7 +312,6 @@ def test_forms_module_off_stops_website_answers(storage):
     run(storage, scenario)
 
 
-@pytest.mark.xfail(strict=True, reason="FRM-5: a non-member on an 'anyone' form gets every text channel name, hidden ones included")
 def test_channel_picker_hides_private_channels_from_non_members(storage):
     async def scenario(w, get, post):
         class Hidden(Channel):
@@ -326,6 +325,7 @@ def test_channel_picker_hides_private_channels_from_non_members(storage):
         status, as_outsider = await get(f"forms/{form_id}", user_id=OUTSIDER)
         assert status == 200
         assert "staff-secrets" not in [c["name"] for c in as_outsider["pickers"]["channels"]]
+        assert "responses" in [c["name"] for c in as_outsider["pickers"]["channels"]]           # what @everyone can see is still offered
 
     run(storage, scenario)
 

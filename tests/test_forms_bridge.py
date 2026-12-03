@@ -84,7 +84,7 @@ def world(storage):
 
     guild = NS(id=GUILD, name="Server", owner_id=1, me=me, icon=None, members=[*people.values(), me], roles=list(ROLES),
                text_channels=list(channels.values()), get_member=people.get, get_role=lambda rid: next((r for r in ROLES if r.id == rid), None),
-               get_channel=channels.get, fetch_ban=fetch_ban, unban=unban, member_count=5, created_at=None, unavailable=False, voice_client=None)
+               get_channel=channels.get, default_role=EVERYONE, fetch_ban=fetch_ban, unban=unban, member_count=5, created_at=None, unavailable=False, voice_client=None)
     for member in people.values():
         member.guild = guild
     for role in ROLES:

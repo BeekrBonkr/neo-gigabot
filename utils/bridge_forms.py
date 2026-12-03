@@ -97,7 +97,8 @@ class FormsRoutes:
         if "role" in kinds:
             found["roles"] = [{"id": str(role.id), "name": role.name} for role in sorted(guild.roles, key=lambda r: -r.position) if not role.is_default()][:PICKER_ENTRIES]
         if "channel" in kinds:
-            visible = [channel for channel in guild.text_channels if member is None or channel.permissions_for(member).view_channel]
+            viewer = member if member is not None else guild.default_role  # someone not in the server sees only what @everyone can
+            visible = [channel for channel in guild.text_channels if channel.permissions_for(viewer).view_channel]
             found["channels"] = [{"id": str(channel.id), "name": channel.name} for channel in visible][:PICKER_ENTRIES]
         return found
 
