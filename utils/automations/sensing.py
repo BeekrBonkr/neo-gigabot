@@ -9,6 +9,8 @@ import re
 from datetime import datetime
 from typing import Any
 
+from utils.numbers import is_digits
+
 _LINK = re.compile(r"https?://\S+", re.IGNORECASE)
 _INVITE = re.compile(r"(discord\.gg|discord(?:app)?\.com/invite)/\S+", re.IGNORECASE)
 
@@ -110,7 +112,7 @@ def find(kind: str, query: str, guild: Any) -> Any:
     if not query or guild is None:
         return None
     digits = query.strip("<@!#&>")
-    if digits.isdigit():
+    if is_digits(digits):
         getter = {"member": "get_member", "channel": "get_channel", "role": "get_role"}[kind]
         found = getattr(guild, getter, lambda _id: None)(int(digits))
         if found is not None:

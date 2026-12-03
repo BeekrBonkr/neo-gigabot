@@ -233,13 +233,15 @@ def save(storage_path: Path, guild_id: int, name: Any, rule: Any, user_id: int, 
     cleaned = model.validate_rule(rule)
     ensure_tables(storage_path)
     now = _iso(datetime.now(timezone.utc))
+    before = get(storage_path, guild_id, automation_id) if automation_id else None
     try:
         automation_id = _save_locked(storage_path, guild_id, name, cleaned, user_id, automation_id, now,
                                      enabled=enabled, bypass_limit=bypass_limit, limit_exempt=limit_exempt, expected_updated_at=expected_updated_at)
     except sqlite3.IntegrityError:
         raise AutomationError(f"There is already an automation called \"{name}\".") from None
     _drop_index(storage_path)
-    clear_schedule(storage_path, automation_id)  # a changed schedule counts from now
+    if before is None or (before.get("rule") or {}).get("trigger") != cleaned.get("trigger"):
+        clear_schedule(storage_path, automation_id)  # a changed schedule counts from now
     declare_missing(storage_path, guild_id, cleaned, user_id)
     return get(storage_path, guild_id, automation_id)
 
@@ -517,7 +519,8 @@ def define_variable(storage_path: Path, guild_id: int, name: Any, scope: Any, ki
     if name not in existing and len(existing) >= MAX_VARIABLE_NAMES:
         raise AutomationError(f"A server can have up to {MAX_VARIABLE_NAMES} variables.")
     if name in existing and existing[name]["scope"] != scope:
-        users = [a["name"] for a in list_for_guild(storage_path, guild_id) if name in variable_uses(a["draft"] or a["rule"])]
+        users = [a["name"] for a in list_for_guild(storage_path, guild_id)
+             if name in variable_uses(a["rule"]) or (a["draft"] and name in variable_uses(a["draft"]))]
         values = next((v for v in list_values(storage_path, guild_id) if v["name"] == name), None)
         if users or (values and (values["value"] is not None or values["members"])):
             raise AutomationError("Reset the variable and take it out of every automation before changing whether it is global or per-member.")
@@ -550,7 +553,8 @@ def declare_missing(storage_path: Path, guild_id: int, rule: dict[str, Any], use
 
 def delete_variable(storage_path: Path, guild_id: int, name: str) -> None:
     """Forget a variable and every value kept in it. Refused while an automation uses it."""
-    users = [a["name"] for a in list_for_guild(storage_path, guild_id) if name in variable_uses(a["draft"] or a["rule"])]
+    users = [a["name"] for a in list_for_guild(storage_path, guild_id)
+             if name in variable_uses(a["rule"]) or (a["draft"] and name in variable_uses(a["draft"]))]
     if users:
         raise AutomationError(f"{', '.join(users[:3])} {'uses' if len(users) == 1 else 'use'} this variable. Take it out of them first.")
     with connect(storage_path) as connection:

@@ -33,6 +33,7 @@ CHANNEL_NEEDS: dict[str, dict[str, tuple[str, ...]]] = {
     "slowmode": {"channel": ("manage_channels",)}, "rename_channel": {"channel": ("manage_channels",)},
     "purge": {"channel": ("manage_messages", "read_message_history")},
     "run_command": {"channel": ("send_messages",), "reply_channel": ("send_messages",)},
+    "move_voice": {"channel": ("view_channel", "connect")}, "set_topic": {"channel": ("manage_channels",)},
 }
 
 

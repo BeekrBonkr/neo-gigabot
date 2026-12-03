@@ -254,6 +254,20 @@ class DiscordExecutor:
             return channel_facts(value)[0]
         return {}
 
+    def _reachable(self, guild: Any, member: Any, automation: dict[str, Any]) -> None:
+        """Blocks that act on a member (which may be wired in, so picked at run
+        time) only reach someone below both the bot and whoever saved it."""
+        if member is None or not hasattr(member, "top_role"):
+            raise StepError("The member is no longer in the server.")
+        if member.id == guild.owner_id:
+            raise StepError("Automations don't act on the server owner this way.")
+        if guild.me is not None and member.top_role >= guild.me.top_role and member.id != guild.me.id:
+            raise StepError("The member's highest role is at or above the bot's.")
+        saver = automation.get("updated_by")
+        editor = guild.get_member(int(saver)) if saver else None
+        if editor is not None and editor.id != guild.owner_id and member.id != editor.id and member.top_role >= editor.top_role:
+            raise StepError("The member's highest role is at or above that of whoever saved this automation.")
+
     def wired_problem(self, step: dict[str, Any], event: Event, automation: dict[str, Any]) -> str | None:
         """Saving checks the roles and channels typed into a block; wired ones are
         only known as it runs, so the same checks happen here, for this block with
@@ -545,13 +559,13 @@ class DiscordExecutor:
                 return f"Posted in #{getattr(channel, 'name', channel.id)}"
             if kind == "reply":
                 message = await self._message(event)
-                await message.reply(**self._message_parts(step, text), allowed_mentions=self._mentions(step, event))
+                event.objects["sent"] = await message.reply(**self._message_parts(step, text), allowed_mentions=self._mentions(step, event))
                 return "Replied"
             if kind == "dm_member":
                 if member is None or getattr(member, "bot", False):
                     raise StepError("There is no member to DM.")
                 parts = self._message_parts(step, text)
-                await member.send(**parts, allowed_mentions=discord.AllowedMentions.none())
+                event.objects["sent"] = await member.send(**parts, allowed_mentions=discord.AllowedMentions.none())
                 return f"Sent a DM to {member.display_name}"
             if kind == "react":
                 message = await self._message(event)
@@ -595,6 +609,8 @@ class DiscordExecutor:
                     return f"Removed the {options['emoji']} reactions"
                 await message.clear_reactions()
                 return "Removed every reaction"
+            if kind in ("remove_timeout", "voice_mute", "move_voice", "disconnect_voice", "set_nickname"):
+                self._reachable(guild, member, automation)
             if kind == "remove_timeout":
                 if member is None or not hasattr(member, "timeout"):
                     raise StepError("The member is no longer in the server.")
@@ -790,11 +806,16 @@ class Automations(commands.Cog):
                 options = automation["rule"]["trigger"].get("options", {})
                 state = states.get(automation["id"])
                 if state is None:
-                    store.set_schedule(path, automation["id"], schedule.next_run(options, now))
-                    continue
+                    # from the last tick, so a time that fell between it and this one isn't skipped
+                    since = now if options.get("every") == "minutes" else now - timedelta(seconds=61)
+                    state = {"done": False, "next_at": schedule.next_run(options, since)}
+                    store.set_schedule(path, automation["id"], state["next_at"])
                 if state["done"] or state["next_at"] is None or state["next_at"] > now:
                     continue
-                store.set_schedule(path, automation["id"], schedule.next_run(options, now), now)  # first, so a crash can't run it twice
+                following = schedule.next_run(options, state["next_at"])  # counted from when it was due, so it doesn't drift
+                if following is not None and following <= now:
+                    following = schedule.next_run(options, now)  # the bot was down: a missed run happens once
+                store.set_schedule(path, automation["id"], following, now)  # first, so a crash can't run it twice
                 guild = self.bot.get_guild(guild_id)
                 if guild is None or not module_enabled(path, guild_id, MODULE):
                     continue

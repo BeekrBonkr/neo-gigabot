@@ -514,6 +514,9 @@ class Engine:
         run = flow.Run(self, automation, event, rule, dry=dry)
         passed, checks = (True, []) if skip_conditions else _only_if(run)
         if not passed:
+            if limited:  # working out "Only if" took time too (review 2026-12-03)
+                self.limits.add_busy(event.guild_id, run.busy())
+                self.limits.add_evaluations(event.guild_id, run.evaluated)
             return self._log(automation, event, "skipped", {"conditions": checks}, dry=dry)
         if limited:
             refusal = self.limits.run_allowed(automation, member_id, loop_check=loop_check)
@@ -542,6 +545,10 @@ class Engine:
                 await self._pause(run.automation, str(exc))
         except StepError:
             status = "failed"
+        except Exception:  # noqa: BLE001 - a bug must still show in the run log, and never fail open silently
+            LOGGER.exception("Automation %s broke while running", run.automation.get("id"))
+            status = "failed"
+            run.results.append({"type": "error", "label": "Error", "ok": False, "result": "Something went wrong inside the bot while running this."})
         finally:
             if not run.dry and not unlimited(run.automation, run.event):
                 self.limits.add_busy(run.event.guild_id, run.busy())

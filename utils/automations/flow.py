@@ -45,15 +45,22 @@ def as_bool(value: Any) -> bool:
     return value is not None
 
 
+# Fact keys that describe the event's member or channel (cogs/automations.py member_facts, channel_facts).
+_OWN_FACTS = {"member": ("member_",), "channel": ("channel_id", "category_id", "parent_id")}
+
+
 def as_number(value: Any) -> float:
+    """Always a finite number: nan is 0 and infinity is held at +/- 1e15, so
+    nothing later raises on int() or round()."""
     if isinstance(value, bool):
         return 1.0 if value else 0.0
-    if isinstance(value, (int, float)):
-        return float(value)
     try:
-        return float(str(value).replace(",", "").strip())
-    except (TypeError, ValueError):
+        number = float(value) if isinstance(value, (int, float)) else float(str(value).replace(",", "").strip())
+    except (TypeError, ValueError, OverflowError):
         return 0.0
+    if number != number:
+        return 0.0
+    return max(-1e15, min(1e15, number))
 
 
 def as_text(value: Any) -> str:
@@ -192,9 +199,19 @@ class Run:
             return _operate(node_type, options, self, node["id"])
         facts = self.event.facts
         spec = spec_of(node_type)
+        if options.get("match") == "regex" and self.wired(node["id"], "text"):
+            # a typed pattern was checked when saving; a wired one may come from a member, so it is plain text
+            options = {**options, "text": re.escape(as_text(options.get("text")))}
         target = graph.TARGETS.get(spec.get("needs"), (None,))[0]
         if target and self.wired(node["id"], target):
-            facts = {**facts, **self.engine.facts_for(spec["needs"], self.input(node["id"], target))}
+            value = self.input(node["id"], target)
+            found = self.engine.facts_for(spec["needs"], value)
+            if not found:  # nobody/nothing came down the wire: don't fall back on the event's own member or channel
+                entry = {"id": node["id"], "type": node_type, "label": spec["label"], "passed": False, "why": f"no {spec['needs']} came in"}
+                if len(self.checks) < 50:
+                    self.checks.append(entry)
+                return False
+            facts = {**facts, **found}
         passed, why = self.engine.check(node_type, options, facts)
         entry = {"id": node["id"], "type": node_type, "label": spec["label"], "passed": passed, "why": why}
         if len(self.checks) < 50:
@@ -242,6 +259,8 @@ class Run:
                 current = None
                 continue
             current = await self._block(node, stack)
+            if current is not None and current in stack:
+                current = None  # a branch met an If's next again: that runs once, when its turn comes
 
     async def _block(self, node: dict[str, Any], stack: list[str | None]) -> str | None:
         """Run one block; the id of the block after it (or None)."""
@@ -250,7 +269,9 @@ class Run:
         self.engine.counted(self)
         first = len(self.results)
         try:
-            return await self._do(node, stack)
+            after = await self._do(node, stack)
+            self.engine.counted(self)  # what this block worked out, before going on (or ending)
+            return after
         finally:
             if len(self.results) > first:
                 entry = self.results[first]
@@ -269,7 +290,7 @@ class Run:
             branch = "then" if passed else "else"
             self.results.append({"type": "if", "label": "If", "ok": True, "branch": branch, "checks": list(self.checks),
                                  "result": (f"{'Yes' if passed else 'No'}, so {branch}" + (f" ({why})" if why else ""))[:300]})
-            if nxt is not None:
+            if nxt is not None and nxt not in stack:
                 stack.append(nxt)
             return self.flow_out.get((node_id, branch))
         if node_type == "stop":
@@ -311,6 +332,8 @@ class Run:
                 raise engine_module.StepError(problem)
         self.actions += 1
         self.engine.acted(self, node_type)
+        for _type, key in graph.STEP_GIVES.get(node_type, {}).values():
+            view.objects.pop(key, None)  # an earlier block's message is not this one's
         began = self.clock()
         try:
             await self.engine.perform_step(step, self.automation, view, self.results, self.dry, text)
@@ -335,12 +358,15 @@ class Run:
         if target and self.wired(node["id"], target):
             value = self.input(node["id"], target)
             objects = {**self.event.objects, spec["needs"]: value}
-            facts = {**self.event.facts, **self.engine.facts_for(spec["needs"], value)}
+            found = self.engine.facts_for(spec["needs"], value) if spec["needs"] in ("member", "channel") else {}
+            # the event's own facts about that kind of thing don't belong to what came in
+            own = _OWN_FACTS.get(spec["needs"], ())
+            facts = {**{k: v for k, v in self.event.facts.items() if not (own and k.startswith(own))}, **found}
             if spec["needs"] == "message":
                 objects["message_id"] = getattr(value, "id", None)
                 objects["channel"] = getattr(value, "channel", None) or self.event.objects.get("channel")
         values = self.template_values(node)
-        wired_fields = any(self.wired(node["id"], f["key"]) for f in spec.get("fields", []) if f["kind"] in ("channel", "role"))
+        wired_fields = any(self.wired(node["id"], f["key"]) for f in spec.get("fields", []))
         if objects is None and not values and not wired_fields:
             return self.event
         return dataclasses.replace(self.event, objects=objects or dict(self.event.objects), facts=facts or self.event.facts,

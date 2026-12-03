@@ -52,7 +52,9 @@ _CONVERTS = {("number", "boolean"), ("boolean", "number"), ("text", "number"), (
 FIELD_SOCKETS = {"text": "text", "template": "text", "emoji": "text", "number": "number", "duration": "number", "decimal": "number",
                  "integer": "number", "bool": "boolean", "channel": "channel", "role": "role"}
 # Fields that stay fields even though their kind could take a wire: they are checked when saving.
-NO_SOCKET = {"embed_color", "match"}
+# Fields that only take a typed value: "match" changes how the text is read, and
+# "ping_roles" decides whether saving needs Mention Everyone (review 2026-12-03).
+NO_SOCKET = {"embed_color", "match", "ping_roles"}
 
 # What a trigger gives -> the Event's data outputs.
 EVENT_DATA = {"member": "member", "channel": "channel", "message": "message", "role": "role"}
