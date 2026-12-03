@@ -80,7 +80,6 @@ def test_ping_roles_lets_message_content_ping_everyone(storage):
     assert not (mentions.everyone and "@everyone" in content), content
 
 
-@pytest.mark.xfail(strict=True, reason="AUT-7: names put into nicknames/thread/channel names keep Markdown backslashes")
 def test_a_nickname_from_member_name_gets_markdown_backslashes(storage):
     bot, guild, channel, mod, sam, low, high = setup_server(storage)
     cog = Automations(bot)
@@ -115,6 +114,23 @@ def test_a_signal_value_carries_no_mentions(storage):
     store.save(storage, 1, "Receiver", rule("signal_received", options={"signal": "relay"}, steps=[send("got {signal.value}")]), 5)
     asyncio.run(engine.process(event(content="@everyone hi")))
     assert executor.done == [("send_message", "got @\u200beveryone hi")]
+
+
+def test_thread_and_channel_names_show_names_as_written_but_messages_stay_escaped(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    cog = Automations(bot)
+    sam.display_name = sam.name = "*star*_guy"
+    made = []
+
+    async def create_thread(name, reason=None):
+        made.append(name)
+
+    message = NS(id=555, content="hi", attachments=[], create_thread=create_thread)
+    e = build_event("message_sent", guild, member=sam, channel=channel, message=message)
+    asyncio.run(cog.executor.perform({"type": "create_thread", "options": {"name": "{member.name}'s thread"}}, e, {"id": 1, "name": "T"}, Text(e, random.Random())))
+    assert made == ["*star*_guy's thread"]
+    asyncio.run(cog.executor.perform(send("{member.name} said hi", channel="70"), e, {"id": 1, "name": "T"}, Text(e, random.Random())))
+    assert channel.sent[0][0] == "\\*star\\*\\_guy said hi"  # in a message, Markdown in a name is still shown as typed by escaping it
 
 
 def test_dm_and_ping_roles_off_never_let_member_text_ping(storage):

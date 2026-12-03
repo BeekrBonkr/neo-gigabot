@@ -21,7 +21,7 @@ from utils.automations import access, model, store, templates
 from utils.automations import commands as command_catalog
 from utils.automations import hooks
 from utils.automations.engine import Engine, Event, StepError, link_facts
-from utils.automations.variables import ago
+from utils.automations.variables import ago, render
 from utils.modules import module_enabled
 from utils.settings import get_guild_settings, get_logging_channel_id, get_mod_log_channel_id, update_guild_settings
 from utils.website import site_link
@@ -36,6 +36,27 @@ STATUS_ICONS = {"ok": "✅", "failed": "❌", "skipped": "⏭️", "paused": "�
 
 def _plain(name: str) -> str:
     return discord.utils.escape_mentions(discord.utils.escape_markdown(str(name)))
+
+
+# Undoes discord.utils.escape_markdown (and, for names, escape_mentions) on a
+# value: fields that are not messages (a nickname, a thread or channel name, a
+# command's argument) show Markdown as typed, so the backslashes would show.
+_MARKDOWN_ESCAPED = re.compile(r"\\([_\\~|*`>#\-\[\]()])")
+
+
+def _unescape(value: Any, *, mentions: bool) -> str:
+    text = _MARKDOWN_ESCAPED.sub(r"\1", str(value))
+    return text.replace("@\u200b", "@") if mentions else text
+
+
+def unescaped_text(text: Any, *, mentions: bool = True) -> Any:
+    """`text` (engine.Text), filling in values without the Markdown escaping
+    meant for messages (audit UX-49). Only values change, never the template."""
+    values = getattr(text, "values", None)
+    if values is None:
+        return text
+    plain = {key: _unescape(value, mentions=mentions) if isinstance(value, str) else value for key, value in values.items()}
+    return lambda template: render(template or "", plain, rng=text.rng)
 
 
 def member_facts(member: Any, now: datetime) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -331,9 +352,9 @@ class DiscordExecutor:
         if kind in ("add_role", "remove_role"):
             return f"Would {'give' if kind == 'add_role' else 'take'} {role_name()} {'to' if kind == 'add_role' else 'from'} {who}"
         if kind == "create_thread":
-            return f"Would start the thread {text(options['name'])[:100]}"
+            return f"Would start the thread {unescaped_text(text)(options['name'])[:100]}"
         if kind == "set_nickname":
-            return f"Would rename {who} to {text(options['nickname'])[:32]}"
+            return f"Would rename {who} to {unescaped_text(text)(options['nickname'])[:32]}"
         if kind == "slowmode":
             return f"Would set slowmode in {channel_name()} to {options['seconds']}s"
         if kind == "purge":
@@ -390,11 +411,12 @@ class DiscordExecutor:
             raise StepError("The person who last saved it is no longer in the server.")
         channel = self._channel({"options": {"channel": options.get("channel")}}, event)
         values = {}
+        args_text = unescaped_text(text, mentions=False)  # a name typed into an argument has to match as written (audit UX-49)
         for option in spec["options"]:
             raw = step.get("args", {}).get(option["name"])
             if raw in (None, ""):
                 continue
-            filled = text(raw) if "{" in raw else raw
+            filled = args_text(raw) if "{" in raw else raw
             if not filled.strip() and not option["required"]:
                 continue
             try:
@@ -444,7 +466,7 @@ class DiscordExecutor:
                 await moderation.escalate_warning(guild, member, total)
             return f"Warned {member.display_name} (warning {total})"
         if kind == "timeout_member":
-            from utils.automations.variables import ago
+            from utils.automations.variables import ago, render
 
             seconds = int(options["seconds"])
             delta = min(timedelta(seconds=seconds), MAX_TIMEOUT)
@@ -496,7 +518,7 @@ class DiscordExecutor:
                 return "Deleted the message"
             if kind == "create_thread":
                 message = await self._message(event)
-                name = text(options["name"])[:100] or "Thread"
+                name = unescaped_text(text)(options["name"])[:100] or "Thread"
                 await message.create_thread(name=name, reason=reason)
                 return f"Started the thread {name}"
             if kind == "publish_message":
@@ -527,13 +549,13 @@ class DiscordExecutor:
                     raise StepError("The member is no longer in the server.")
                 if member.id == guild.owner_id or (guild.me is not None and member.top_role >= guild.me.top_role):
                     raise StepError("The bot can't rename someone at or above its highest role, or the server owner.")
-                nick = text(options["nickname"])[:32] or None
+                nick = unescaped_text(text)(options["nickname"])[:32] or None
                 self.remember_own(guild.id, member.id, "nick")
                 await member.edit(nick=nick, reason=reason)
                 return f"Renamed {member.name} to {nick}"
             if kind == "rename_channel":
                 channel = self._channel(step, event)
-                name = text(options["name"]).strip()[:100]
+                name = unescaped_text(text)(options["name"]).strip()[:100]
                 if not name:
                     raise StepError("The new name came out empty.")
                 if name == channel.name:
