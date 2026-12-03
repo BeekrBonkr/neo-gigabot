@@ -110,7 +110,8 @@ class Automod(commands.Cog):
                 return None
         mention_count = len(message.raw_mentions) + len(message.raw_role_mentions) + (1 if message.mention_everyone else 0)
         scam_list = scamlinks.load(self.bot.storage_path) if rules.rule_action(settings, "scam") != "off" else None
-        rule = rules.content_violation(message.content, mention_count, settings, scam_list)
+        # the whole message: a forwarded message's text counts like typed text
+        rule = rules.content_violation(self._whole(message)[0], mention_count, settings, scam_list)
         if rule == "scam":
             await self.learn_scam_post(message, "scam", settings)
         if rule is None and rules.rule_action(settings, "scampost") != "off" and await self._known_scam_post(message):

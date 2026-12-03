@@ -173,7 +173,6 @@ def test_a_servers_allowed_domains_override_the_scam_list(storage, monkeypatch):
     assert asyncio.run(cog.check(message)) is None and deleted == []
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-2: scam/invite/word rules only read message.content, never a forwarded message's text")
 def test_a_forwarded_scam_link_is_caught_like_a_typed_one(storage, monkeypatch):
     cog = _automod(storage, monkeypatch)
     scamlinks.block(storage, "steamcommunlty.example")
@@ -181,6 +180,14 @@ def test_a_forwarded_scam_link_is_caught_like_a_typed_one(storage, monkeypatch):
     message, deleted, _ = _msg(storage, "")
     message.message_snapshots = [NS(content="Free nitro: https://steamcommunlty.example/gift discord.gg/raid", attachments=[])]
     assert asyncio.run(cog.check(message)) == "scam" and deleted == [True]
+
+
+def test_a_forwarded_banned_word_is_caught(storage, monkeypatch):
+    cog = _automod(storage, monkeypatch)
+    update_guild_settings(storage, 1, {"automod_words_action": "delete", "automod_banned_words": "slur"})
+    message, deleted, _ = _msg(storage, "look at this")
+    message.message_snapshots = [NS(content="what a slur", attachments=[])]
+    assert asyncio.run(cog.check(message)) == "words" and deleted == [True]
 
 
 @pytest.mark.xfail(strict=True, reason="MOD-3: banned words are matched on raw text, so lookalike letters or a zero-width space get past")
