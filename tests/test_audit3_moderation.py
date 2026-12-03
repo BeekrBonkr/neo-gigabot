@@ -173,6 +173,27 @@ def test_schedule_commands_only_point_at_automations(storage):
     assert told == [("Moved to Automations", True)] * 3
 
 
+def test_the_old_website_schedules_route_changes_nothing(storage, monkeypatch):
+    """Audit 3 UX-68: scheduled actions live in automations now, so the old route can't delete what was moved."""
+    from aiohttp.test_utils import TestClient, TestServer
+    from test_panel_reactionroles import AUTH, GUILD_ID, _world
+    from utils import schedules as schedule_store
+
+    cog, _ = _world(storage)
+
+    async def go():
+        async with TestClient(TestServer(cog.build_app())) as client:
+            for action in ("add", "remove"):
+                answer = await client.post(f"/v1/guilds/{GUILD_ID}/schedules", headers=AUTH, json={"user_id": "1", "action": action, "id": "1"})
+                assert answer.status == 410 and "When the schedule fires" in (await answer.json())["error"]
+
+    removed = []
+    monkeypatch.setattr(schedule_store, "remove", lambda *a, **k: removed.append(a))
+    asyncio.run(go())
+    assert removed == []
+
+
+
 def test_a_stored_schedule_becomes_a_switched_on_automation_and_its_row_goes(storage):
     from utils import schedules as old
     from utils.automations import migrate_schedules, store

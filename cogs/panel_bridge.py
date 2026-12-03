@@ -56,7 +56,6 @@ from utils import newsletter as newsletter_store
 from utils import playlists as playlist_store
 from utils import reactionroles as reaction_role_store
 from utils import rolemenus as role_menu_store
-from utils import schedules as schedule_store
 from utils import starboard as starboard_store
 from utils import stickies as sticky_store
 from utils import sticky_roles as sticky_role_store
@@ -2014,21 +2013,11 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         raise BridgeError(400, "Unknown action.")
 
     async def h_schedules_action(self, request: web.Request) -> web.Response:
-        """Add or remove one of a server's scheduled actions, as one of its admins."""
-        guild = self._guild(request)
-        body = await self._json(request)
-        admin = self._rr_admin(guild, self._user_id(request, str(body.get("user_id", ""))))
-        action = str(body.get("action", ""))
-        if action == "add":
-            # /schedule became the "On a schedule" automation event (owner decision 2026-12-03)
-            raise BridgeError(410, "Scheduled actions are now automations: start one with the \"On a schedule\" event.")
-        if action == "remove":
-            raw = str(body.get("id", ""))
-            removed = schedule_store.remove(self.storage, guild.id, int(raw)) if is_digits(raw) else None
-            if removed is None:
-                raise BridgeError(404, "That scheduled action no longer exists.")
-            return web.json_response({"ok": True, "detail": "Cancelled the scheduled action", "before": removed})
-        raise BridgeError(400, "Unknown action.")
+        """Scheduled actions are automations now (owner decision 2026-12-03):
+        the website no longer calls this, and an old page that still does is
+        told where they went. Nothing is changed here, so what was moved to
+        automations can't be deleted from under them."""
+        raise BridgeError(410, "Scheduled actions are now automations: use one with the \"When the schedule fires\" event.")
 
     async def h_honeypot_action(self, request: web.Request) -> web.Response:
         """create: make a honeypot channel and switch the honeypot on for it.
