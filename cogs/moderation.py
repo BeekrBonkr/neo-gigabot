@@ -304,15 +304,27 @@ class Moderation(commands.Cog):
         link = site_link(self.bot, "Appeal this ban", f"/appeal/{guild.id}")
         return f"\n\nIf you think this was a mistake: {link}." if settings.get("appeals_enabled") and link else ""
 
-    async def _try_dm(self, user: discord.abc.User, embed: discord.Embed, *, guild_id: int | None = None) -> None:
-        # Guild-scoped DMs (kick/ban/mute/warn notices) can be turned off per
-        # guild; pass no guild_id for DMs that aren't moderation notices.
+    async def _try_dm(self, user: discord.abc.User, embed: discord.Embed, *, guild_id: int | None = None) -> bool:
+        """DM someone, quietly. True if the message went out.
+        Guild-scoped DMs (kick/ban/mute/warn notices) can be turned off per
+        guild; pass no guild_id for DMs that aren't moderation notices."""
         if guild_id is not None and not dm_on_mod_action_enabled(self.bot.storage_path, guild_id):
-            return
+            return False
         try:
             await user.send(embed=embed)
         except (discord.Forbidden, discord.HTTPException):
-            pass
+            return False
+        return True
+
+    async def _take_back_dm(self, user: discord.abc.User, guild: discord.Guild, action: str, notified: bool) -> None:
+        """The notice DM goes out before a kick or ban, while the member still
+        shares a server with the bot. When the action then fails, say so, so
+        they don't believe they were removed."""
+        if notified:
+            await self._try_dm(
+                user,
+                self.bot.embeds.info_embed("Correction", f"You were **not** {action} from **{guild.name}** after all. Please ignore the previous message."),
+            )
 
     async def _log_mod_action(
         self,
@@ -479,7 +491,7 @@ class Moderation(commands.Cog):
             )
             return
 
-        await self._try_dm(
+        notified = await self._try_dm(
             user,
             self.bot.embeds.warning_embed("You Were Kicked", f"You were kicked from **{interaction.guild.name}**.\nReason: {reason or 'No reason provided.'}"),
             guild_id=interaction.guild.id,
@@ -487,8 +499,10 @@ class Moderation(commands.Cog):
 
         try:
             await user.kick(reason=f"By {interaction.user} ({interaction.user.id}): {reason or 'No reason provided.'}")
-        except discord.Forbidden:
-            await self.bot.embeds.error_interaction(interaction, "Kick Failed", "I don't have permission to kick that member.", ephemeral=True)
+        except discord.HTTPException as error:
+            await self._take_back_dm(user, interaction.guild, "kicked", notified)
+            text = "I don't have permission to kick that member." if isinstance(error, discord.Forbidden) else "Discord refused the kick. Try again in a moment."
+            await self.bot.embeds.error_interaction(interaction, "Kick Failed", text, ephemeral=True)
             return
 
         await self.bot.embeds.success_interaction(interaction, "Member Kicked", f"{user.mention} has been kicked.\nReason: {reason or 'No reason provided.'}")
@@ -528,7 +542,7 @@ class Moderation(commands.Cog):
             )
             return
 
-        await self._try_dm(
+        notified = await self._try_dm(
             user,
             self.bot.embeds.error_embed(
                 "You Were Banned",
@@ -542,8 +556,10 @@ class Moderation(commands.Cog):
                 reason=f"By {interaction.user} ({interaction.user.id}): {reason or 'No reason provided.'}",
                 delete_message_seconds=delete_message_days * 86400,
             )
-        except discord.Forbidden:
-            await self.bot.embeds.error_interaction(interaction, "Ban Failed", "I don't have permission to ban that member.", ephemeral=True)
+        except discord.HTTPException as error:
+            await self._take_back_dm(user, interaction.guild, "banned", notified)
+            text = "I don't have permission to ban that member." if isinstance(error, discord.Forbidden) else "Discord refused the ban. Try again in a moment."
+            await self.bot.embeds.error_interaction(interaction, "Ban Failed", text, ephemeral=True)
             return
 
         await self.bot.embeds.success_interaction(interaction, "Member Banned", f"{user.mention} has been banned.\nReason: {reason or 'No reason provided.'}")
@@ -592,7 +608,7 @@ class Moderation(commands.Cog):
             return
 
         unban_at = discord.utils.utcnow() + delta
-        await self._try_dm(
+        notified = await self._try_dm(
             user,
             self.bot.embeds.error_embed(
                 "You Were Banned",
@@ -607,8 +623,10 @@ class Moderation(commands.Cog):
                 reason=f"Tempban ({duration}) by {interaction.user} ({interaction.user.id}): {reason or 'No reason provided.'}",
                 delete_message_seconds=delete_message_days * 86400,
             )
-        except discord.Forbidden:
-            await self.bot.embeds.error_interaction(interaction, "Ban Failed", "I don't have permission to ban that member.", ephemeral=True)
+        except discord.HTTPException as error:
+            await self._take_back_dm(user, interaction.guild, "banned", notified)
+            text = "I don't have permission to ban that member." if isinstance(error, discord.Forbidden) else "Discord refused the ban. Try again in a moment."
+            await self.bot.embeds.error_interaction(interaction, "Ban Failed", text, ephemeral=True)
             return
 
         add_tempban(self.bot.storage_path, interaction.guild.id, user.id, interaction.user.id, reason or "", unban_at)
@@ -690,10 +708,10 @@ class Moderation(commands.Cog):
             )
             return
 
-        await self._try_dm(
+        notified = await self._try_dm(
             user,
             self.bot.embeds.warning_embed(
-                "You Were Kicked",
+                "You Were Removed",
                 f"You were removed from **{interaction.guild.name}** and your recent messages were deleted. You can rejoin with an invite.\n"
                 f"Reason: {reason or 'No reason provided.'}",
             ),
@@ -702,8 +720,10 @@ class Moderation(commands.Cog):
         audit_reason = f"Softban by {interaction.user} ({interaction.user.id}): {reason or 'No reason provided.'}"
         try:
             await user.ban(reason=audit_reason, delete_message_seconds=delete_message_days * 86400)
-        except discord.Forbidden:
-            await self.bot.embeds.error_interaction(interaction, "Softban Failed", "I don't have permission to ban that member.", ephemeral=True)
+        except discord.HTTPException as error:
+            await self._take_back_dm(user, interaction.guild, "removed", notified)
+            text = "I don't have permission to ban that member." if isinstance(error, discord.Forbidden) else "Discord refused the softban. Try again in a moment."
+            await self.bot.embeds.error_interaction(interaction, "Softban Failed", text, ephemeral=True)
             return
         try:
             await interaction.guild.unban(user, reason=audit_reason)

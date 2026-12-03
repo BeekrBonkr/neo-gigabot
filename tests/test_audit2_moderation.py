@@ -122,6 +122,33 @@ def test_lock_explains_when_the_bot_cannot_edit_the_channel_permissions(server, 
         assert any(isinstance(c, dict) and c.get("manage_roles") for c in cells), command.name
 
 
+@pytest.mark.parametrize("command", ["kick", "ban", "softban", "tempban"])
+def test_a_failed_removal_is_taken_back_by_dm(server, command):
+    """F-16: the notice DM goes out first (afterwards the member may share no
+    server with the bot); when the action then fails, a correction follows."""
+    async def refuse(*args, **kwargs):
+        raise discord.Forbidden(NS(status=403, reason="Missing Permissions"), "Missing Permissions")
+
+    server.junior.kick = server.junior.ban = refuse
+    interaction = make_interaction(server.guild, server.senior)
+    args = ("1d",) if command == "tempban" else ()
+    asyncio.run(getattr(Moderation, command).callback(server.cog, interaction, server.junior, *args))
+    assert "Failed" in said(interaction)
+    assert len(server.junior.dms) == 2 and "not" in server.junior.dms[1].description
+
+
+def test_the_softban_notice_is_not_titled_kicked(server):
+    async def ban(**kwargs):
+        pass
+
+    async def unban(user, reason=None):
+        pass
+
+    server.junior.ban, server.guild.unban = ban, unban
+    asyncio.run(Moderation.softban.callback(server.cog, make_interaction(server.guild, server.senior), server.junior))
+    assert server.junior.dms[0].title == "You Were Removed"
+
+
 # ---------------------------------------------------------------- command permission defaults
 
 def test_command_permission_defaults_match_their_runtime_checks():
