@@ -68,10 +68,22 @@ def test_help_lists_every_top_level_command():
     assert listed <= tops, f"help names commands that are gone: {sorted(listed - tops)}"
 
 
-@pytest.mark.xfail(strict=True, reason="UX-23: /help never mentions the right-click menus (Edit Image, Quote Message, Datamosh)")
 def test_help_mentions_the_right_click_menus():
     source = (ROOT / "cogs" / "help.py").read_text()
     assert "Edit Image" in source and ("right-click" in source.lower() or "Apps" in source)
+
+
+def test_help_home_lists_every_right_click_menu():
+    from cogs.help import MENU_HELP, Help
+
+    tree = real_tree()
+    cog = Help.__new__(Help)
+    cog.bot = NS(tree=NS(get_command=lambda name: None, get_commands=tree.get_commands), embeds=make_bot(None).embeds, config=None)
+    text = cog.build_home_embed().description
+    assert "Right-click menus" in text and "**Apps**" in text
+    menus = [menu.name for menu in tree.get_commands(type=discord.AppCommandType.message)]
+    assert menus and set(menus) <= set(MENU_HELP)
+    assert all(f"**{name}** - {MENU_HELP[name]}" in text for name in menus)
 
 
 def test_every_error_reply_is_private():
