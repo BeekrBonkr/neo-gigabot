@@ -409,7 +409,10 @@ def unfinished(entry: dict[str, Any]) -> str | None:
         _cleaned, problems = graph.check(entry["rule"])
     except model.RuleError as exc:
         return str(exc)
-    errors = [p for p in problems if p["level"] == "error"]
+    # Publishing refuses a rule over the weight cap, so a published one over it came
+    # from the version 2 migration and kept running: switching it back on after a
+    # pause is allowed, and the editor still asks for it to be lighter (audit 3 F-127).
+    errors = [p for p in problems if p["level"] == "error" and p.get("field") != "weight"]
     return f"It isn't finished: {errors[0]['message']}" if errors else None
 
 

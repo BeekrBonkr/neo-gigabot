@@ -188,7 +188,6 @@ def test_a_layout_only_save_keeps_pending_waits(storage):
     assert store.pending_count(storage, 1) == {saved["id"]: 1}
 
 
-@pytest.mark.xfail(strict=True, reason="ENG-8: a migrated automation over the new weight cap can't be switched back on after a pause")
 def test_a_migrated_automation_can_be_switched_back_on_after_a_pause(storage):
     store.ensure_tables(storage)
     v1 = {"v": 1, "trigger": {"type": "message_sent", "options": {"text": "!clean"}},
