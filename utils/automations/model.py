@@ -295,6 +295,10 @@ STEPS: dict[str, dict[str, Any]] = {
                             help="Wire a condition (or and / or / not) in here. Yes runs then, no runs else; next runs after either.")]},
     "wait": {"label": "Wait", "group": "Flow", "bot": [], "editor": [],
              "fields": [field("seconds", "How long", "duration", required=True, min=60, max=7 * 24 * 3600, default=600)]},
+    "wait_until": {"label": "Wait until", "group": "Flow", "bot": [], "editor": [],
+                   "help": "Waits until the next time the clock shows this time (today, or tomorrow when it has passed), then goes on.",
+                   "fields": [field("at", "Time", "text", required=True, max=5, default="09:00", help="A 24-hour time like 18:00."),
+                              field("timezone", "Time zone", "timezone", default="UTC")]},
     "run_automation": {"label": "Run another automation", "group": "Flow", "bot": [], "editor": [],
                        "fields": [field("automation", "Automation", "automation", required=True,
                                         help="Its own conditions are checked, and it runs with the permissions of whoever saved it.")]},
@@ -332,7 +336,7 @@ BEFORE_STEPS = ("block_command", "if", "stop", "set_variable", "change_variable"
 # starts them directly. The bot can't cause these, so such a run can't loop;
 # anything it chains into is limited as usual.
 EXEMPT_TRIGGERS = ("member_join",)
-FLOW_TYPES = ("if", "wait", "run_automation", "fire_signal", "set_variable", "change_variable", "stop", "block_command")
+FLOW_TYPES = ("if", "wait", "wait_until", "run_automation", "fire_signal", "set_variable", "change_variable", "stop", "block_command")
 _NAME = re.compile(r"^[a-z0-9_-]{1,32}$")
 
 # Permissions everyone needs to build automations at all (Manage Server); the

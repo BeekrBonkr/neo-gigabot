@@ -178,6 +178,12 @@ INFO: dict[str, dict[str, Any]] = {
 }
 OPERATORS.update(INFO)
 
+# Notes: drawn on the canvas for people, never run, no sockets.
+NOTES: dict[str, dict[str, Any]] = {
+    "comment": {"label": "comment", "group": "Notes", "help": "A note for people reading this automation. It never runs.",
+                "fields": [field("text", "Note", "text", max=1000, socket=False)]},
+}
+
 # Toolbox category of each group (Scratch's words, owner decision 2026-12-03).
 CATEGORY_OF_GROUP = {"Flow": "Control", "Values": "Variables", "Logic": "Operators", "Compare": "Operators", "Math": "Operators",
                      "Text": "Operators", "Time": "Operators"}
@@ -189,6 +195,8 @@ def kind_of(node_type: Any) -> str | None:
         return None
     if node_type in TRIGGERS:
         return "event"
+    if node_type in NOTES:
+        return "note"
     if node_type in STEPS:
         return "block"
     if node_type in CONDITIONS or node_type in OPERATORS:
@@ -199,7 +207,7 @@ def kind_of(node_type: Any) -> str | None:
 def spec_of(node_type: Any) -> dict[str, Any] | None:
     if not isinstance(node_type, str):
         return None
-    return TRIGGERS.get(node_type) or STEPS.get(node_type) or CONDITIONS.get(node_type) or OPERATORS.get(node_type)
+    return TRIGGERS.get(node_type) or STEPS.get(node_type) or CONDITIONS.get(node_type) or OPERATORS.get(node_type) or NOTES.get(node_type)
 
 
 def field_socket(spec_field: dict[str, Any]) -> str | None:
@@ -218,7 +226,9 @@ def flow_outputs(node_type: str) -> list[str]:
         return ["then", "else", "next"]
     if node_type in ("stop", "block_command"):
         return []
-    return ["next"]
+    if node_type in model.FLOW_TYPES:
+        return ["next"]
+    return ["next", "failed"]  # a block that acts on Discord can go another way when that fails
 
 
 def shown_inputs(options: dict[str, Any] | None) -> int:
@@ -284,6 +294,8 @@ def category_of(node_type: str) -> str:
     kind, group = kind_of(node_type), (spec_of(node_type) or {}).get("group", "")
     if kind == "event":
         return "Events"
+    if kind == "note":
+        return "Control"
     return CATEGORY_OF_GROUP.get(group, "Sensing" if kind == "reporter" else "Actions")
 
 
@@ -292,7 +304,7 @@ def category_of(node_type: str) -> str:
 # conditions, 3 for a block that acts on Discord.
 WEIGHTS: dict[str, int] = {
     "if": 1, "block_command": 1,
-    "wait": 2, "fire_signal": 2, "stop": 2, "set_variable": 2, "change_variable": 2,
+    "wait": 2, "wait_until": 2, "fire_signal": 2, "stop": 2, "set_variable": 2, "change_variable": 2,
     "run_automation": 5, "run_command": 5, "lock": 5, "unlock": 5, "slowmode": 5, "create_thread": 5,
     "rename_channel": 8,
     "purge": 15,
@@ -300,7 +312,7 @@ WEIGHTS: dict[str, int] = {
 
 
 def weight_of(node_type: str) -> int:
-    if node_type in TRIGGERS:
+    if node_type in TRIGGERS or node_type in NOTES:
         return 0
     if node_type in WEIGHTS:
         return WEIGHTS[node_type]
@@ -315,7 +327,7 @@ def weight(rule: Any) -> int:
 def node_catalog() -> dict[str, dict[str, Any]]:
     """Every node type with its sockets, for the website's editor and toolbox."""
     out = {}
-    for node_type in [*TRIGGERS, *CONDITIONS, *OPERATORS, *STEPS]:
+    for node_type in [*TRIGGERS, *CONDITIONS, *OPERATORS, *STEPS, *NOTES]:
         spec = spec_of(node_type)
         out[node_type] = {
             "kind": kind_of(node_type), "category": category_of(node_type), "group": spec.get("group", ""),
@@ -581,7 +593,8 @@ def check(rule: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         spec = spec_of(raw["type"])
         node_wired = {port for (n, port) in wired if n == node_id}
         node: dict[str, Any] = {"id": node_id, "type": raw["type"], "options": _clean_options(spec, raw.get("options"), node_id, node_wired, problems)}
-        _check_node(node, raw, spec, trigger_type, have, node_wired, problems)
+        if kind_of(raw["type"]) != "note":
+            _check_node(node, raw, spec, trigger_type, have, node_wired, problems)
         nodes.append(node)
 
     # what runs
@@ -665,6 +678,11 @@ def _check_node(node: dict[str, Any], raw: dict[str, Any], spec: dict[str, Any],
                 problems.error(exc, node_id)
         if node_type == "time_between" and not {"start", "end"} & wired and options.get("start") is not None and options.get("start") == options.get("end"):
             problems.add("The start and end hour can't be the same.", node_id, "start")
+    if node_type == "wait_until" and "at" not in wired:
+        from utils.automations import schedule
+
+        if not schedule._CLOCK.match(str(options.get("at") or "")):
+            problems.add("Time: give a time like 18:00 (24-hour clock).", node_id, "at")
     if node_type == "text_test" and options.get("op") == "regex" and "pattern" not in wired:
         try:
             model._check_text_match({"match": "regex", "text": options.get("pattern")}, f"{node_id}.pattern")

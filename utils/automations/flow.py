@@ -284,6 +284,14 @@ class Run:
         if node_type == "wait":
             await self._wait(step, nxt, stack)  # raises Waiting when it really waits
             return nxt
+        if node_type == "wait_until":
+            from utils.automations import schedule
+
+            now = self.engine.now()
+            until = schedule.next_run({"every": "daily", "at": as_text(options.get("at")), "timezone": options.get("timezone")}, now)
+            seconds = max(60, int((until - now).total_seconds() + 0.999)) if until else 86400
+            await self._wait({**step, "options": {"seconds": seconds}}, nxt, stack)
+            return nxt
         flow_block = engine_module.FLOW_STEPS.get(node_type)
         if flow_block is not None:
             began = self.clock()
@@ -292,16 +300,26 @@ class Run:
             finally:
                 self.awaited += self.clock() - began
             return nxt
+        failed = self.flow_out.get((node_id, "failed"))  # where to go when this block fails, if anywhere
         if view is not self.event:
             problem = self.engine.wired_problem(step, view, self.automation)
             if problem:
-                self.results.append({"type": node_type, "label": model.STEPS[node_type]["label"], "ok": False, "result": problem[:300]})
+                self.results.append({"type": node_type, "label": model.STEPS[node_type]["label"], "ok": False, "result": problem[:300],
+                                     **({"handled": True} if failed else {})})
+                if failed is not None:
+                    return failed
                 raise engine_module.StepError(problem)
         self.actions += 1
         self.engine.acted(self, node_type)
         began = self.clock()
         try:
             await self.engine.perform_step(step, self.automation, view, self.results, self.dry, text)
+        except engine_module.StepError as exc:
+            if failed is None or isinstance(exc, engine_module.Budget):
+                raise
+            if self.results:
+                self.results[-1]["handled"] = True  # the run log shows it failed and went the Failed way
+            return failed
         finally:
             self.awaited += self.clock() - began
         for port, (_type, key) in graph.STEP_GIVES.get(node_type, {}).items():
