@@ -110,7 +110,6 @@ def test_a_timeout_from_a_command_reaches_timeout_started(storage, monkeypatch):
     assert [(e.type, e.by_bot) for e in seen] == [("timeout_started", False)]
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-5: an automation kick that fails leaves the 'You Were Kicked' DM uncorrected")
 def test_a_failed_automation_kick_takes_back_its_dm(storage):
     import cogs.automations as automations_cog
     from cogs.moderation import Moderation

@@ -633,10 +633,17 @@ class DiscordExecutor:
                 await moderation._log_mod_action(guild, event="mute", title="🔇 Automation Timeout", color=embeds.warning_color,
                                                  target=member, moderator=moderator, reason=reason, duration=ago(seconds))
             return f"Timed out {member.display_name} for {ago(seconds)}"
+        notified = False
         if moderation is not None and options.get("notify", True):
-            await moderation._try_dm(member, embeds.warning_embed("You Were Kicked", f"You were kicked from **{guild.name}**.\nReason: {reason}"), guild_id=guild.id)
+            notified = await moderation._try_dm(member, embeds.warning_embed("You Were Kicked", f"You were kicked from **{guild.name}**.\nReason: {reason}"), guild_id=guild.id)
         self.remember_own(guild.id, member.id, "kicked")  # so "A member leaves" knows the bot did it (audit F-84)
-        await member.kick(reason=reason)
+        try:
+            await member.kick(reason=reason)
+        except Exception:
+            # the notice went out first, while the bot could still DM them: take it back (audit 3 F-132)
+            if moderation is not None:
+                await moderation._take_back_dm(member, guild, "kicked", bool(notified))
+            raise
         if moderation is not None:
             await moderation._log_mod_action(guild, event="kick", title="👢 Automation Kick", color=embeds.warning_color,
                                              target=member, moderator=moderator, reason=reason)
