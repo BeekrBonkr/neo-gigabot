@@ -237,7 +237,6 @@ def schedule_bot(storage):
     return cog, guild, channel, saved
 
 
-@pytest.mark.xfail(strict=True, reason="ENG-10: switching a schedule off and on in the same minute it ran can run it twice")
 def test_a_schedule_toggled_right_after_it_ran_does_not_run_again(storage):
     cog, guild, channel, saved = schedule_bot(storage)
     day = datetime(2026, 12, 4, 0, 0, tzinfo=timezone.utc)

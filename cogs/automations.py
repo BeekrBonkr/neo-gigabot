@@ -924,9 +924,12 @@ class Automations(commands.Cog):
             for automation in triggers.get("schedule", []):
                 options = automation["rule"]["trigger"].get("options", {})
                 state = states.get(automation["id"])
-                if state is None:
+                if state is None or state.get("relearn"):
                     # from the last tick, so a time that fell between it and this one isn't skipped
                     since = now if options.get("every") == "minutes" else now - timedelta(seconds=61)
+                    last = state.get("last_at") if state else None
+                    if last is not None and since <= last:
+                        since = last  # never again at or before the time it last ran (audit 3 F-142)
                     state = {"done": False, "next_at": schedule.next_run(options, since)}
                     store.set_schedule(path, automation["id"], state["next_at"])
                 if state["done"] or state["next_at"] is None or state["next_at"] > now:

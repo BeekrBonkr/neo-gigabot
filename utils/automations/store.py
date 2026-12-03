@@ -679,7 +679,9 @@ def schedule_states(storage_path: Path) -> dict[int, dict[str, Any]]:
     ensure_tables(storage_path)
     with connect(storage_path) as connection:
         rows = connection.execute("SELECT * FROM automation_schedule").fetchall()
-    return {int(r["automation_id"]): {"next_at": _moment(r["next_at"]), "last_at": _moment(r["last_at"]), "done": bool(r["done"])} for r in rows}
+    # next_at '' with done 0 is a schedule to work out again (see clear_schedule)
+    return {int(r["automation_id"]): {"next_at": _moment(r["next_at"]), "last_at": _moment(r["last_at"]), "done": bool(r["done"]),
+                                      "relearn": not r["next_at"] and not r["done"]} for r in rows}
 
 
 def set_schedule(storage_path: Path, automation_id: int, next_at: datetime | None, last_at: datetime | None = None) -> None:
@@ -694,9 +696,12 @@ def set_schedule(storage_path: Path, automation_id: int, next_at: datetime | Non
 
 
 def clear_schedule(storage_path: Path, automation_id: int) -> None:
+    """Have the scheduler work out the next run again, from now. When it last
+    ran is kept, so switching it off and on in the minute it ran doesn't run it
+    twice (audit 3 F-142)."""
     ensure_tables(storage_path)
     with connect(storage_path) as connection:
-        connection.execute("DELETE FROM automation_schedule WHERE automation_id = ?", (int(automation_id),))
+        connection.execute("UPDATE automation_schedule SET next_at = '', done = 0 WHERE automation_id = ?", (int(automation_id),))
 
 
 # ---------- waits ----------
