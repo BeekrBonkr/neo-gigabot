@@ -513,6 +513,13 @@ def check(rule: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
             model._check_text_match(trigger_options, f"{EVENT_ID}.text")
         except RuleError as exc:
             problems.error(exc, EVENT_ID)
+        if trigger_type == "schedule":
+            from utils.automations import schedule
+
+            try:
+                schedule.check(trigger_options, EVENT_ID)
+            except RuleError as exc:
+                problems.error(exc, EVENT_ID)
         if trigger_type == "command_before" and trigger_options.get("command"):
             from utils.automations.commands import blockable
 

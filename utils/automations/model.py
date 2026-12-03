@@ -167,6 +167,18 @@ TRIGGERS: dict[str, dict[str, Any]] = {
                    field("result", "Only when it", "choice", default="worked", choices=["any", "worked", "refused", "wrong_channel", "failed", "blocked"],
                          help="Refused: the command said no (a missing permission, a cooldown, the wrong channel, switched off). Failed: it broke.")],
     },
+    # Replaces /schedule (owner decision 2026-12-03); run times: utils/automations/schedule.py.
+    "schedule": {
+        "label": "On a schedule", "group": "Time", "provides": [],
+        "fields": [field("every", "Repeat", "choice", default="daily", choices=["minutes", "daily", "weekly", "monthly", "once"]),
+                   field("minutes", "Every (minutes)", "number", default=60, min=10, max=44640, help="For \"every N minutes\": at least 10."),
+                   field("at", "At", "text", default="09:00", max=5, help="A 24-hour time like 09:30 (not for \"every N minutes\")."),
+                   field("days", "On", "choices", choices=["mon", "tue", "wed", "thu", "fri", "sat", "sun"], help="For weekly."),
+                   field("day", "Day of the month", "number", default=1, min=1, max=31,
+                         help="For monthly. In a shorter month it runs on the last day."),
+                   field("date", "Date", "text", max=10, help="For once, like 2027-01-31."),
+                   field("timezone", "Time zone", "timezone", default="UTC")],
+    },
 }
 
 # ---------- conditions ----------
@@ -655,6 +667,10 @@ def summary(rule: dict[str, Any], names: dict[str, str] | None = None) -> str:
     trigger = rule.get("trigger", {})
     text = "When " + _TRIGGER_TEXT.get(trigger.get("type"), "something happens")
     options = trigger.get("options", {})
+    if trigger.get("type") == "schedule":
+        from utils.automations import schedule
+
+        text = "On a schedule (" + schedule.describe(options) + ")"
     if options.get("text"):
         text += f" {options.get('match', 'contains').replace('starts', 'starting with').replace('word', 'with the word').replace('exact', 'exactly')} \"{options['text'][:40]}\""
     if options.get("channels"):

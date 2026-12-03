@@ -648,10 +648,12 @@ class Automations(commands.Cog):
         command_catalog.bind(self.bot.tree)
         self.bot.add_dynamic_items(AutomationButton)
         self._waits.start()
+        self._schedules.start()
 
     async def cog_unload(self) -> None:
         self.bot.remove_dynamic_items(AutomationButton)
         self._waits.cancel()
+        self._schedules.cancel()
         self.engine.stop()
 
     async def pressed(self, interaction: discord.Interaction, automation_id: int) -> None:
@@ -689,6 +691,49 @@ class Automations(commands.Cog):
     @_waits.before_loop
     async def _wait_until_ready(self) -> None:
         await self.bot.wait_until_ready()
+
+    @tasks.loop(seconds=60)
+    async def _schedules(self) -> None:
+        try:
+            await self.run_schedules()
+        except Exception:  # noqa: BLE001 - the next minute tries again
+            LOGGER.exception("Running scheduled automations failed")
+
+    @_schedules.before_loop
+    async def _schedules_ready(self) -> None:
+        await self.bot.wait_until_ready()
+
+    async def run_schedules(self, now: datetime | None = None) -> int:
+        """Run the "On a schedule" automations that are due. A new or changed
+        one first gets its next run time; a run missed while the bot was down
+        happens once, and the next time counts from now."""
+        from utils.automations import schedule
+
+        now = now or datetime.now(timezone.utc)
+        path = self.bot.storage_path
+        states = store.schedule_states(path)
+        ran = 0
+        for guild_id, triggers in list(store.index(path).items()):
+            for automation in triggers.get("schedule", []):
+                options = automation["rule"]["trigger"].get("options", {})
+                state = states.get(automation["id"])
+                if state is None:
+                    store.set_schedule(path, automation["id"], schedule.next_run(options, now))
+                    continue
+                if state["done"] or state["next_at"] is None or state["next_at"] > now:
+                    continue
+                store.set_schedule(path, automation["id"], schedule.next_run(options, now), now)  # first, so a crash can't run it twice
+                guild = self.bot.get_guild(guild_id)
+                if guild is None or not module_enabled(path, guild_id, MODULE):
+                    continue
+                event = build_event("schedule", guild, now=now)
+                event.summary = "On a schedule: " + schedule.describe(options)
+                try:
+                    await self.engine.run(automation, event)
+                    ran += 1
+                except Exception:  # noqa: BLE001 - one automation must not hold up the rest
+                    LOGGER.exception("Scheduled automation %s failed", automation["id"])
+        return ran
 
     def restore_event(self, guild: Any, saved: dict[str, Any]) -> Event:
         """An event put aside by a Wait, with its Discord objects looked up again."""

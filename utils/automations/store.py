@@ -64,6 +64,12 @@ CREATE TABLE IF NOT EXISTS automation_var_defs (
     auto INTEGER NOT NULL DEFAULT 0,  -- 1: declared by publishing an automation that used it, not on the Variables page
     PRIMARY KEY (guild_id, name)
 );
+CREATE TABLE IF NOT EXISTS automation_schedule (
+    automation_id INTEGER PRIMARY KEY,
+    next_at TEXT NOT NULL DEFAULT '',  -- '' with done = 1: a one-off schedule that has run
+    last_at TEXT NOT NULL DEFAULT '',
+    done INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS automation_pending (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     automation_id INTEGER NOT NULL,
@@ -233,6 +239,7 @@ def save(storage_path: Path, guild_id: int, name: Any, rule: Any, user_id: int, 
     except sqlite3.IntegrityError:
         raise AutomationError(f"There is already an automation called \"{name}\".") from None
     _drop_index(storage_path)
+    clear_schedule(storage_path, automation_id)  # a changed schedule counts from now
     declare_missing(storage_path, guild_id, cleaned, user_id)
     return get(storage_path, guild_id, automation_id)
 
@@ -426,6 +433,7 @@ def delete(storage_path: Path, guild_id: int, automation_id: int) -> dict[str, A
         connection.execute("DELETE FROM automations WHERE id = ?", (int(automation_id),))
         connection.execute("DELETE FROM automation_runs WHERE automation_id = ?", (int(automation_id),))
         connection.execute("DELETE FROM automation_pending WHERE automation_id = ?", (int(automation_id),))
+        connection.execute("DELETE FROM automation_schedule WHERE automation_id = ?", (int(automation_id),))
         for name in orphans:
             connection.execute("DELETE FROM automation_vars WHERE guild_id = ? AND name = ?", (int(guild_id), name))
             connection.execute("DELETE FROM automation_var_defs WHERE guild_id = ? AND name = ? AND auto = 1", (int(guild_id), name))
@@ -589,6 +597,40 @@ def list_values(storage_path: Path, guild_id: int) -> list[dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
+# ---------- schedules ----------
+
+def _moment(text: str) -> datetime | None:
+    try:
+        return datetime.strptime(text, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc) if text else None
+    except ValueError:
+        return None
+
+
+def schedule_states(storage_path: Path) -> dict[int, dict[str, Any]]:
+    """automation id -> {next_at, last_at, done}, for the scheduler."""
+    ensure_tables(storage_path)
+    with connect(storage_path) as connection:
+        rows = connection.execute("SELECT * FROM automation_schedule").fetchall()
+    return {int(r["automation_id"]): {"next_at": _moment(r["next_at"]), "last_at": _moment(r["last_at"]), "done": bool(r["done"])} for r in rows}
+
+
+def set_schedule(storage_path: Path, automation_id: int, next_at: datetime | None, last_at: datetime | None = None) -> None:
+    """Keep when an automation runs next (None: a one-off that is done)."""
+    ensure_tables(storage_path)
+    with connect(storage_path) as connection:
+        connection.execute(
+            "INSERT INTO automation_schedule (automation_id, next_at, last_at, done) VALUES (?, ?, ?, ?)"
+            " ON CONFLICT (automation_id) DO UPDATE SET next_at = excluded.next_at, done = excluded.done,"
+            " last_at = CASE WHEN excluded.last_at = '' THEN last_at ELSE excluded.last_at END",
+            (int(automation_id), _iso(next_at) if next_at else "", _iso(last_at) if last_at else "", int(next_at is None)))
+
+
+def clear_schedule(storage_path: Path, automation_id: int) -> None:
+    ensure_tables(storage_path)
+    with connect(storage_path) as connection:
+        connection.execute("DELETE FROM automation_schedule WHERE automation_id = ?", (int(automation_id),))
+
+
 # ---------- waits ----------
 
 def add_pending(storage_path: Path, automation: dict[str, Any], run_at: datetime, steps: list[dict[str, Any]], event: dict[str, Any]) -> int:
@@ -653,6 +695,7 @@ def set_enabled(storage_path: Path, guild_id: int, automation_id: int, enabled: 
         reason = unfinished(entry) if entry else None
         if reason:
             raise AutomationError(reason)
+        clear_schedule(storage_path, automation_id)  # switched back on: runs missed while off don't count
     with connect(storage_path) as connection:
         cursor = connection.execute(
             "UPDATE automations SET enabled = ?" + (", paused_reason = ''" if enabled else "") + " WHERE id = ? AND guild_id = ?",
