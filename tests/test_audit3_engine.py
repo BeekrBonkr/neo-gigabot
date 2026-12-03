@@ -177,7 +177,6 @@ def test_two_saves_in_the_same_second_conflict(storage):
         store.save(storage, 1, "Race", g([send("s", "B's change")], [flow("trigger", "s")]), 5, first["id"], expected_updated_at=first["updated_at"])
 
 
-@pytest.mark.xfail(strict=True, reason="ENG-7: moving a node (layout only) drops every pending wait")
 def test_a_layout_only_save_keeps_pending_waits(storage):
     engine = make_engine(storage, FakeExecutor())
     rule = g([{"id": "w", "type": "wait", "options": {"seconds": 600}}, send("s", "later")], [flow("trigger", "w"), flow("w", "s")],

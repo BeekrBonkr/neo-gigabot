@@ -295,7 +295,7 @@ def _save_locked(storage_path: Path, guild_id: int, name: str, cleaned: dict[str
             if expected_updated_at is not None and str(expected_updated_at) != version:
                 raise AutomationConflict("Someone else changed this automation since you opened it. Reload the page to see their version, then make your changes again.")
             now = _stamp(version)
-            if row["rule"] != json.dumps(cleaned):
+            if _behavior(row["rule"]) != _behavior(cleaned):
                 # Runs waiting on the old steps don't go on with them (audit F-82).
                 connection.execute("DELETE FROM automation_pending WHERE automation_id = ?", (int(automation_id),))
             # Saving again is how a paused automation is fixed, so it clears the pause.
@@ -305,6 +305,19 @@ def _save_locked(storage_path: Path, guild_id: int, name: str, cleaned: dict[str
                 (name, json.dumps(cleaned), model.SCHEMA_VERSION, int(user_id), now, *((int(bool(enabled)),) if enabled is not None else ()), int(automation_id)),
             )
     return int(automation_id)
+
+
+def _behavior(rule: Any) -> str:
+    """A rule without its drawing (node positions, collapsed nodes), so moving
+    nodes around doesn't count as a change to what it does (audit 3 F-126)."""
+    if isinstance(rule, str):
+        try:
+            rule = json.loads(rule)
+        except ValueError:
+            return rule
+    if isinstance(rule, dict):
+        rule = {k: v for k, v in rule.items() if k not in ("layout", "collapsed")}
+    return json.dumps(rule, sort_keys=True)
 
 
 MAX_DRAFT_BYTES = 200_000
