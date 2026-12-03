@@ -169,7 +169,6 @@ def test_music_commands_in_the_bots_dms_refuse_instead_of_crashing():
     assert allowed is False and reason
 
 
-@pytest.mark.xfail(strict=True, reason="F-24: allow list is checked on the typed URL only; stored URLs are re-extracted unchecked")
 def test_stream_refresh_refuses_a_url_off_the_allow_list(monkeypatch):
     asked: list[str] = []
 
@@ -200,6 +199,14 @@ def test_stream_refresh_refuses_a_url_off_the_allow_list(monkeypatch):
     assert asked == []
     assert "allowed_extractors" in music_mod.YTDL_OPTIONS
     assert not music_mod.is_allowed_media_url("http://youtube.com:6379/x")
+
+
+def test_media_links_must_be_https_on_the_standard_port():
+    allowed = music_mod.is_allowed_media_url
+    assert allowed("https://www.youtube.com/watch?v=x") and allowed("https://soundcloud.com:443/a/b")
+    for url in ("http://www.youtube.com/watch?v=x", "https://youtube.com:8443/x", "https://youtube.com:abc/x",
+                "https://youtube.com.evil.test/x", "ftp://youtube.com/x"):
+        assert not allowed(url), url
 
 
 @pytest.mark.xfail(strict=True, reason="F-29: /music search puts the 300-char query in a 256-char embed title")
@@ -525,3 +532,12 @@ def test_reddit_listing_path_stays_under_r():
     fun._fetch_json_with_status = fetch
     asyncio.run(fun._fetch_reddit_listing("a/../../api/v1/me"))
     assert yarl.URL(urls[-1]).path.startswith("/r/")
+
+
+def test_ytdlp_options_load_only_the_allowed_sites_extractors():
+    # no network: an unknown site is refused before anything is fetched
+    with music_mod.yt_dlp.YoutubeDL({**music_mod.YTDL_OPTIONS, "logger": None}) as ydl:
+        names = {ie.IE_NAME.lower() for ie in ydl._ies.values()}
+        assert "generic" not in names and {"youtube", "youtube:search", "soundcloud", "bandcamp", "vimeo"} <= names
+        with pytest.raises(music_mod.yt_dlp.utils.DownloadError):
+            ydl.extract_info("https://example.com/sound.mp3", download=False)

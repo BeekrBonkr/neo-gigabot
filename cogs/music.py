@@ -39,6 +39,10 @@ YTDL_OPTIONS: dict[str, Any] = {
     "extract_flat": False,
     "source_address": "0.0.0.0",
     "socket_timeout": 10,
+    # Only the extractors of the sites in ALLOWED_URL_HOSTS (and their search
+    # and playlist variants) are loaded, so a link that redirects elsewhere
+    # cannot fall through to the generic extractor and fetch any URL.
+    "allowed_extractors": [r"(youtube|soundcloud|bandcamp|vimeo)(:.*)?"],
 }
 
 FFMPEG_BEFORE_OPTIONS = "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
@@ -94,8 +98,14 @@ def is_probably_url(value: str) -> bool:
 
 
 def is_allowed_media_url(value: str) -> bool:
-    host = (urlparse(value).hostname or "").lower()
-    if not host:
+    """An https link on the standard port to one of ALLOWED_URL_HOSTS."""
+    try:
+        parsed = urlparse(value)
+        port = parsed.port
+    except ValueError:  # a port that is not a number
+        return False
+    host = (parsed.hostname or "").lower()
+    if not host or parsed.scheme.lower() != "https" or port not in (None, 443):
         return False
     return any(host == allowed or host.endswith(f".{allowed}") for allowed in ALLOWED_URL_HOSTS)
 
@@ -1032,6 +1042,10 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
         return [Track.from_extracted_info(entry) for entry in entries]
 
     async def refresh_stream_url(self, track: Track) -> str:
+        # A stored track (queue, playlist, an old import) is checked again
+        # before anything is fetched for it.
+        if not is_allowed_media_url(track.webpage_url or ""):
+            raise RuntimeError("That track's link is not from a site I can play.")
         loop = asyncio.get_running_loop()
 
         def _refresh() -> str:
