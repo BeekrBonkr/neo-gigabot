@@ -386,7 +386,7 @@ class DiscordExecutor:
         if channel is None:
             return
         where = site_link(self.bot, "the website", f"/app/{guild.id}/automations/{automation['id']}")
-        text = (f"**{_plain(automation['name'])}** couldn't do a step: {problem}\nGive the bot that permission"
+        text = (f"**{_plain(automation['name'])}** couldn't do a block: {problem}\nGive the bot that permission"
                 + (f", or change the automation on {where}." if where else ", or change the automation.")
                 + " (Said at most once a day; every failure is in its run log.)")
         try:

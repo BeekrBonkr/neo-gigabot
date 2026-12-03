@@ -77,7 +77,7 @@ def editor_problems(guild: Any, member: Any, rule: dict[str, Any]) -> list[str]:
     if not (is_owner or permissions.administrator):
         missing = sorted(p for p in editor_needs if not getattr(permissions, p, False))
         if missing:
-            problems.append("You need " + ", ".join(label(p) for p in missing) + " for the steps of this automation.")
+            problems.append("You need " + ", ".join(label(p) for p in missing) + " for the blocks of this automation.")
         problems += channel_problems(guild, member, rule)
     me = guild.me
     for role_id in sorted(model.role_ids(rule)):
@@ -175,7 +175,7 @@ def channel_problems(guild: Any, member: Any, rule: dict[str, Any]) -> list[str]
             command = model._command(step) or {} if key == "channel" else {}
             missing = missing_in_channel(channel, member, (*needs, *command.get("permissions", [])))
             if missing:
-                problem = f"You need {', '.join(dict.fromkeys(missing))} in #{getattr(channel, 'name', channel.id)} for the steps of this automation."
+                problem = f"You need {', '.join(dict.fromkeys(missing))} in #{getattr(channel, 'name', channel.id)} for the blocks of this automation."
                 if problem not in problems:
                     problems.append(problem)
     return problems

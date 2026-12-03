@@ -143,7 +143,7 @@ TEMPLATES: list[dict[str, Any]] = [
     },
     {
         "key": "lockdown-command", "name": "Start a lockdown with !lockdown", "category": "Moderation",
-        "description": "When someone with your moderator role writes !lockdown, the bot fires the lockdown signal. Pair it with \"Lock a channel on lockdown\".",
+        "description": "When someone with your moderator role writes !lockdown, the bot broadcasts \"lockdown\". Pair it with \"Lock a channel on lockdown\".",
         "rule": {"trigger": {"type": "message_sent", "options": {"match": "exact", "text": "!lockdown"}},
                  "conditions": [{"type": "has_role", "options": {"roles": []}}],
                  "steps": [{"type": "fire_signal", "options": {"signal": "lockdown", "value": "{member.name}"}},
@@ -152,7 +152,7 @@ TEMPLATES: list[dict[str, Any]] = [
     },
     {
         "key": "lockdown-lock", "name": "Lock a channel on lockdown", "category": "Moderation",
-        "description": "Locks a channel when the lockdown signal fires. Make one for each channel to lock.",
+        "description": "Locks a channel when the \"lockdown\" broadcast comes in. Make one for each channel to lock.",
         "rule": {"trigger": {"type": "signal_received", "options": {"signal": "lockdown"}},
                  "steps": [{"type": "send_message", "options": {"channel": "", "content": "🔒 This channel is locked for now (lockdown started by {signal.value})."}},
                            {"type": "lock", "options": {"channel": ""}}]},

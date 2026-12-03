@@ -256,7 +256,7 @@ def test_renaming_keeps_waits_and_waiting_steps_are_checked_again(storage):
     class Picky(FakeExecutor):
         def editor_problem(self, automation, event):
             kinds = {step["type"] for step in model.blocks(automation["rule"])}
-            return "You need Kick Members for the steps of this automation." if "kick_member" in kinds else None
+            return "You need Kick Members for the blocks of this automation." if "kick_member" in kinds else None
 
     executor = Picky()
     engine = make_engine(storage, executor)
