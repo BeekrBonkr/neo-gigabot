@@ -119,6 +119,10 @@ class GigaBot(commands.Bot):
             allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=True, replied_user=True),
             help_command=None,
             case_insensitive=True,
+            # A rate limit longer than this raises instead of being slept out, so one
+            # automation editing a channel too often fails its block instead of holding
+            # up that server's automations for ten minutes (audit 3 F-115).
+            max_ratelimit_timeout=30.0,
         )
 
         self.project_root = Path(__file__).resolve().parent

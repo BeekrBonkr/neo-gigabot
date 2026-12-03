@@ -44,7 +44,6 @@ def two_servers(storage):
 
 # ---------- REL-1: the schedule loop runs every server's automations one after another ----------
 
-@pytest.mark.xfail(strict=True, reason="REL-1: one scheduled run stuck on Discord holds up every other server's schedules")
 def test_a_stuck_scheduled_run_does_not_hold_up_other_servers(storage):
     bot, (guild, channel, mod), (guild2, channel2, mod2) = two_servers(storage)
     cog = Automations(bot)
@@ -62,6 +61,7 @@ def test_a_stuck_scheduled_run_does_not_hold_up_other_servers(storage):
             await asyncio.wait_for(cog.run_schedules(THU + timedelta(minutes=61)), timeout=1.0)
         except asyncio.TimeoutError:
             pass
+        await asyncio.sleep(0)
 
     asyncio.run(go())
     assert [content for content, _, _ in channel2.sent] == ["other"]

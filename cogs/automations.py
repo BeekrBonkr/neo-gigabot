@@ -7,6 +7,7 @@ the run log and a test run. The engine itself is in utils/automations/.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -31,6 +32,8 @@ MODULE = "automations"
 # How long a change the bot made itself (a role it gave) is remembered, so the
 # Discord event it causes doesn't start automations again.
 OWN_ACTION_SECONDS = 15
+# How long the schedule loop waits for this minute's runs before moving on (they keep going).
+SCHEDULE_WAIT_SECONDS = 20
 STATUS_ICONS = {"ok": "✅", "failed": "❌", "skipped": "⏭️", "paused": "⏸️", "stopped": "🛑"}
 
 
@@ -789,6 +792,7 @@ class Automations(commands.Cog):
         self.bot = bot
         self.executor = DiscordExecutor(bot)
         self.engine = Engine(bot.storage_path, self.executor)
+        self._schedule_runs: dict[int, asyncio.Task] = {}  # a server's scheduled runs still going
 
     async def cog_load(self) -> None:
         command_catalog.bind(self.bot.tree)
@@ -858,7 +862,7 @@ class Automations(commands.Cog):
         now = now or datetime.now(timezone.utc)
         path = self.bot.storage_path
         states = store.schedule_states(path)
-        ran = 0
+        due: dict[int, list[tuple[dict[str, Any], Event]]] = {}
         for guild_id, triggers in list(store.index(path).items()):
             for automation in triggers.get("schedule", []):
                 options = automation["rule"]["trigger"].get("options", {})
@@ -879,11 +883,38 @@ class Automations(commands.Cog):
                     continue
                 event = build_event("schedule", guild, now=now)
                 event.summary = "On a schedule: " + schedule.describe(options)
-                try:
-                    await self.engine.run(automation, event)
-                    ran += 1
-                except Exception:  # noqa: BLE001 - one automation must not hold up the rest
-                    LOGGER.exception("Scheduled automation %s failed", automation["id"])
+                due.setdefault(guild_id, []).append((automation, event))
+        # Each server's runs go in a task of their own, so one server's slow run
+        # (say, Discord making it wait out a rate limit) never holds up another
+        # server's schedules (audit 3 F-115). A run still going next minute is
+        # left to finish, and that server's new runs wait for it.
+        started = []
+        for guild_id, runs in due.items():
+            previous = self._schedule_runs.get(guild_id)
+            task = asyncio.get_running_loop().create_task(self._run_scheduled(guild_id, runs, previous))
+            self._schedule_runs[guild_id] = task
+            task.add_done_callback(lambda done, g=guild_id: self._forget_schedule_run(g, done))
+            started.append(task)
+        if not started:
+            return 0
+        done, _ = await asyncio.wait(started, timeout=SCHEDULE_WAIT_SECONDS)
+        return sum(task.result() for task in done if not task.cancelled() and task.exception() is None)
+
+    def _forget_schedule_run(self, guild_id: int, task: asyncio.Task) -> None:
+        if self._schedule_runs.get(guild_id) is task:
+            del self._schedule_runs[guild_id]
+
+    async def _run_scheduled(self, guild_id: int, runs: list[tuple[dict[str, Any], Event]], previous: asyncio.Task | None) -> int:
+        """Run one server's due automations in order; how many ran without an error."""
+        if previous is not None and not previous.done():
+            await asyncio.wait([previous])
+        ran = 0
+        for automation, event in runs:
+            try:
+                await self.engine.run(automation, event)
+                ran += 1
+            except Exception:  # noqa: BLE001 - one automation must not hold up the rest
+                LOGGER.exception("Scheduled automation %s in guild %s failed", automation["id"], guild_id)
         return ran
 
     def restore_event(self, guild: Any, saved: dict[str, Any]) -> Event:
