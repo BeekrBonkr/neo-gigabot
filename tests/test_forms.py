@@ -143,6 +143,10 @@ def test_review_retry_edit_and_withdraw(storage):
     second = answer(storage, form, SAM)
     assert forms.withdraw(storage, form["id"], second, ROBIN) is None and forms.withdraw(storage, form["id"], second, SAM)["id"] == second
     assert forms.get_response(storage, GUILD, second) is None
+    withdrawn = forms.withdrawn_at(storage, form["id"], SAM)
+    assert withdrawn is not None and forms.withdrawn_at(storage, form["id"], ROBIN) is None
+    assert "withdrew" in forms.can_respond(form, [], 1, withdrawn=withdrawn)[1]                  # a withdrawn response still counts
+    assert forms.can_respond({**form, "options": {**form["options"], "multiple": True}}, [], 1, withdrawn=withdrawn)[0] is True
     fixed = make(storage, items=[{"kind": "short", "text": "Why"}])
     with pytest.raises(forms.FormError, match="can't be changed"):
         forms.edit_response(storage, fixed, answer(storage, fixed, ROBIN), ROBIN, [])

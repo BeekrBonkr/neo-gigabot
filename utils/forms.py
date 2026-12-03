@@ -111,6 +111,13 @@ CREATE TABLE IF NOT EXISTS form_responses (
 );
 CREATE INDEX IF NOT EXISTS form_responses_form ON form_responses (form_id, status, id);
 CREATE INDEX IF NOT EXISTS form_responses_user ON form_responses (form_id, user_id);
+CREATE TABLE IF NOT EXISTS form_withdrawals (
+    form_id INTEGER NOT NULL,
+    guild_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    withdrawn_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (form_id, user_id)
+);
 CREATE TABLE IF NOT EXISTS form_departures (guild_id INTEGER PRIMARY KEY, left_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 """
 
@@ -603,6 +610,7 @@ def delete_form(storage_path: Path, guild_id: int, form_id: int) -> dict[str, An
         raise FormError("This form is built in and can't be deleted. Close it instead.")
     with write_transaction(storage_path) as connection:
         connection.execute("DELETE FROM form_responses WHERE form_id = ?", (form["id"],))
+        connection.execute("DELETE FROM form_withdrawals WHERE form_id = ?", (form["id"],))
         connection.execute("DELETE FROM forms WHERE id = ?", (form["id"],))
     return form
 
@@ -647,12 +655,17 @@ def is_open(form: dict[str, Any], total: int, now: datetime | None = None) -> tu
     return True, ""
 
 
-def can_respond(form: dict[str, Any], mine: list[dict[str, Any]], total: int, now: datetime | None = None) -> tuple[bool, str]:
-    """Whether this person, whose earlier responses are `mine` (newest first), may send one now."""
+def can_respond(form: dict[str, Any], mine: list[dict[str, Any]], total: int, now: datetime | None = None, *,
+                withdrawn: datetime | None = None) -> tuple[bool, str]:
+    """Whether this person, whose earlier responses are `mine` (newest first), may send one now.
+    `withdrawn` is when they last withdrew a response to this form: on a form
+    that takes one response per person, a withdrawn one still counts."""
     now, options = now or _now(), form["options"]
     opened, why = is_open(form, total, now)
     if not opened:
         return False, why
+    if withdrawn and not options["multiple"] and form["kind"] != APPEAL and (not mine or withdrawn >= (_moment(mine[0]["created_at"]) or withdrawn)):
+        return False, "You withdrew your response to this form, and it takes one response per person."
     if not mine:
         return True, ""
     latest = mine[0]
@@ -727,7 +740,17 @@ def withdraw(storage_path: Path, form_id: int, response_id: int, user_id: int) -
         if row is None:
             return None
         connection.execute("DELETE FROM form_responses WHERE id = ?", (int(response_id),))
+        if not row["test"]:
+            connection.execute("INSERT OR REPLACE INTO form_withdrawals (form_id, guild_id, user_id) VALUES (?, ?, ?)", (int(form_id), row["guild_id"], int(user_id)))
     return _response(row)
+
+
+def withdrawn_at(storage_path: Path, form_id: int, user_id: int) -> datetime | None:
+    """When this person last withdrew a response to this form, if they ever did."""
+    ensure_tables(storage_path)
+    with connect(storage_path) as connection:
+        row = connection.execute("SELECT withdrawn_at FROM form_withdrawals WHERE form_id = ? AND user_id = ?", (int(form_id), int(user_id))).fetchone()
+    return _moment(row["withdrawn_at"]) if row else None
 
 
 def remove_response(storage_path: Path, guild_id: int, response_id: int) -> dict[str, Any] | None:
@@ -888,6 +911,7 @@ def delete_departed(storage_path: Path, present: set[int]) -> list[int]:
             guild_id = int(row["guild_id"])
             if guild_id not in present:
                 connection.execute("DELETE FROM form_responses WHERE guild_id = ?", (guild_id,))
+                connection.execute("DELETE FROM form_withdrawals WHERE guild_id = ?", (guild_id,))
                 connection.execute("DELETE FROM forms WHERE guild_id = ?", (guild_id,))
                 gone.append(guild_id)
             connection.execute("DELETE FROM form_departures WHERE guild_id = ?", (guild_id,))

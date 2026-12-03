@@ -202,16 +202,26 @@ def test_withdrawing_a_ticket_whose_channel_is_gone_still_works(storage):
     run(storage, scenario)
 
 
-@pytest.mark.xfail(strict=True, reason="FRM-2: withdraw then answer again replays the form's submit actions on a one-response form")
 def test_withdraw_and_resubmit_does_not_replay_actions(storage):
+    """FRM-2, owner's decision: a withdrawn response still counts toward one response per person."""
     async def scenario(w, get, post):
         action = {"on": "submit", "do": "post", "channel_id": "10", "text": "New sign-up: {q1}"}
         form_id = await make_website_form(post, options={"multiple": False, "actions": [action]})
+        statuses = []
         for _ in range(3):
             status, sent = await post(f"forms/{form_id}/respond", user_id=str(ROBIN), user_name="robin", answers={"q1": "Rob"})
-            assert status == 200
-            await post(f"forms/{form_id}/withdraw", user_id=str(ROBIN), response_id=str(sent["response_id"]))
+            statuses.append(status)
+            if status == 200:
+                assert (await post(f"forms/{form_id}/withdraw", user_id=str(ROBIN), response_id=str(sent["response_id"])))[0] == 200
+        assert statuses == [200, 409, 409]
         assert len([m for m in w.channels[10].sent if m[0] and m[0].startswith("New sign-up")]) == 1
+        _, page = await get(f"forms/{form_id}", user_id=ROBIN)
+        assert page["can_respond"] is False and "withdrew" in page["reason"]
+        many = await make_website_form(post, options={"multiple": True, "actions": [action]})   # a form that takes several still does
+        for _ in range(2):
+            status, sent = await post(f"forms/{many}/respond", user_id=str(ROBIN), user_name="robin", answers={"q1": "Rob"})
+            assert status == 200
+            await post(f"forms/{many}/withdraw", user_id=str(ROBIN), response_id=str(sent["response_id"]))
 
     run(storage, scenario)
 

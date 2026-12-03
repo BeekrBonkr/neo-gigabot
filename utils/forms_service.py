@@ -206,7 +206,7 @@ class FormsService:
             return {"available": False, "can_respond": False, "reason": why, "mine": []}
         mine = forms.responses_of(self.storage, form["id"], user_id)
         if allowed:
-            allowed, why = forms.can_respond(form, mine, forms.count_responses(self.storage, form["id"]))
+            allowed, why = forms.can_respond(form, mine, forms.count_responses(self.storage, form["id"]), withdrawn=forms.withdrawn_at(self.storage, form["id"], user_id))
         if allowed:
             why = await self.too_many_tickets(guild, form, user_id)
             allowed = not why
@@ -245,7 +245,8 @@ class FormsService:
                 raise FormError("That response can't be changed any more.")
             return {"response_id": response_id, "edited": True, "notified": False}
         if not test:
-            allowed, why = forms.can_respond(form, forms.responses_of(self.storage, form["id"], user_id), forms.count_responses(self.storage, form["id"]))
+            allowed, why = forms.can_respond(form, forms.responses_of(self.storage, form["id"], user_id), forms.count_responses(self.storage, form["id"]),
+                                             withdrawn=forms.withdrawn_at(self.storage, form["id"], user_id))
             if not allowed:
                 raise FormError(why)
             too_many = await self.too_many_tickets(guild, form, user_id)
