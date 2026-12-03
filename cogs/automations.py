@@ -712,6 +712,7 @@ class DiscordExecutor:
                     raise StepError("The member is no longer in the server.")
                 if getattr(member, "voice", None) is None or member.voice.channel is None:
                     return f"{member.display_name} isn't in a voice channel"
+                self.remember_own(guild.id, member.id, "voice")  # so the voice events know the bot did it (audit 3 F-122)
                 if kind == "disconnect_voice":
                     await member.move_to(None, reason=reason)
                     return f"Disconnected {member.display_name} from voice"
@@ -1204,7 +1205,8 @@ class Automations(commands.Cog):
             kind, channel = "voice_move", after.channel
         if self._listening(guild, kind):
             extra = {"voice.before": _plain(before.channel.name)} if kind == "voice_move" else None
-            self.engine.dispatch(build_event(kind, guild, member=member, channel=channel, by_bot=member.bot, extra_values=extra))
+            own = self.executor.was_own(guild.id, member.id, "voice")
+            self.engine.dispatch(build_event(kind, guild, member=member, channel=channel, by_bot=member.bot or own, extra_values=extra))
 
     # ---------- /automation ----------
 

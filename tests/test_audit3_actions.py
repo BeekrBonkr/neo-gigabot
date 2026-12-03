@@ -141,7 +141,6 @@ def test_closed_dms_are_reported_as_a_missing_permission(storage):
     assert notes == [], [n.description for n in notes]
 
 
-@pytest.mark.xfail(strict=True, reason="ACT-6: a voice move or disconnect the automation made counts as someone else's")
 def test_a_voice_move_the_automation_made_is_not_marked_as_its_own(storage):
     bot, guild, channel, mod, sam, low, high = setup_server(storage)
     lobby, afk = NS(id=80, name="lobby", bitrate=64000), NS(id=81, name="afk", bitrate=64000)
