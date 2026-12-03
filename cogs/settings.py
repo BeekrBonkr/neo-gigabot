@@ -7,7 +7,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from utils.modules import enabled_in
+from utils.modules import MODULES, enabled_in
 from utils.numbers import is_digits
 from utils.durations import parse_duration
 from utils.website import site_link
@@ -31,6 +31,27 @@ CATEGORIES: list[tuple[str, str, str, str]] = [
     ("welcome", "Welcome", "👋", "Greet new members and announce departures."),
     ("starboard", "Starboard", "🌟", "Repost popular messages that collect enough star reactions."),
     ("music", "Music", "🎵", "DJ mode, default volume, autoplay, and queue limits."),
+    ("modules", "More Modules", "🧭", "Every other module: whether it is on, and where to set it up."),
+]
+
+# The modules the pages above don't cover: (module, emoji, how to set it up in
+# Discord or None when only the website can, website path under /app/<guild>).
+MORE_MODULES: list[tuple[str, str, str | None, str]] = [
+    ("automod", "🛡️", None, "/settings/automod"),
+    ("antiraid", "🚨", "`/lockdown` starts or ends a lockdown by hand; the automatic limits are on the website.", "/settings/antiraid"),
+    ("verification", "✅", "`/verification role`, then `/verification post`.", "/settings/verification"),
+    ("honeypot", "🍯", "`/honeypot create` or `/honeypot set`.", "/settings/honeypot"),
+    ("appeals", "📨", None, "/settings/appeals"),
+    ("suggestions", "💡", "`/suggestion channel`.", "/settings/suggestions"),
+    ("tempvoice", "🔊", None, "/settings/tempvoice"),
+    ("tags", "🏷️", "`/tags set`, `/tags list`.", "/tags"),
+    ("stickies", "📌", "`/sticky add`, `/sticky list`.", "/stickies"),
+    ("rolemenus", "🎭", "`/rolemenu create`.", "/rolemenus"),
+    ("reactionroles", "😀", "`/reactionrole create`.", "/reactions"),
+    ("schedules", "⏰", "`/schedule add` for messages; other actions on the website.", "/scheduled"),
+    ("snipe", "👀", "`/snipe`. Nothing to set up.", "/settings/snipe"),
+    ("forms", "📝", "Built on the website; members fill them in with `/form`.", "/forms"),
+    ("automations", "⚙️", "Built on the website; `/automation new` makes one from a template, `/automation list` shows them.", "/automations"),
 ]
 
 # A join event only earns a greeting in a known guild when the bot joined this
@@ -301,6 +322,7 @@ class SettingsDashboardView(discord.ui.View):
             "welcome": self._build_welcome_items,
             "starboard": self._build_starboard_items,
             "music": self._build_music_items,
+            "modules": self._build_modules_items,
         }
         builders[self.category](settings)
 
@@ -757,6 +779,29 @@ class SettingsDashboardView(discord.ui.View):
         autoplay_btn.callback = self._on_toggle_autoplay
         self.add_item(autoplay_btn)
 
+    def _build_modules_items(self, settings: dict) -> None:
+        switches = discord.ui.Select(
+            placeholder="Modules that are on (deselect to turn one off)",
+            min_values=0,
+            max_values=len(MORE_MODULES),
+            options=[
+                discord.SelectOption(label=MODULES[module][1], value=module, emoji=emoji, default=enabled_in(settings, module))
+                for module, emoji, _discord, _path in MORE_MODULES
+            ],
+        )
+
+        async def _on_switches(interaction: discord.Interaction) -> None:
+            chosen = set(switches.values)
+            update_guild_settings(
+                self.bot.storage_path,
+                self.guild_id,
+                {MODULES[module][0]: module in chosen for module, *_ in MORE_MODULES},
+            )
+            await self.refresh(interaction)
+
+        switches.callback = _on_switches
+        self.add_item(switches)
+
     # ---------- button/modal callbacks ----------
 
     async def _on_toggle_listen_to_bots(self, interaction: discord.Interaction) -> None:
@@ -1048,7 +1093,7 @@ class SettingsDashboardView(discord.ui.View):
         embed = self.bot.embeds.create(title=f"{emoji} Server Settings — {label}", color=self.bot.embeds.default_color)
         embed.description = blurb
         website = site_link(self.bot, "website", f"/app/{self.guild_id}/settings")
-        if website:
+        if website and self.category != "modules":
             embed.description += f"\n🌐 Prefer a browser? Every setting here is also on the {website}, with previews and a change history."
         embed.set_footer(text="Changes save instantly • Only you can see this panel")
 
@@ -1173,8 +1218,19 @@ class SettingsDashboardView(discord.ui.View):
                 value="On: similar tracks keep playing when the queue runs out" if settings.get("music_autoplay") else "Off",
                 inline=True,
             )
+        elif self.category == "modules":
+            embed.description += "\n" + "\n".join(self._module_line(settings, *entry) for entry in MORE_MODULES)
 
         return embed
+
+    def _module_line(self, settings: dict, module: str, emoji: str, in_discord: str | None, path: str) -> str:
+        state = "🟢 On" if enabled_in(settings, module) else "⚫ Off"
+        website = site_link(self.bot, "website", f"/app/{self.guild_id}{path}")
+        if in_discord:
+            where = in_discord + (f" More on the {website}." if website else "")
+        else:
+            where = f"Set up on the {website}." if website else "Set up on the website."
+        return f"{emoji} **{MODULES[module][1]}**: {state}. {where}"
 
 
 class Settings(commands.Cog):
@@ -1226,11 +1282,12 @@ class Settings(commands.Cog):
         thanks = f"Thanks for adding me to **{guild.name}**!" if dm else "Thanks for adding me!"
         start = site_link(self.bot, "getting started page", f"/app/{guild.id}/start")
         if not start:
-            return f"{thanks} Admins can set everything up with `/settings`, and `/help` lists what I can do."
+            return f"{thanks} Admins can set up the basics with `/settings`, and `/help` lists what I can do."
         website = site_link(self.bot, "website", f"/app/{guild.id}")
         return (
-            f"{thanks} The server's {start} walks admins through setting me up, "
-            f"and `/settings` does the same in Discord. `/help` lists what I can do.\n"
+            f"{thanks} The server's {start} walks admins through setting me up. "
+            f"`/settings` covers the basics in Discord and says where everything else is set up; "
+            f"automations, forms, automod and appeals are built on the website. `/help` lists what I can do.\n"
             f"The {website} also has a web music player and playlists for everyone."
         )
 

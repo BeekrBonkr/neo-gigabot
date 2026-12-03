@@ -243,3 +243,54 @@ def test_vote_and_simon_buttons_have_text_labels():
     votes, simon = asyncio.run(build())
     for view in (votes, simon):
         assert all(getattr(item, "label", None) for item in view.children), type(view).__name__
+
+
+# ---------- /settings ----------
+
+def _dashboard(storage, category, website=""):
+    from cogs.settings import SettingsDashboardView
+
+    bot = make_bot(storage)
+    bot.config.website_url = website
+    return SettingsDashboardView(bot, 42, 11, category)
+
+
+def test_settings_reaches_every_module(storage):
+    """UX-05: every module is on a /settings page; the ones the other pages
+    don't cover are listed on More Modules with their state and where to set
+    them up, and can be switched on and off there."""
+    from cogs.settings import CATEGORIES, MORE_MODULES
+    from utils.modules import MODULES
+    from utils.settings import get_guild_settings
+
+    on_their_own_page = {"welcome", "leave", "member_roles", "moderation", "modlog", "logging", "starboard", "music"}
+    assert {value for value, *_ in CATEGORIES} >= on_their_own_page - {"leave", "member_roles"}
+    listed = [module for module, *_ in MORE_MODULES]
+    assert len(listed) == len(set(listed)) and set(listed) | on_their_own_page == set(MODULES)
+
+    view = _dashboard(storage, "modules", website="https://example.test")
+    settings = get_guild_settings(storage, 42)
+    view._rebuild_items(settings)
+    text = view._build_embed(settings).description
+    assert "**Automations**: ⚫ Off. Built on the website" in text and "https://example.test/app/42/automations" in text
+    assert "**Forms**: 🟢 On" in text and "https://example.test/app/42/forms" in text
+    assert "**Automod**: ⚫ Off. Set up on the [website](https://example.test/app/42/settings/automod)." in text
+    assert "Every setting here is also on the" not in text
+
+    switches = view.children[1]
+    switches._values = ["automod", "forms"]
+    interaction = make_interaction(NS(id=42), NS(id=11))
+    asyncio.run(switches.callback(interaction))
+    after = get_guild_settings(storage, 42)
+    assert after["automod_enabled"] is True and after["forms_enabled"] is True and after["tags_enabled"] is False
+
+
+def test_greeting_no_longer_claims_settings_does_everything():
+    from cogs.settings import Settings
+
+    cog = Settings(make_bot(None))
+    guild = NS(id=42, name="Test")
+    assert "everything" not in cog._intro_text(guild, dm=True)
+    cog.bot.config.website_url = "https://example.test"
+    text = cog._intro_text(guild, dm=True)
+    assert "does the same" not in text and "automations, forms" in text
