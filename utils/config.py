@@ -62,7 +62,10 @@ def load_config() -> Config:
     load_dotenv(env_path)
 
     token = os.getenv("DISCORD_TOKEN", "")
-    owner_id = int(os.getenv("OWNER_ID", "0"))
+    raw_owner_id = os.getenv("OWNER_ID", "0").strip() or "0"
+    if not raw_owner_id.isdigit():
+        raise RuntimeError(f"OWNER_ID in {env_path} must be your Discord user ID (a number), not {raw_owner_id[:40]!r}.")
+    owner_id = int(raw_owner_id)
     log_level = os.getenv("LOG_LEVEL", "INFO")
 
     if not token:
