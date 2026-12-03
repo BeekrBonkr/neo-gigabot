@@ -95,7 +95,6 @@ def test_a_trigger_cannot_listen_in_a_channel_the_saver_cannot_see(storage):
     assert any("View Channel" in p for p in access.editor_problems(guild, mod, rule))
 
 
-@pytest.mark.xfail(strict=True, reason="ACT-3: a wired channel that came out empty falls back to the event's channel")
 def test_a_wired_channel_that_finds_nothing_acts_on_the_events_channel(storage):
     bot, guild, channel, mod, sam, low, high = setup_server(storage)
     rule = v2([{"id": "f", "type": "find_channel", "options": {"query": "announcements"}},

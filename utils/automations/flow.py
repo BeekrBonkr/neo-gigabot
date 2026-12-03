@@ -182,6 +182,15 @@ class Run:
             options[key] = "{in.%s}" % key if spec_field["kind"] == "template" else value
         return options
 
+    def _empty_wired_target(self, node: dict[str, Any], options: dict[str, Any]) -> str | None:
+        """Why the block can't run, if a channel or role wired into it came out empty."""
+        spec = spec_of(node["type"]) or {"fields": []}
+        for spec_field in spec["fields"]:
+            if spec_field["kind"] in ("channel", "role") and self.wired(node["id"], spec_field["key"]):
+                if options.get(spec_field["key"]) == "":
+                    return f"No {spec_field['kind']} came in on the wire, so nothing was done."
+        return None
+
     def template_values(self, node: dict[str, Any]) -> dict[str, str]:
         spec = spec_of(node["type"]) or {"fields": []}
         return {f"in.{f['key']}": for_field(f, self.input(node["id"], f["key"])) for f in spec["fields"]
@@ -322,6 +331,15 @@ class Run:
                 self.awaited += self.clock() - began
             return nxt
         failed = self.flow_out.get((node_id, "failed"))  # where to go when this block fails, if anywhere
+        empty = self._empty_wired_target(node, options)
+        if empty:
+            # A wired channel or role that found nothing must not fall back to the
+            # event's own channel (audit 3 F-121).
+            self.results.append({"type": node_type, "label": model.STEPS[node_type]["label"], "ok": False, "result": empty,
+                                 **({"handled": True} if failed else {})})
+            if failed is not None:
+                return failed
+            raise engine_module.StepError(empty)
         if view is not self.event:
             problem = self.engine.wired_problem(step, view, self.automation)
             if problem:
