@@ -374,3 +374,10 @@ def test_channels_the_bot_makes_or_deletes_count_as_its_own(storage):
     asyncio.run(cog.on_guild_channel_create(NS(id=91, name="ticket-sam", guild=guild)))
     asyncio.run(cog.on_guild_channel_create(NS(id=92, name="general-2", guild=guild)))
     assert seen == [True, False]
+
+
+def test_bot_needs_embed_links_for_an_embed_and_history_to_reply_or_react():
+    assert "embed_links" in access.bot_needs({"type": "send_message", "options": {"content": "x", "embed_title": "Hi"}})
+    assert "embed_links" not in access.bot_needs({"type": "send_message", "options": {"content": "x"}})
+    assert "read_message_history" in access.bot_needs({"type": "reply", "options": {}})
+    assert "read_message_history" in access.bot_needs({"type": "react", "options": {}})

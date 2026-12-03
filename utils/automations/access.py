@@ -184,8 +184,11 @@ def channel_problems(guild: Any, member: Any, rule: dict[str, Any]) -> list[str]
 def bot_needs(step: dict[str, Any]) -> list[str]:
     """Permissions the bot itself needs for one block."""
     needs = list(model.STEPS.get(step["type"], {}).get("bot", []))
-    if step.get("options", {}).get("ping_roles"):
+    options = step.get("options", {})
+    if options.get("ping_roles"):
         needs.append("mention_everyone")
+    if options.get("embed_title") or options.get("embed_description"):
+        needs.append("embed_links")  # without it Discord drops the embed (audit 3 UX-63)
     return needs
 
 

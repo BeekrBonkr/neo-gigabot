@@ -261,11 +261,11 @@ MESSAGE_FIELDS = [
 STEPS: dict[str, dict[str, Any]] = {
     "send_message": {"label": "Send a message", "group": "Messages", "bot": ["send_messages"], "editor": [],
                      "fields": [field("channel", "Channel", "channel", help="Leave empty for the channel it happened in."), *MESSAGE_FIELDS]},
-    "reply": {"label": "Reply to the message", "group": "Messages", "needs": "message", "bot": ["send_messages"], "editor": [],
+    "reply": {"label": "Reply to the message", "group": "Messages", "needs": "message", "bot": ["send_messages", "read_message_history"], "editor": [],
               "fields": MESSAGE_FIELDS},
     "dm_member": {"label": "Send the member a DM", "group": "Messages", "needs": "member", "bot": [], "editor": [],
                   "fields": MESSAGE_FIELDS[:4]},
-    "react": {"label": "React to the message", "group": "Messages", "needs": "message", "bot": ["add_reactions"], "editor": [],
+    "react": {"label": "React to the message", "group": "Messages", "needs": "message", "bot": ["add_reactions", "read_message_history"], "editor": [],
               "fields": [field("emoji", "Emoji", "emoji", required=True)]},
     "delete_message": {"label": "Delete the message", "group": "Messages", "needs": "message", "bot": ["manage_messages"],
                        "editor": ["manage_messages"], "fields": []},
