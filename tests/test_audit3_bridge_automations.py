@@ -205,7 +205,6 @@ def test_a_stale_version_is_refused_for_drafts_and_publishing(storage):
     run(storage, scenario)
 
 
-@pytest.mark.xfail(strict=True, reason="EDT-1: publishing with the version from before someone's newer draft passes and wipes that draft")
 def test_publishing_does_not_wipe_a_newer_draft_by_someone_else(storage):
     async def scenario(w, get, post):
         status, reply = await post(user_id=MANAGER, action="save", name="Welcome", rule=WELCOME)
@@ -223,7 +222,6 @@ def test_publishing_does_not_wipe_a_newer_draft_by_someone_else(storage):
     run(storage, scenario)
 
 
-@pytest.mark.xfail(strict=True, reason="EDT-4: Discard draft carries no version, so it throws away a newer draft saved by someone else")
 def test_discarding_a_draft_checks_the_version(storage):
     async def scenario(w, get, post):
         status, reply = await post(user_id=MANAGER, action="save", name="Welcome", rule=WELCOME)
@@ -255,7 +253,6 @@ def test_a_draft_does_not_change_who_the_automation_runs_as(storage):
     run(storage, scenario)
 
 
-@pytest.mark.xfail(strict=True, reason="EDT-5: versions are whole-second timestamps, so a change in the same second as the version opened is not seen")
 def test_two_saves_in_one_second_still_conflict(storage, monkeypatch):
     monkeypatch.setattr(store, "_iso", lambda moment: "2026-12-03 12:00:00")
     saved = store.save(storage, GUILD, "Welcome", WELCOME, MANAGER)

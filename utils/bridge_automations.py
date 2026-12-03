@@ -214,7 +214,8 @@ class AutomationRoutes:
             raise self.Error(404, "That automation no longer exists.")
         if action == "discard_draft":
             try:
-                store.discard_draft(self.storage, guild.id, automation_id)
+                version = body.get("version") or body.get("updated_at")
+                store.discard_draft(self.storage, guild.id, automation_id, expected_version=str(version) if version else None)
             except store.AutomationError as exc:
                 raise self.Error(409, str(exc)) from None
             return web.json_response({"ok": True, "detail": f"Went back to the published version of {entry['name']}"})

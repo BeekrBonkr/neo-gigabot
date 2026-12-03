@@ -113,6 +113,21 @@ def _iso(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _stamp(after: str = "") -> str:
+    """An automation's version stamp: microseconds, and always later than
+    `after` (the version it replaces), so two saves in one second can't share
+    one and slip past the version check (audit 3 F-139)."""
+    moment = datetime.now(timezone.utc)
+    if after:
+        try:
+            earlier = datetime.strptime(after, "%Y-%m-%d %H:%M:%S.%f" if "." in after else "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+        except ValueError:
+            earlier = None
+        if earlier is not None and moment <= earlier:
+            moment = earlier + timedelta(microseconds=1)
+    return moment.strftime("%Y-%m-%d %H:%M:%S.%f")
+
+
 def ensure_tables(storage_path: Path) -> None:
     key = str(storage_path)
     if key in _ready:
@@ -232,7 +247,7 @@ def save(storage_path: Path, guild_id: int, name: Any, rule: Any, user_id: int, 
     name = clean_name(name)
     cleaned = model.validate_rule(rule)
     ensure_tables(storage_path)
-    now = _iso(datetime.now(timezone.utc))
+    now = _stamp()
     before = get(storage_path, guild_id, automation_id) if automation_id else None
     try:
         automation_id = _save_locked(storage_path, guild_id, name, cleaned, user_id, automation_id, now,
@@ -274,8 +289,12 @@ def _save_locked(storage_path: Path, guild_id: int, name: str, cleaned: dict[str
                                      (int(automation_id), int(guild_id))).fetchone()
             if row is None:
                 raise AutomationError("That automation no longer exists.")
-            if expected_updated_at is not None and str(expected_updated_at) not in (row["updated_at"], max(row["updated_at"], row["draft_updated_at"] or "")):
+            version = max(row["updated_at"], row["draft_updated_at"] or "")
+            # Only the whole version counts: a draft saved since by someone else
+            # makes it newer, so publishing over it is refused (audit 3 F-118).
+            if expected_updated_at is not None and str(expected_updated_at) != version:
                 raise AutomationConflict("Someone else changed this automation since you opened it. Reload the page to see their version, then make your changes again.")
+            now = _stamp(version)
             if row["rule"] != json.dumps(cleaned):
                 # Runs waiting on the old steps don't go on with them (audit F-82).
                 connection.execute("DELETE FROM automation_pending WHERE automation_id = ?", (int(automation_id),))
@@ -309,7 +328,7 @@ def save_draft(storage_path: Path, guild_id: int, name: Any, rule: Any, user_id:
         raise AutomationError("This draft is too big to keep.")
     cleaned, _problems = graph.check(draft)
     ensure_tables(storage_path)
-    now = _iso(datetime.now(timezone.utc))
+    now = _stamp()
     try:
         with write_transaction(storage_path) as connection:
             clash = connection.execute("SELECT id FROM automations WHERE guild_id = ? AND name = ? COLLATE NOCASE AND id != ?",
@@ -334,6 +353,7 @@ def save_draft(storage_path: Path, guild_id: int, name: Any, rule: Any, user_id:
                 version = max(row["updated_at"], row["draft_updated_at"] or "")
                 if expected_version is not None and str(expected_version) != version:
                     raise AutomationConflict("Someone else changed this automation since you opened it. Reload the page to see their version, then make your changes again.")
+                now = _stamp(version)
                 if row["published"]:
                     connection.execute("UPDATE automations SET name = ?, draft_rule = ?, draft_updated_at = ? WHERE id = ?",
                                        (name, text, now, int(automation_id)))
@@ -346,14 +366,21 @@ def save_draft(storage_path: Path, guild_id: int, name: Any, rule: Any, user_id:
     return get(storage_path, guild_id, automation_id)
 
 
-def discard_draft(storage_path: Path, guild_id: int, automation_id: int) -> dict[str, Any] | None:
-    """Forget the draft and go back to the published version."""
+def discard_draft(storage_path: Path, guild_id: int, automation_id: int, *, expected_version: str | None = None) -> dict[str, Any] | None:
+    """Forget the draft and go back to the published version. With
+    `expected_version`, a draft saved since by someone else is kept (audit 3 F-119)."""
     entry = get(storage_path, guild_id, automation_id)
     if entry is None:
         return None
     if not entry["published"]:
         raise AutomationError("This automation was never published, so there is nothing to go back to. Delete it instead.")
-    with connect(storage_path) as connection:
+    with write_transaction(storage_path) as connection:
+        row = connection.execute("SELECT updated_at, draft_updated_at FROM automations WHERE id = ? AND guild_id = ?",
+                                 (int(automation_id), int(guild_id))).fetchone()
+        if row is None:
+            return None
+        if expected_version is not None and str(expected_version) != max(row["updated_at"], row["draft_updated_at"] or ""):
+            raise AutomationConflict("Someone else saved a newer draft since you opened this. Reload the page to see it before you throw it away.")
         connection.execute("UPDATE automations SET draft_rule = '', draft_updated_at = '' WHERE id = ?", (int(automation_id),))
     return get(storage_path, guild_id, automation_id)
 

@@ -161,7 +161,6 @@ class Ticking:
         return datetime.strptime(*args)
 
 
-@pytest.mark.xfail(strict=True, reason="ENG-5: publishing with the version from before someone else's draft clears that draft")
 def test_publish_with_an_old_version_does_not_clear_someone_elses_draft(storage, monkeypatch):
     monkeypatch.setattr(store, "datetime", Ticking)
     rule = g([send("s", "v1")], [flow("trigger", "s")])
@@ -172,7 +171,6 @@ def test_publish_with_an_old_version_does_not_clear_someone_elses_draft(storage,
         store.save(storage, 1, "Shared", g([send("s", "A's publish")], [flow("trigger", "s")]), 5, first["id"], expected_updated_at=opened)
 
 
-@pytest.mark.xfail(strict=True, reason="ENG-6 (F-109 note): two saves in the same second slip past the version check")
 def test_two_saves_in_the_same_second_conflict(storage):
     rule = g([send("s", "v1")], [flow("trigger", "s")])
     first = store.save(storage, 1, "Race", rule, 5)
