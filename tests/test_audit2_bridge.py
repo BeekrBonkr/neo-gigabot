@@ -213,7 +213,6 @@ def test_data_delete_checks_the_acting_user_when_named(storage):
     assert not list_warnings(storage, GUILD, MEMBER)
 
 
-@pytest.mark.xfail(strict=True, reason="F-53: the web player shows a voice channel the member cannot see")
 def test_music_view_hides_a_channel_the_member_cannot_see(storage):
     make_client, _state, voice = _music_world(storage)
     voice.channel.permissions_for = lambda member: NS(view_channel=member.id != 2, connect=member.id != 2)
@@ -224,6 +223,7 @@ def test_music_view_hides_a_channel_the_member_cannot_see(storage):
 
     view = asyncio.run(run())
     assert view["session"] is None or "Lounge" not in str(view["session"])
+    assert "Lounge" not in str(view)  # nor in the reason (F-53)
 
 
 def test_an_unexpected_error_answers_a_generic_500_and_keeps_the_detail_in_the_log(storage, caplog):
@@ -290,3 +290,18 @@ def test_status_names_the_storage_path_and_the_build(storage):
 
     status = _run(cog, body)
     assert status["storage_path"] == str(storage.resolve()) and status["beta"] is True
+
+
+def test_the_server_list_hides_music_in_a_channel_the_member_cannot_see(storage):
+    make_client, _state, voice = _music_world(storage)
+    voice.channel.permissions_for = lambda member: NS(view_channel=member.id != 2, connect=member.id != 2)
+
+    async def run():
+        async with make_client() as client:
+            hidden = await (await client.get("/v1/users/2/guilds", headers=AUTH)).json()
+            shown = await (await client.get("/v1/users/1/guilds", headers=AUTH)).json()
+            return hidden["guilds"][0], shown["guilds"][0]
+
+    hidden, shown = asyncio.run(run())
+    assert hidden["voice_active"] is False and hidden["voice_channel"] is None and hidden["now_playing"] is None
+    assert shown["voice_channel"] == "Lounge"

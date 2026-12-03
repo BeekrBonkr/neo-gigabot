@@ -260,6 +260,7 @@ def _asset_url(asset) -> str | None:
 
 
 WEB_PLAYER_OFF = "The web player is turned off for this server."
+HIDDEN_VOICE = "The music is playing in a voice channel you can't see."
 # Live updates: how often a stream looks for changes, how long it may stay
 # quiet, how long one connection lasts (the browser reconnects), and caps.
 STREAM_TICK_SECONDS = 0.5
@@ -805,11 +806,27 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         voice_client = guild.voice_client
         if voice_client is None or not voice_client.is_connected() or voice_client.channel is None:
             return False, "The bot is not in a voice channel right now."
+        if not self._can_see_voice(guild, user_id):
+            return False, HIDDEN_VOICE
         if member.voice is None or member.voice.channel != voice_client.channel:
             return False, f"Join {voice_client.channel.name} to control the music."
 
         refusal = self._command_refusal(guild, member, command)
         return not refusal, refusal
+
+    @staticmethod
+    def _can_see_voice(guild: discord.Guild, user_id: int) -> bool:
+        """Whether this member can see the voice channel the bot is in (or the
+        bot isn't in one). Someone who can't see it doesn't learn its name,
+        who is listening or what is queued from the website either (F-53)."""
+        channel = getattr(guild.voice_client, "channel", None)
+        if channel is None:
+            return True
+        member = guild.get_member(user_id)
+        if member is None:
+            return False
+        check = getattr(channel, "permissions_for", None)
+        return True if check is None else bool(check(member).view_channel)  # every real channel has permissions_for
 
     def _autoplay_access(self, guild: discord.Guild, user_id: int) -> tuple[bool, str]:
         """Whether this user may switch autoplay from the website: the same
@@ -902,7 +919,8 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             if not access["member"]:
                 continue
             summary = self._guild_summary(guild)
-            session = self._music_session(guild) if self._web_enabled(guild, "web_player_enabled") else None
+            session = (self._music_session(guild) if self._web_enabled(guild, "web_player_enabled") and self._can_see_voice(guild, user_id)
+                       else None)
             summary["voice_active"] = session is not None
             summary.update(
                 {
@@ -963,7 +981,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
                     "queue_limit": self._queue_limit(guild.id), "disabled": True}
         can_control, reason = self._music_access(guild, user_id)
         return {
-            "session": self._music_session(guild),
+            "session": self._music_session(guild) if self._can_see_voice(guild, user_id) else None,
             "can_control": can_control,
             "can_autoplay": self._autoplay_access(guild, user_id)[0],
             "reason": reason,
