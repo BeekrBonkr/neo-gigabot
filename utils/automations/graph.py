@@ -757,7 +757,9 @@ def validate(rule: Any) -> dict[str, Any]:
 def nodes_of(rule: Any, kind: str | None = None) -> list[dict[str, Any]]:
     rule = ensure_v2(rule)
     nodes = rule.get("nodes") if isinstance(rule, dict) and isinstance(rule.get("nodes"), list) else []
-    return [n for n in nodes if isinstance(n, dict) and (kind is None or kind_of(n.get("type")) == kind)]
+    # A draft is kept as sent, so a node's options may be anything: readers get a dict (audit 3 F-120).
+    return [n if isinstance(n.get("options", {}), dict) else {**n, "options": {}}
+            for n in nodes if isinstance(n, dict) and isinstance(n.get("type"), str) and (kind is None or kind_of(n.get("type")) == kind)]
 
 
 def flow_order(rule: Any) -> list[dict[str, Any]]:

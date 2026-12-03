@@ -148,7 +148,6 @@ def test_a_draft_too_big_to_keep_is_refused(storage):
     run(storage, scenario)
 
 
-@pytest.mark.xfail(strict=True, reason="EDT-2: a draft kept as sent with a non-object options breaks bot_problems: 500 after saving, and the editor can't open it")
 def test_a_malformed_draft_does_not_break_the_editor(storage):
     odd = {"v": 2, "trigger": {"type": "member_join", "options": {}},
            "nodes": [{"id": "a", "type": "send_message", "options": "hello"}], "links": [{"from": "trigger", "port": "next", "to": "a", "toPort": "in"}]}
@@ -163,7 +162,6 @@ def test_a_malformed_draft_does_not_break_the_editor(storage):
     run(storage, scenario)
 
 
-@pytest.mark.xfail(strict=True, reason="EDT-2: a draft whose variable name is not a string breaks the server's Variables page (500)")
 def test_a_malformed_draft_does_not_break_the_variables_page(storage):
     odd = {"v": 2, "trigger": {"type": "member_join", "options": {}},
            "nodes": [{"id": "a", "type": "set_variable", "options": {"name": ["x"], "scope": "server", "value": "1"}}],

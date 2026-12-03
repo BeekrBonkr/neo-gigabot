@@ -408,7 +408,7 @@ def variable_uses(rule: dict[str, Any]) -> dict[str, str]:
     found: dict[str, str] = {}
     for node in [*model.blocks(rule), *model.reporters(rule)]:
         options = node.get("options") or {}
-        if node.get("type") in VARIABLE_NODES and options.get("name") and options.get("scope", "server") in ("server", "member"):
+        if node.get("type") in VARIABLE_NODES and isinstance(options.get("name"), str) and options["name"] and options.get("scope", "server") in ("server", "member"):
             found.setdefault(options["name"], options.get("scope", "server"))
     text = json.dumps(rule)
     for prefix, scope in (("{member.var.", "member"), ("{var.", "server")):
@@ -425,7 +425,7 @@ def variable_names(rule: dict[str, Any]) -> set[str]:
     """Variables a rule reads or writes (any scope)."""
     names = set()
     for node in [*model.blocks(rule), *model.reporters(rule)]:
-        if node.get("type") in VARIABLE_NODES and (node.get("options") or {}).get("name"):
+        if node.get("type") in VARIABLE_NODES and isinstance((node.get("options") or {}).get("name"), str) and node["options"]["name"]:
             names.add(node["options"]["name"])
     text = json.dumps(rule)
     for prefix in ("{var.", "{member.var."):
