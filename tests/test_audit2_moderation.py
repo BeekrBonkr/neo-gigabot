@@ -235,11 +235,20 @@ def test_banned_words_survive_lookalike_letters_and_invisible_characters(storage
     assert asyncio.run(cog.check(message)) is None and deleted == []
 
 
-@pytest.mark.xfail(strict=True, reason="F-22: no on_raw_message_edit, so edits to uncached messages are never checked")
 def test_automod_listens_for_edits_to_messages_outside_the_cache():
     from cogs.automod import Automod
 
     assert any(name == "on_raw_message_edit" for name, _ in Automod.__cog_listeners__)
+
+
+def test_an_edit_outside_the_cache_is_checked_and_a_cached_one_is_left_to_on_message_edit(storage, monkeypatch):
+    cog = _automod(storage, monkeypatch)
+    update_guild_settings(storage, 1, {"automod_invites_action": "delete"})
+    message, deleted, _ = _msg(storage, "discord.gg/raid")
+    asyncio.run(cog.on_raw_message_edit(NS(cached_message=message, guild_id=1, data={"content": "x"}, message=message)))
+    assert deleted == []
+    asyncio.run(cog.on_raw_message_edit(NS(cached_message=None, guild_id=1, data={"content": "x"}, message=message)))
+    assert deleted == [True]
 
 
 def test_two_servers_of_one_owner_cannot_confirm_a_scam_fingerprint_alone(storage, monkeypatch):

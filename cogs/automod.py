@@ -344,6 +344,20 @@ class Automod(commands.Cog):
         except Exception:  # noqa: BLE001
             LOGGER.exception("Automod failed on an edit in guild %s", getattr(after.guild, "id", None))
 
+    @commands.Cog.listener()
+    async def on_raw_message_edit(self, payload: discord.RawMessageUpdateEvent) -> None:
+        """Edits to messages outside the message cache (older ones, or from
+        before a restart) only arrive here; cached ones go to on_message_edit."""
+        if payload.cached_message is not None or payload.guild_id is None or "content" not in payload.data:
+            return
+        message = payload.message
+        if getattr(message, "guild", None) is None or not isinstance(message.author, discord.Member):
+            return  # without a member to check, there is nothing to apply the rules to
+        try:
+            await self.check(message, edited=True)
+        except Exception:  # noqa: BLE001
+            LOGGER.exception("Automod failed on an uncached edit in guild %s", payload.guild_id)
+
 
 async def setup(bot: commands.Bot) -> None:
     await bot.add_cog(Automod(bot))
