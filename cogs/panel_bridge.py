@@ -47,6 +47,7 @@ from utils import cases as case_store
 from utils import command_dates
 from utils import command_examples
 from utils import error_alerts
+from utils import loglevel
 from utils import restart
 from utils import samples
 from utils import user_app
@@ -1338,10 +1339,9 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         level = str(body.get("level", "")).upper()
         if level not in LOG_LEVELS:
             raise BridgeError(400, "Unknown log level.")
-        root = logging.getLogger()
-        previous = logging.getLevelName(root.getEffectiveLevel())
-        root.setLevel(level)
-        return web.json_response({"ok": True, "previous": previous, "level": level})
+        previous = loglevel.set_level(level)
+        reverts = loglevel.DEBUG_MINUTES * 60 if level == "DEBUG" else None
+        return web.json_response({"ok": True, "previous": previous, "level": level, "reverts_in_seconds": reverts})
 
     async def h_presence(self, request: web.Request) -> web.Response:
         body = await self._json(request)

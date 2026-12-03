@@ -20,6 +20,7 @@ from utils import scamposts
 from utils.db import backup_database, list_snapshots, restore_database
 from utils.migration import default_legacy_path, migrate_all
 from utils.settings import get_guild_settings, guild_settings_exists
+from utils import loglevel
 from utils import restart as restarting
 from utils.storage import clear_caches
 
@@ -476,13 +477,15 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
     @app_commands.describe(level="New level for the root logger")
     @app_commands.choices(level=LOG_LEVEL_CHOICES)
     async def loglevel(self, interaction: discord.Interaction, level: app_commands.Choice[str]) -> None:
-        root = logging.getLogger()
-        previous = logging.getLevelName(root.getEffectiveLevel())
-        root.setLevel(level.value)
+        previous = loglevel.set_level(level.value)
+        debug = (
+            f" DEBUG turns back to INFO after {loglevel.DEBUG_MINUTES} minutes, and Discord's gateway and HTTP logs stay at INFO."
+            if level.value == "DEBUG" else ""
+        )
         await self.bot.embeds.success_interaction(
             interaction,
             "Log Level Changed",
-            f"`{previous}` → `{level.value}`. This resets to the `.env` LOG_LEVEL on restart.",
+            f"`{previous}` → `{level.value}`. This resets to the `.env` LOG_LEVEL on restart.{debug}",
             ephemeral=True,
         )
 
