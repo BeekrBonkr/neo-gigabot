@@ -76,7 +76,7 @@ class RuleError(ValueError):
 def field(key: str, label: str, kind: str, *, required: bool = False, default: Any = None, **extra: Any) -> dict[str, Any]:
     """One input of a trigger, condition or step. Kinds: text, template (text
     with {variables}), number, bool, choice, channel, channels, role, roles,
-    emoji, duration (seconds), timezone."""
+    emoji, duration (seconds), timezone, decimal (any number, for operators)."""
     return {"key": key, "label": label, "kind": kind, "required": required, "default": default, **extra}
 
 
@@ -357,7 +357,7 @@ def _clean_value(spec: dict[str, Any], raw: Any, where: str) -> Any:
         default = spec.get("default")
         return list(default) if isinstance(default, list) else default
     if kind in ("text", "template"):
-        text = str(raw).strip()
+        text = str(raw) if spec.get("strip") is False else str(raw).strip()  # separators keep their spaces
         limit = int(spec.get("max", LIMITS["text_length"]))
         if len(text) > limit:
             raise RuleError(f"{label}: at most {limit} characters.", where=where)
@@ -366,6 +366,14 @@ def _clean_value(spec: dict[str, Any], raw: Any, where: str) -> Any:
                 raise RuleError(f"{label}: give a color like #5865f2.", where=where)
             return "#" + text.lstrip("#").lower()
         return text
+    if kind == "decimal":
+        try:
+            value = float(str(raw).replace(",", "").strip())
+        except ValueError:
+            raise RuleError(f"{label}: give a number.", where=where) from None
+        if value != value or abs(value) > 1e12:  # NaN or far too big
+            raise RuleError(f"{label}: give a number.", where=where)
+        return int(value) if value == int(value) else value
     if kind in ("number", "duration"):
         text = str(raw).strip()
         if not is_digits(text):

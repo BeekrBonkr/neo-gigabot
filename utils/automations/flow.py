@@ -20,7 +20,10 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import math
+import re
 import time
+from datetime import datetime, timezone
 from typing import Any
 
 from utils.automations import graph, model
@@ -76,6 +79,10 @@ def for_field(spec_field: dict[str, Any], value: Any) -> Any:
     kind = spec_field["kind"]
     if kind == "bool":
         return as_bool(value)
+    if kind == "decimal":
+        number = as_number(value)
+        number = max(-1e12, min(1e12, number)) if number == number else 0.0
+        return int(number) if number == int(number) else number
     if kind in ("number", "duration", "integer"):
         number = int(round(as_number(value)))
         low = spec_field.get("min", 0 if kind != "integer" else -2**31)
@@ -176,7 +183,7 @@ class Run:
         if node_type == "get_variable":
             return self._variable(options)
         if node_type in graph.OPERATORS:
-            return _operate(node_type, options)
+            return _operate(node_type, options, self, node["id"])
         facts = self.event.facts
         spec = spec_of(node_type)
         target = graph.TARGETS.get(spec.get("needs"), (None,))[0]
@@ -324,12 +331,129 @@ class Run:
         raise engine_module.Waiting
 
 
-def _operate(node_type: str, options: dict[str, Any]) -> Any:
+def _numeric(text: Any) -> float | None:
+    if isinstance(text, bool):
+        return None
+    if isinstance(text, (int, float)):
+        return float(text)
+    try:
+        return float(str(text).replace(",", "").strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _compare(a: Any, op: str, b: Any) -> bool:
+    left, right = _numeric(a), _numeric(b)
+    if left is None or right is None:
+        left, right = as_text(a).strip().casefold(), as_text(b).strip().casefold()
+    return {"eq": left == right, "ne": left != right, "lt": left < right, "le": left <= right, "gt": left > right, "ge": left >= right}[op]
+
+
+def _math(op: str, a: float, b: float, rng: Any) -> float:
+    if op == "add":
+        return a + b
+    if op == "subtract":
+        return a - b
+    if op == "multiply":
+        return a * b
+    if op == "divide":
+        return a / b if b else 0.0
+    if op == "modulo":
+        return a % b if b else 0.0
+    if op == "power":
+        try:
+            result = a ** b
+        except (OverflowError, ZeroDivisionError):
+            return 0.0
+        return result if isinstance(result, float | int) and abs(result) <= 1e12 else 0.0
+    if op == "min":
+        return min(a, b)
+    if op == "max":
+        return max(a, b)
+    if op == "round":
+        return float(round(a))
+    if op == "floor":
+        return float(math.floor(a))
+    if op == "ceil":
+        return float(math.ceil(a))
+    if op == "abs":
+        return abs(a)
+    if op == "sqrt":
+        return math.sqrt(a) if a >= 0 else 0.0
+    if op == "percent":
+        return a * b / 100
+    if op == "random":
+        low, high = sorted((int(math.ceil(a)), int(math.floor(b))))
+        return float(rng.randint(low, high)) if low <= high else float(low)
+    raise ValueError(op)
+
+
+def _when(seconds: Any, timezone_name: str | None = None) -> datetime:
+    from zoneinfo import ZoneInfo
+
+    stamp = max(-62135596800.0, min(253402300799.0, as_number(seconds)))
+    moment = datetime.fromtimestamp(stamp, tz=timezone.utc)
+    try:
+        return moment.astimezone(ZoneInfo(timezone_name or "UTC"))
+    except Exception:  # noqa: BLE001 - an unknown zone was refused when saving; wired ones fall back
+        return moment
+
+
+def _operate(node_type: str, options: dict[str, Any], run: "Run", node_id: str = "") -> Any:
+    """Work out a built-in reporter (graph.OPERATORS) from its inputs."""
     if node_type == "not":
         return not as_bool(options.get("in1"))
-    values = [as_bool(options.get(f"in{n}")) for n in range(1, graph.shown_inputs(options) + 1)]
-    if node_type == "and":
-        return all(values)
-    if node_type == "or":
-        return any(values)
+    if node_type in ("and", "or", "xor", "nand", "nor", "xnor"):
+        values = [as_bool(options.get(f"in{n}")) for n in range(1, graph.shown_inputs(options) + 1)]
+        return {"and": all(values), "or": any(values), "nand": not all(values), "nor": not any(values),
+                "xor": sum(values) % 2 == 1, "xnor": sum(values) % 2 == 0}[node_type]
+    if node_type == "compare":
+        return _compare(options.get("a"), options.get("op", "eq"), options.get("b"))
+    if node_type == "math":
+        result = _math(options.get("op", "add"), as_number(options.get("a")), as_number(options.get("b")), run.engine.rng)
+        return result if result == result and abs(result) != float("inf") else 0.0
+    text = as_text(options.get("text"))
+    if node_type == "join":
+        return (as_text(options.get("a")) + (options.get("separator") or "") + as_text(options.get("b")))[:model.LIMITS["text_length"]]
+    if node_type == "text_length":
+        return float(len(text))
+    if node_type == "text_test":
+        pattern, op = as_text(options.get("pattern")), options.get("op", "contains")
+        if op == "regex":
+            # a typed pattern was checked when saving; a wired one is matched as plain text (no slow patterns from members)
+            regex = pattern if not run.wired(node_id, "pattern") else re.escape(pattern)
+            try:
+                return re.search(regex, text, re.IGNORECASE) is not None
+            except re.error:
+                return False
+        folded, wanted = text.casefold(), pattern.casefold()
+        return {"contains": wanted in folded, "starts": folded.startswith(wanted), "ends": folded.endswith(wanted)}[op]
+    if node_type == "text_replace":
+        find = as_text(options.get("find"))
+        if not find:
+            return text
+        return re.sub(re.escape(find), lambda _m: as_text(options.get("with")), text, flags=re.IGNORECASE)[:model.LIMITS["text_length"]]
+    if node_type == "text_case":
+        return {"upper": text.upper(), "lower": text.lower(), "title": text.title(), "trim": text.strip()}[options.get("op", "upper")]
+    if node_type == "letter_of":
+        index = int(as_number(options.get("index")) or 1)
+        return text[index - 1] if 1 <= index <= len(text) else ""
+    if node_type == "split_part":
+        parts = text.split(options.get("separator") or " ")
+        index = int(as_number(options.get("index")) or 1)
+        return parts[index - 1] if 1 <= index <= len(parts) else ""
+    now = run.engine.now()
+    if node_type == "time_now":
+        return float(int(now.timestamp()))
+    if node_type == "time_part":
+        moment = _when(options.get("time"), options.get("timezone"))
+        part = options.get("part", "hour")
+        return float(moment.isoweekday() if part == "weekday" else getattr(moment, part))
+    if node_type == "time_format":
+        stamp = int(as_number(options.get("time")))
+        return f"<t:{stamp}:{ {'relative': 'R', 'date': 'D', 'time': 't', 'datetime': 'f', 'long': 'F'}.get(options.get('style'), 'R') }>"
+    if node_type == "time_since":
+        return float(int(now.timestamp() - as_number(options.get("time"))))
+    if node_type == "time_add":
+        return as_number(options.get("time")) + as_number(options.get("amount")) * graph.TIME_UNITS.get(options.get("unit"), 3600)
     raise ValueError(node_type)

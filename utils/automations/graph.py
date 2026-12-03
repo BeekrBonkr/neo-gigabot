@@ -49,7 +49,7 @@ _CONVERTS = {("number", "boolean"), ("boolean", "number"), ("text", "number"), (
 
 # A field's kind -> the type of its input socket; kinds not here stay fields only
 # (choices, lists of channels or roles, names, time zones, commands, automations).
-FIELD_SOCKETS = {"text": "text", "template": "text", "emoji": "text", "number": "number", "duration": "number",
+FIELD_SOCKETS = {"text": "text", "template": "text", "emoji": "text", "number": "number", "duration": "number", "decimal": "number",
                  "integer": "number", "bool": "boolean", "channel": "channel", "role": "role"}
 # Fields that stay fields even though their kind could take a wire: they are checked when saving.
 NO_SOCKET = {"embed_color", "match"}
@@ -78,11 +78,61 @@ def _gate(label: str, help_text: str, default: bool) -> dict[str, Any]:
     return {"label": label, "group": "Logic", "help": help_text, "output": "boolean", "fields": fields, "variadic": True}
 
 
+def _op(label: str, group: str, output: str, help_text: str, *fields: dict[str, Any]) -> dict[str, Any]:
+    return {"label": label, "group": group, "help": help_text, "output": output, "fields": list(fields)}
+
+
+COMPARE_OPS = ("eq", "ne", "lt", "le", "gt", "ge")
+MATH_OPS = ("add", "subtract", "multiply", "divide", "modulo", "power", "min", "max", "round", "floor", "ceil", "abs", "sqrt", "percent", "random")
+MATH_ONE_INPUT = ("round", "floor", "ceil", "abs", "sqrt")
+TEXT_TESTS = ("contains", "starts", "ends", "regex")
+TEXT_CASES = ("upper", "lower", "title", "trim")
+TIME_PARTS = ("hour", "minute", "weekday", "day", "month", "year")
+TIME_FORMATS = ("relative", "date", "time", "datetime", "long")
+TIME_UNITS = {"seconds": 1, "minutes": 60, "hours": 3600, "days": 86400, "weeks": 604800}
+_A = field("a", "A", "decimal", default=0)
+_B = field("b", "B", "decimal", default=0)
+_TIME = field("time", "Time", "decimal", default=0, help="Seconds since 1970 (Unix time), as \"now\" gives.")
+
 OPERATORS: dict[str, dict[str, Any]] = {
     "and": _gate("and", "Yes when every input is yes.", True),
     "or": _gate("or", "Yes when any input is yes.", False),
     "not": {"label": "not", "group": "Logic", "help": "Yes when the input is no, and no when it is yes.", "output": "boolean",
             "fields": [field("in1", "Input", "bool", default=False)]},
+    "xor": _gate("xor", "Yes when an odd number of inputs are yes (with two: when exactly one is).", False),
+    "nand": _gate("nand", "No only when every input is yes.", True),
+    "nor": _gate("nor", "Yes only when every input is no.", False),
+    "xnor": _gate("xnor", "Yes when an even number of inputs are yes (with two: when both match).", False),
+    "compare": _op("compare", "Compare", "boolean", "Compares two values: as numbers when both are numbers, otherwise as text (any case).",
+                   field("a", "A", "text", max=500), field("op", "Is", "choice", default="eq", choices=list(COMPARE_OPS)),
+                   field("b", "B", "text", max=500)),
+    "math": _op("math", "Math", "number", "Works out a number. Round, floor, ceil, abs and sqrt use only A; random gives a whole number from A to B.",
+                field("op", "Operation", "choice", default="add", choices=list(MATH_OPS)), _A, _B),
+    "join": _op("join", "Text", "text", "Puts two pieces of text together.",
+                field("a", "Text", "text", max=1000), field("b", "And", "text", max=1000),
+                field("separator", "Between them", "text", max=20, socket=False, strip=False)),
+    "text_length": _op("length of", "Text", "number", "How many characters a text has.", field("text", "Text", "text", max=2000)),
+    "text_test": _op("text test", "Text", "boolean", "Yes when the text contains, starts with, ends with or matches (a regular expression) the other. Any case.",
+                     field("text", "Text", "text", max=2000), field("op", "Test", "choice", default="contains", choices=list(TEXT_TESTS)),
+                     field("pattern", "This", "text", max=200)),
+    "text_replace": _op("replace", "Text", "text", "Swaps every copy of one piece of text for another (any case).",
+                        field("text", "Text", "text", max=2000), field("find", "Find", "text", max=200), field("with", "With", "text", max=200)),
+    "text_case": _op("change text", "Text", "text", "Capitals, small letters, Title Case, or the spaces trimmed off the ends.",
+                     field("op", "Make it", "choice", default="upper", choices=list(TEXT_CASES)), field("text", "Text", "text", max=2000)),
+    "letter_of": _op("letter of", "Text", "text", "The letter at a place in the text (1 is the first). Empty past the end.",
+                     field("index", "Letter", "integer", default=1, min=1, max=2000), field("text", "Text", "text", max=2000)),
+    "split_part": _op("part of", "Text", "text", "Splits the text at each separator and gives part N (1 is the first). Empty past the end.",
+                      field("text", "Text", "text", max=2000), field("separator", "Split at", "text", max=20, default=" ", strip=False),
+                      field("index", "Part", "integer", default=1, min=1, max=500)),
+    "time_now": _op("now", "Time", "number", "The time it is now, in seconds since 1970 (Unix time). Wire it into the other time blocks."),
+    "time_part": _op("part of time", "Time", "number", "The hour, minute, weekday (1 is Monday), day, month or year of a time, in a time zone.",
+                     field("part", "Part", "choice", default="hour", choices=list(TIME_PARTS)), _TIME,
+                     field("timezone", "Time zone", "timezone", default="UTC")),
+    "time_format": _op("format time", "Time", "text", "A time as Discord shows it to each reader in their own time zone (relative: \"in 2 hours\").",
+                       _TIME, field("style", "Style", "choice", default="relative", choices=list(TIME_FORMATS))),
+    "time_since": _op("time since", "Time", "number", "Seconds from a time until now (less than 0 when it is still to come).", _TIME),
+    "time_add": _op("add time", "Time", "number", "A time moved on (or back, with a minus) by an amount.",
+                    _TIME, field("amount", "Amount", "decimal", default=1), field("unit", "Unit", "choice", default="hours", choices=list(TIME_UNITS))),
     "get_variable": {"label": "variable", "group": "Values", "output": "any",
                      "help": "The value of a variable: a number, text or yes/no, as the Variables page declares it (text when it isn't declared).",
                      "fields": [field("name", "Name", "name", required=True),
@@ -90,7 +140,8 @@ OPERATORS: dict[str, dict[str, Any]] = {
 }
 
 # Toolbox category of each group (Scratch's words, owner decision 2026-12-03).
-CATEGORY_OF_GROUP = {"Flow": "Control", "Values": "Variables", "Logic": "Operators"}
+CATEGORY_OF_GROUP = {"Flow": "Control", "Values": "Variables", "Logic": "Operators", "Compare": "Operators", "Math": "Operators",
+                     "Text": "Operators", "Time": "Operators"}
 
 
 def kind_of(node_type: Any) -> str | None:
@@ -562,6 +613,11 @@ def _check_node(node: dict[str, Any], raw: dict[str, Any], spec: dict[str, Any],
                 problems.error(exc, node_id)
         if node_type == "time_between" and not {"start", "end"} & wired and options.get("start") is not None and options.get("start") == options.get("end"):
             problems.add("The start and end hour can't be the same.", node_id, "start")
+    if node_type == "text_test" and options.get("op") == "regex" and "pattern" not in wired:
+        try:
+            model._check_text_match({"match": "regex", "text": options.get("pattern")}, f"{node_id}.pattern")
+        except RuleError as exc:
+            problems.error(exc, node_id)
     if node_type == "run_command":
         try:
             extra = model._run_command_extras({**raw, "options": options}, trigger_type or "", node_id, [0], 0)
