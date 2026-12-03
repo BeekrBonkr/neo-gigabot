@@ -60,7 +60,7 @@ NEVER_BLOCKABLE_GROUPS = ("automation", "owner")
 _FORMS = frozenset({"form", "settings", "feedback"})
 _MENUS = frozenset({"trivia", "tictactoe", "simon", "hotpotato", "poll", "help", "whatsnew", "reactionrole create", "rolemenu create",
                     "verification post", "suggest"})
-_CONFIRMS = frozenset({"prune"})
+_CONFIRMS = frozenset({"prune", "role", "tags delete"})
 _MASS = frozenset({"purge", "clean", "lockdown on", "lockdown off", "warnings clear", "stickremove"})
 
 OPTION_TYPES = ("string", "integer", "number", "boolean", "user", "channel", "role", "mentionable", "attachment")

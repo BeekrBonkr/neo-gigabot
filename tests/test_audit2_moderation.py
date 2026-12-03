@@ -90,8 +90,12 @@ def test_warnings_of_someone_who_left_can_be_viewed_and_cleared(server):
     interaction = make_interaction(server.guild, server.junior)
     asyncio.run(Moderation.warnings_view.callback(server.cog, interaction, gone))
     assert "spamming" in said(interaction)
-    asyncio.run(Moderation.warnings_clear.callback(server.cog, make_interaction(server.guild, server.junior), gone))
-    assert list_warnings(server.storage, server.guild.id, 55) == []
+    interaction = make_interaction(server.guild, server.junior)
+    asyncio.run(Moderation.warnings_clear.callback(server.cog, interaction, gone))
+    assert len(list_warnings(server.storage, server.guild.id, 55)) == 1       # asks first (UX-19)
+    view = interaction.response.sent[0][1]["view"]
+    asyncio.run(view.children[0].callback(make_interaction(server.guild, server.junior)))
+    assert list_warnings(server.storage, server.guild.id, 55) == [] and "Warnings Cleared" in said(interaction)
 
 
 def test_unmute_refuses_a_target_ranked_above_the_moderator(server):

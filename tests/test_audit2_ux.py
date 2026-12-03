@@ -163,7 +163,6 @@ def test_moderation_status_replies_are_private(server):
     assert interaction.response.sent[0][1].get("ephemeral") is True
 
 
-@pytest.mark.xfail(strict=True, reason="UX-19: /tags delete removes the tag on the first call, with no confirmation")
 def test_tag_delete_asks_first(storage, server):
     from cogs.tags import Tags
     from utils import tags as tag_store
@@ -173,6 +172,13 @@ def test_tag_delete_asks_first(storage, server):
     interaction = make_interaction(server.guild, server.admin)
     asyncio.run(cog.delete_tag.callback(cog, interaction, "rules"))
     assert tag_store.get_tag(storage, server.guild.id, "rules") is not None
+    view = interaction.response.sent[0][1]["view"]
+    asyncio.run(view.children[1].callback(make_interaction(server.guild, server.admin)))   # Cancel
+    assert tag_store.get_tag(storage, server.guild.id, "rules") is not None and "Kept" in said(interaction)
+    interaction = make_interaction(server.guild, server.admin)
+    asyncio.run(cog.delete_tag.callback(cog, interaction, "rules"))
+    asyncio.run(interaction.response.sent[0][1]["view"].children[0].callback(make_interaction(server.guild, server.admin)))   # Confirm
+    assert tag_store.get_tag(storage, server.guild.id, "rules") is None and "Tag Deleted" in said(interaction)
 
 
 # ---------- the bot's DMs and the personal app ----------

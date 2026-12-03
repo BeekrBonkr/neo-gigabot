@@ -920,18 +920,36 @@ class Moderation(commands.Cog):
         if member is not None and not self._invoker_outranks(interaction, member):
             await self.bot.embeds.error_interaction(interaction, "Not Allowed", "You can't clear the warnings of someone at or above your highest role.", ephemeral=True)
             return
-        removed_count = clear_warnings(self.bot.storage_path, interaction.guild.id, user.id)
-        if removed_count == 0:
+        on_record = count_warnings(self.bot.storage_path, interaction.guild.id, user.id)
+        if on_record == 0:
             await self.bot.embeds.info_interaction(interaction, "No Warnings", f"{user.mention} has no warnings on record.", ephemeral=True)
             return
 
-        await self.bot.embeds.success_interaction(
-            interaction, "Warnings Cleared", f"Removed all {removed_count} warning(s) from {user.mention}.", ephemeral=True
+        async def run() -> None:
+            removed_count = clear_warnings(self.bot.storage_path, interaction.guild.id, user.id)
+            await interaction.edit_original_response(
+                embed=self.bot.embeds.success_embed("Warnings Cleared", f"Removed all {removed_count} warning(s) from {user.mention}."), view=None
+            )
+            if removed_count:
+                await self._log_mod_action(
+                    interaction.guild, event="warn", title="🧹 Warnings Cleared", color=self.bot.embeds.success_color,
+                    target=user, moderator=interaction.user, reason=f"Cleared {removed_count} warning(s)",
+                )
+
+        async def cancelled() -> None:
+            try:
+                await interaction.edit_original_response(embed=self.bot.embeds.info_embed("Kept", "No warnings were removed."), view=None)
+            except discord.HTTPException:
+                pass
+
+        view = ConfirmView(author_id=interaction.user.id, on_confirm=run, on_cancel=cancelled)
+        await interaction.response.send_message(
+            embed=self.bot.embeds.warning_embed(
+                "Clear Warnings?", f"Remove all **{on_record}** warning(s) from {user.mention}? This can't be undone, and they stop counting toward automatic actions."
+            ),
+            view=view, ephemeral=True,
         )
-        await self._log_mod_action(
-            interaction.guild, event="warn", title="🧹 Warnings Cleared", color=self.bot.embeds.success_color,
-            target=user, moderator=interaction.user, reason=f"Cleared {removed_count} warning(s)",
-        )
+        view.message = await interaction.original_response()
 
     async def _fetch_user_quiet(self, user_id: int) -> discord.User | None:
         try:
