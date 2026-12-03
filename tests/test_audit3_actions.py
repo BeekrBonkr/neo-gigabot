@@ -74,8 +74,7 @@ def test_a_join_can_hand_out_a_moderation_role_through_run_automation(storage):
     assert "moderation permissions" in result["detail"]["steps"][0]["result"]
 
 
-@pytest.mark.xfail(strict=True, reason="ACT-2: automations relay messages from channels the saver can't see")
-def test_messages_from_a_channel_the_saver_cannot_see_are_relayed(storage):
+def test_messages_from_a_channel_the_saver_cannot_see_are_not_relayed(storage):
     bot, guild, channel, mod, sam, low, high = setup_server(storage)
     staff = with_private(guild, channel)
     rule = model.validate_rule({"trigger": {"type": "message_sent", "options": {}},
@@ -86,6 +85,14 @@ def test_messages_from_a_channel_the_saver_cannot_see_are_relayed(storage):
     secret = NS(id=900, content="the ban list for tomorrow", attachments=[])
     asyncio.run(cog.engine.process(build_event("message_sent", guild, member=sam, channel=staff, message=secret)))
     assert channel.sent == []  # mod can't read #staff, but now reads it in #general
+
+
+def test_a_trigger_cannot_listen_in_a_channel_the_saver_cannot_see(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    staff = with_private(guild, channel)
+    rule = model.validate_rule({"trigger": {"type": "message_sent", "options": {"channels": [str(staff.id)]}},
+                                "steps": [{"type": "send_message", "options": {"channel": "70", "content": "{message.content}"}}]})
+    assert any("View Channel" in p for p in access.editor_problems(guild, mod, rule))
 
 
 @pytest.mark.xfail(strict=True, reason="ACT-3: a wired channel that came out empty falls back to the event's channel")

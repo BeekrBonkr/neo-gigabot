@@ -503,6 +503,9 @@ class Engine:
             if problem:
                 await self._pause(automation, problem)
                 return self._log(automation, event, "paused", {"error": problem})
+            unseen = self.executor.event_unseen(automation, event) if hasattr(self.executor, "event_unseen") else None
+            if unseen:
+                return self._log(automation, event, "skipped", {"error": unseen})
         if limited and member_id is not None and self.limits.member_throttled(automation, member_id):
             return None
         if limited and not deciding and self.limits.guild_busy(event.guild_id):

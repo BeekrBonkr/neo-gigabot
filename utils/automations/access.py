@@ -137,6 +137,14 @@ def channel_problems(guild: Any, member: Any, rule: dict[str, Any]) -> list[str]
     there what the step has the bot do. A channel that is gone is left to the
     step itself, which reports it when it runs."""
     problems: list[str] = []
+    # "Only in these channels" on the trigger: the automation reads what happens
+    # there, so the person saving it must be able to see those channels (audit 3 F-114).
+    for raw in rule.get("trigger", {}).get("options", {}).get("channels") or []:
+        channel = _find_channel(guild, raw)
+        if channel is not None and missing_in_channel(channel, member, ()):
+            problem = f"You need View Channel in #{getattr(channel, 'name', channel.id)} to have an automation listen there."
+            if problem not in problems:
+                problems.append(problem)
     for step in model.blocks(rule):
         options = step.get("options", {})
         for key, needs in CHANNEL_NEEDS.get(step["type"], {}).items():

@@ -204,7 +204,8 @@ def probe(bot, name):
 
 
 def channel_with_permissions(channel):
-    channel.permissions_for = lambda member: member.guild_permissions
+    # a real member also sees the channel through @everyone; fake members carry only their extra permissions
+    channel.permissions_for = lambda member: member.guild_permissions | discord.Permissions(view_channel=True)
     return channel
 
 

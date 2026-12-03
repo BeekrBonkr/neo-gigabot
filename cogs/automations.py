@@ -247,6 +247,20 @@ class DiscordExecutor:
             return "The bot is not in this server any more."
         return access.runtime_problem(self.bot.storage_path, guild, automation)
 
+    def event_unseen(self, automation: dict[str, Any], event: Event) -> str | None:
+        """An automation acts with the rights of whoever saved it, so it skips
+        events in channels that person can't see: otherwise it could copy a
+        private channel's messages out, or act there (audit 3 F-114). The
+        channel isn't named, since the run log is read by people who can't see it."""
+        channel = event.objects.get("channel")
+        guild = event.objects.get("guild") or self.bot.get_guild(event.guild_id)
+        if channel is None or guild is None or not hasattr(channel, "permissions_for"):
+            return None
+        editor = guild.get_member(int(automation["updated_by"]))
+        if editor is None or channel.permissions_for(editor).view_channel:
+            return None
+        return "It happened in a channel the person who last saved this automation can't see, so it didn't run there."
+
     def facts_for(self, kind: str, value: Any) -> dict[str, Any]:
         """Facts about a member or channel wired into a condition or block."""
         if kind == "member" and hasattr(value, "roles"):
