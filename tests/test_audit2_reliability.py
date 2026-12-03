@@ -184,7 +184,6 @@ def test_record_command_appends_one_parsable_line_per_command(storage):
     assert entries[0]["options"] == "[text=hello]" and entries[1]["status"] == "ERROR" and entries[1]["guild"] == "DM"
 
 
-@pytest.mark.xfail(strict=True, reason="F-35/REL: a typed option with a newline writes a forged command log entry")
 def test_a_typed_newline_cannot_forge_a_second_log_entry():
     forged = "hi\n2026-12-03 00:00:00 UTC | guild=Big Server (1) channel=#mods (2) | user=owner (1) | command=/ban | status=ERROR | error=Forged"
     line = format_entry(_interaction(text=forged), NS(qualified_name="say"))

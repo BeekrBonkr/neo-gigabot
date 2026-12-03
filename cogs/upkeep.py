@@ -1,5 +1,5 @@
 """Housekeeping that runs on its own: forgetting servers the bot was removed
-from, and daily snapshots of settings.db and scam.db."""
+from, daily snapshots of settings.db and scam.db, and command log rotation."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import discord
 from discord.ext import commands, tasks
 
 from utils import departures
+from utils.command_log import rotate_command_logs
 from utils.db import BACKED_UP, DEFAULT_BACKUPS_KEPT, backup_database, newest_snapshot_age
 
 LOGGER = logging.getLogger(__name__)
@@ -27,10 +28,12 @@ class Upkeep(commands.Cog):
     async def cog_load(self) -> None:
         self._departed.start()
         self._snapshots.start()
+        self._rotate_logs.start()
 
     async def cog_unload(self) -> None:
         self._departed.cancel()
         self._snapshots.cancel()
+        self._rotate_logs.cancel()
 
     @commands.Cog.listener()
     async def on_guild_remove(self, guild: discord.Guild) -> None:
@@ -79,6 +82,22 @@ class Upkeep(commands.Cog):
 
     @_snapshots.before_loop
     async def _before_snapshots(self) -> None:
+        await self.bot.wait_until_ready()
+
+
+    @tasks.loop(hours=24)
+    async def _rotate_logs(self) -> None:
+        """Command and events logs older than 30 days go, while the bot stays up
+        (startup does it too, in utils/storage.py)."""
+        try:
+            removed = await asyncio.to_thread(rotate_command_logs, self.bot.storage_path)
+            if removed:
+                LOGGER.info("Removed %s old command log file(s)", removed)
+        except Exception:  # noqa: BLE001 - try again tomorrow
+            LOGGER.exception("Rotating the command logs failed")
+
+    @_rotate_logs.before_loop
+    async def _before_rotate_logs(self) -> None:
         await self.bot.wait_until_ready()
 
 

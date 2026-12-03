@@ -68,6 +68,17 @@ def _get_lock(path: Path) -> asyncio.Lock:
     return lock
 
 
+_ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": " "}
+
+
+def one_line(text: str) -> str:
+    """Typed text made safe for one log line: line breaks and other control
+    characters are written as escapes, and the field separator " | " cannot
+    appear, so a value can never start or fake another entry or field."""
+    escaped = "".join(_ESCAPES.get(char) or (char if char.isprintable() else f"\\x{ord(char):02x}") for char in str(text))
+    return escaped.replace(" | ", " / ")
+
+
 def _format_option_value(value: Any) -> str:
     if isinstance(value, discord.Attachment):
         text = f"attachment:{value.filename}"
@@ -82,6 +93,7 @@ def _format_option_value(value: Any) -> str:
     else:
         text = str(value)
 
+    text = one_line(text)
     if len(text) > MAX_OPTION_VALUE_LENGTH:
         text = text[: MAX_OPTION_VALUE_LENGTH - 1].rstrip() + "…"
     return text
@@ -155,7 +167,7 @@ def format_entry(
         parts.append(f"options=[{options}]")
     parts.append(f"status={status}")
     if error:
-        parts.append(f"error={error}")
+        parts.append(f"error={one_line(error)}")
 
     return " | ".join(parts)
 

@@ -101,15 +101,11 @@ def install(logger: logging.Logger | None = None) -> ErrorAlerts:
     return HANDLER
 
 
-def _one_line(text: str) -> str:
-    return " ".join(str(text).split()).replace(" | ", " / ")
-
-
 def record_event_error(storage_path: Path, event: str, error: BaseException | None) -> None:
     """One line in today's events log for a listener that raised."""
     from datetime import datetime, timezone
 
-    from utils.command_log import _log_dir
+    from utils.command_log import _log_dir, one_line as _one_line
 
     moment = datetime.now(timezone.utc)
     name = type(error).__name__ if error is not None else "unknown"
