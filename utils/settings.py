@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,8 @@ import yaml
 from utils.db import connect as _db_connect
 from utils.db import write_transaction
 from utils import site_access
+
+LOGGER = logging.getLogger(__name__)
 
 DEFAULT_GUILD_SETTINGS: dict[str, Any] = {
     "bot_channels": [],
@@ -372,11 +375,35 @@ def _serialize(data: dict[str, Any]) -> str:
     return json.dumps(data, sort_keys=True, separators=(",", ":"))
 
 
-def _deserialize(payload: str) -> dict[str, Any]:
-    loaded = json.loads(payload)
+def _deserialize(payload: str) -> dict[str, Any] | None:
+    """A stored settings blob, or None when it is not valid JSON."""
+    try:
+        loaded = json.loads(payload)
+    except (TypeError, ValueError):
+        return None
     if isinstance(loaded, dict):
         return loaded
     return {}
+
+
+CREATE_DAMAGED_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS guild_settings_damaged (
+    guild_id INTEGER NOT NULL,
+    data TEXT NOT NULL,
+    found_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+)
+"""
+
+
+def _set_aside(connection, storage_path: Path, guild_id: int, payload: str) -> None:
+    """Move a settings row that cannot be read into guild_settings_damaged
+    (kept for a manual look) so the server starts again from the defaults
+    instead of stopping the bot. Logged at ERROR, which alerts the owner."""
+    connection.execute(CREATE_DAMAGED_TABLE_SQL)
+    connection.execute("INSERT INTO guild_settings_damaged (guild_id, data) VALUES (?, ?)", (int(guild_id), str(payload)))
+    connection.execute("DELETE FROM guild_settings WHERE guild_id = ?", (int(guild_id),))
+    _GUILD_CACHE.pop((str(storage_path), int(guild_id)), None)
+    LOGGER.error("The stored settings of server %s were damaged; they were moved to guild_settings_damaged and the server starts from the defaults", guild_id)
 
 
 def _fetch_raw_guild_settings(storage_path: Path, guild_id: int | str) -> dict[str, Any] | None:
@@ -390,7 +417,11 @@ def _fetch_raw_guild_settings(storage_path: Path, guild_id: int | str) -> dict[s
     if row is None:
         return None
 
-    return _deserialize(row["data"])
+    loaded = _deserialize(row["data"])
+    if loaded is None:
+        with write_transaction(storage_path) as connection:
+            _set_aside(connection, storage_path, int(guild_id), row["data"])
+    return loaded
 
 
 def _upsert_guild_settings(storage_path: Path, guild_id: int | str, data: dict[str, Any]) -> None:
@@ -492,7 +523,10 @@ def update_guild_settings(
     ensure_settings_database(storage_path)
     with write_transaction(storage_path) as connection:
         row = connection.execute("SELECT data FROM guild_settings WHERE guild_id = ?", (int(guild_id),)).fetchone()
-        current = sync_with_default(derive_module_flags(_deserialize(row["data"])), defaults) if row else deepcopy(defaults)
+        loaded = _deserialize(row["data"]) if row else None
+        if row and loaded is None:
+            _set_aside(connection, storage_path, int(guild_id), row["data"])
+        current = sync_with_default(derive_module_flags(loaded), defaults) if loaded is not None else deepcopy(defaults)
         updated = apply_patch(current, patch)
         # Setting a module up (choosing its channel, say) turns it on.
         for flag, triggers in MODULE_TRIGGERS.items():
@@ -524,6 +558,10 @@ def sync_all_guild_settings(storage_path: Path) -> int:
     for row in rows:
         guild_id = int(row["guild_id"])
         loaded = _deserialize(row["data"])
+        if loaded is None:  # one damaged row must not stop the bot from starting
+            with write_transaction(storage_path) as connection:
+                _set_aside(connection, storage_path, guild_id, row["data"])
+            continue
         synced = sync_with_default(derive_module_flags(loaded), defaults)
         if synced != loaded:
             _upsert_guild_settings(storage_path, guild_id, synced)
@@ -549,6 +587,8 @@ def migrate_blocked_command_names(storage_path: Path, leaf_to_qualified: dict[st
     migrated = 0
     for row in rows:
         data = _deserialize(row["data"])
+        if data is None:
+            continue  # set aside by sync_all_guild_settings at startup
         blocked = data.get("blocked_commands")
         if not blocked:
             continue

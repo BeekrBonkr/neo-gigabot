@@ -29,6 +29,7 @@ CREATE_SQL = "CREATE TABLE IF NOT EXISTS guild_departures (guild_id INTEGER PRIM
 # Missing tables (a feature never used on this install) are skipped.
 SETTINGS_DB_TABLES = (
     "guild_settings",
+    "guild_settings_damaged",
     "mod_cases",
     "mod_notes",
     "warnings",

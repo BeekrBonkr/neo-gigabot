@@ -58,7 +58,6 @@ def test_storage_layout_starts_cleanly_and_brings_old_rows_up_to_date(storage):
     assert {"guild_settings", "playlists", "warnings", "reaction_roles", "tempbans", "starboard_posts"} <= tables
 
 
-@pytest.mark.xfail(strict=True, reason="F-33/REL: one corrupt guild_settings row stops the bot from starting (setup_hook)")
 def test_one_corrupt_settings_row_does_not_stop_startup(storage):
     ensure_storage_layout(storage)
     update_guild_settings(storage, 1, {"listen_to_bots": True})

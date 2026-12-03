@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import json
+import logging
 import os
 import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
+
+LOGGER = logging.getLogger(__name__)
 
 DB_FILENAME = "settings.db"
 BACKUP_DIR_NAME = "backups"
@@ -20,6 +24,21 @@ BUSY_TIMEOUT_SECONDS = 10.0
 
 def db_path(storage_path: Path) -> Path:
     return storage_path / DB_FILENAME
+
+
+def load_json(payload: Any, default: Any, *, what: str = "a stored value") -> Any:
+    """Parse a JSON column. A damaged value is logged and replaced by
+    `default` (also when it parses to the wrong type), so one bad row cannot
+    stop the bot from starting or a page from loading."""
+    try:
+        loaded = json.loads(payload)
+    except (TypeError, ValueError):
+        LOGGER.error("Skipped %s that is not valid JSON", what)
+        return default
+    if not isinstance(loaded, type(default)):
+        LOGGER.error("Skipped %s that is not a %s", what, type(default).__name__)
+        return default
+    return loaded
 
 
 def connect(storage_path: Path) -> sqlite3.Connection:

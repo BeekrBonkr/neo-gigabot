@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from utils.numbers import is_digits
-from utils.db import connect, write_transaction
+from utils.db import connect, load_json, write_transaction
 
 MAX_PLAYLISTS_PER_USER = 5
 MAX_SONGS_PER_PLAYLIST = 50
@@ -93,8 +93,8 @@ def _row_to_playlist(row) -> dict[str, Any]:
         "display_name": row["display_name"],
         "description": row["description"],
         "status": row["status"],
-        "songs": json.loads(row["songs"]),
-        "likes": json.loads(row["likes"]),
+        "songs": load_json(row["songs"], [], what=f"playlist {row['name']!r} songs"),
+        "likes": load_json(row["likes"], [], what=f"playlist {row['name']!r} likes"),
     }
 
 
