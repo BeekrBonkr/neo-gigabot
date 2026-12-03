@@ -40,6 +40,7 @@ def ticket_world(w):
 
         channel.delete, channel.history = delete, history
         made.append(channel)
+        w.channels[channel.id] = channel  # the guild knows its own channels
         return channel
 
     w.guild.create_text_channel, w.guild.default_role = create_text_channel, EVERYONE
@@ -162,19 +163,41 @@ def test_website_access_needs_membership_unless_the_form_is_for_anyone(storage):
 
 # ---------- findings ----------
 
-@pytest.mark.xfail(strict=True, reason="FRM-1: withdrawing a ticket's response deletes it while the ticket is open; its buttons stop working")
 def test_withdrawing_does_not_orphan_an_open_ticket(storage):
+    """FRM-1, owner's decision: withdrawing closes the open ticket first, its transcript saved as on a normal close, then withdraws."""
     async def scenario(w, get, post):
         made = ticket_world(w)
         form_id = await make_ticket_form(w, post)
-        service, cog = service_for(w), cog_for(w)
+        service = service_for(w)
         await service.respond(w.guild, service.get(GUILD, form_id), ROBIN, "robin", {"q1": "A question", "q2": "help"}, via="discord")
         channel = made[0]
         rid = forms.responses_of(storage, form_id, ROBIN)[0]["id"]
-        await post(f"forms/{form_id}/withdraw", user_id=str(ROBIN), response_id=str(rid))   # the website shows a Withdraw button for it
-        staff = interaction(w, w.people[STAFF], channel)
-        assert await cog._allowed(staff, rid) is not None, staff.response.sent                # today: "This ticket's form no longer exists. Delete it by hand."
-        assert forms.ticket_in(storage, channel.id) is not None
+        status, body = await post(f"forms/{form_id}/withdraw", user_id=str(ROBIN), response_id=str(rid))   # the website shows a Withdraw button for it
+        assert status == 200 and "ticket was closed" in body["detail"]
+        assert channel.deleted                                                                 # no ticket left behind with dead buttons
+        transcripts = [m for m in w.channels[12].sent if m[1].get("file")]
+        assert len(transcripts) == 1 and "withdrew" in transcripts[0][1]["file"].fp.read().decode()
+        assert forms.get_response(storage, GUILD, rid) is None and forms.ticket_in(storage, channel.id) is None
+        assert channel.id not in service.desk.channels
+
+    run(storage, scenario)
+
+
+def test_withdrawing_a_ticket_whose_channel_is_gone_still_works(storage):
+    async def scenario(w, get, post):
+        made = ticket_world(w)
+        form_id = await make_ticket_form(w, post)
+        service = service_for(w)
+        await service.respond(w.guild, service.get(GUILD, form_id), ROBIN, "robin", {"q1": "A question", "q2": "help"}, via="discord")
+        del w.channels[made[0].id]                                                              # deleted by hand
+
+        async def fetch_channel(channel_id):
+            raise discord.NotFound(NS(status=404, reason="x"), "Unknown Channel")
+
+        w.guild.fetch_channel = fetch_channel
+        rid = forms.responses_of(storage, form_id, ROBIN)[0]["id"]
+        status, _ = await post(f"forms/{form_id}/withdraw", user_id=str(ROBIN), response_id=str(rid))
+        assert status == 200 and forms.get_response(storage, GUILD, rid) is None and not made[0].deleted
 
     run(storage, scenario)
 

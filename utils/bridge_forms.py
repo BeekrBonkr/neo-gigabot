@@ -16,7 +16,7 @@ from aiohttp import web
 
 from utils import forms
 from utils.forms import FormError
-from utils.forms_service import NOT_AVAILABLE, FormsService
+from utils.forms_service import CANT_WITHDRAW, NOT_AVAILABLE, FormsService
 from utils.numbers import is_digits
 
 RESPONSES_PER_PAGE = 25
@@ -299,10 +299,13 @@ class FormsRoutes:
         user_id = self._user_id(request, str(body.get("user_id", "")))
         form = self._form(guild, request.match_info["form"])
         raw = str(body.get("response_id", ""))
-        gone = forms.withdraw(self.storage, form["id"], int(raw), user_id) if is_digits(raw) and form["kind"] == forms.GENERAL else None
-        if gone is None:
-            raise self.Error(409, "That response can't be withdrawn any more.")
-        return web.json_response({"ok": True, "detail": "Your response was removed."})
+        if not is_digits(raw):
+            raise self.Error(409, CANT_WITHDRAW)
+        try:
+            gone = await self.forms_service.withdraw(guild, form, int(raw), user_id)
+        except FormError as exc:
+            raise self.Error(409, str(exc)) from exc
+        return web.json_response({"ok": True, "detail": "Your ticket was closed and your response was removed." if gone["ticket_closed"] else "Your response was removed."})
 
     # ---------- reading and deciding ----------
 

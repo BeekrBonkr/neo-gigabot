@@ -32,6 +32,7 @@ from utils.website import site_link, site_url
 log = logging.getLogger(__name__)
 
 NOT_AVAILABLE = "That form isn't available."
+CANT_WITHDRAW = "That response can't be withdrawn any more."
 ELEVATED = discord.Permissions.elevated().value
 SHOWN_ANSWERS = 6  # how many answers an announcement in a channel carries
 
@@ -242,6 +243,47 @@ class FormsService:
             await self.run_actions(guild, form, response, "submit")
             hooks.form_submitted(self.bot, guild, form, user_id)
         return {"response_id": new_id, "edited": False, "notified": notified}
+
+    async def withdraw(self, guild: discord.Guild, form: dict[str, Any], response_id: int, user_id: int) -> dict[str, Any]:
+        """Take back this person's own response, while nobody has decided it.
+        A ticket still open for it is closed first, its transcript saved as on
+        any other close, so no ticket is left behind whose buttons no longer
+        work. Returns the response as it was, with `ticket_closed`."""
+        response = forms.get_response(self.storage, guild.id, response_id)
+        if (form["kind"] != forms.GENERAL or response is None or response["form_id"] != form["id"] or int(response["user_id"]) != int(user_id)
+                or response["test"] or response["status"] not in (forms.SUBMITTED, forms.PENDING)):
+            raise FormError(CANT_WITHDRAW)
+        closed = False
+        if response["thread_id"] and response["ticket_state"] != forms.CLOSED:
+            await self._close_for_withdraw(guild, form, response)
+            closed = True
+        gone = forms.withdraw(self.storage, form["id"], response_id, user_id)
+        if gone is None:
+            raise FormError(CANT_WITHDRAW)
+        return {**gone, "ticket_closed": closed}
+
+    async def _close_for_withdraw(self, guild: discord.Guild, form: dict[str, Any], response: dict[str, Any]) -> None:
+        """Close the ticket of a response that is being withdrawn, by the person who opened it."""
+        channel_id = int(response["thread_id"])
+        find = getattr(guild, "get_channel_or_thread", guild.get_channel)
+        channel = find(channel_id)
+        if channel is None:
+            try:
+                channel = await guild.fetch_channel(channel_id)  # an archived thread is not in the cache
+            except discord.NotFound:
+                channel = None
+            except discord.HTTPException as exc:
+                raise FormError("Discord can't be reached right now, so your ticket couldn't be closed. Try again in a moment.") from exc
+        if channel is None:  # deleted by hand: nothing to save or delete
+            forms.set_ticket_state(self.storage, response["id"], forms.CLOSED)
+            self.desk.channels.discard(channel_id)
+            return
+        user_id = int(response["user_id"])
+        closer = guild.get_member(user_id) or await self.bot.fetch_user(user_id)
+        try:
+            await self.close_ticket(guild, channel, form, response, closer, "They withdrew their response.")
+        except discord.HTTPException as exc:
+            raise FormError("Discord refused to close your ticket, so your response was not withdrawn. Try again, or ask the staff.") from exc
 
     def who(self, form: dict[str, Any], response: dict[str, Any], *, mention: bool = True) -> str:
         if form["options"]["anonymous"]:
