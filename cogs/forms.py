@@ -521,7 +521,7 @@ class Forms(commands.Cog):
         if found is None:
             return
         _guild, form, response = found
-        buttons = forms.ticket_buttons(form, self.service.ticket_action(form) or {})
+        buttons = forms.ticket_buttons(form, self.service.ticket_action_for(form, response) or {})
         await interaction.response.edit_message(view=ticket_view(response_id, buttons or ["solved"], solved=True))
         try:
             await self.service.solve_ticket(interaction.channel, interaction.user, response)
@@ -537,7 +537,7 @@ class Forms(commands.Cog):
         if found is None:
             return
         guild, form, response = found
-        action = self.service.ticket_action(form) or {}
+        action = self.service.ticket_action_for(form, response) or {}
         saved = ""
         if action.get("log_channel_id"):
             saved = (" A transcript is saved for the staff first." if guild.get_channel(int(action["log_channel_id"])) is not None

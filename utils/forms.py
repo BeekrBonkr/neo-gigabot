@@ -146,6 +146,9 @@ def ensure_tables(storage_path: Path) -> None:
         if "ticket_state" not in {row[1] for row in connection.execute("PRAGMA table_info(form_responses)")}:
             # Where the thread or channel opened for a response stands (TICKET_STATES); "" for none, or one opened before this was kept.
             connection.execute("ALTER TABLE form_responses ADD COLUMN ticket_state TEXT NOT NULL DEFAULT ''")
+        if "ticket_action" not in {row[1] for row in connection.execute("PRAGMA table_info(form_responses)")}:
+            # Which of the form's actions (its place in the list) opened the response's thread or channel; -1 for none, or one opened before this was kept.
+            connection.execute("ALTER TABLE form_responses ADD COLUMN ticket_action INTEGER NOT NULL DEFAULT -1")
         connection.execute("CREATE INDEX IF NOT EXISTS form_responses_thread ON form_responses (thread_id)")
 
 
@@ -781,10 +784,12 @@ def decide(storage_path: Path, guild_id: int, response_id: int, approved: bool, 
     return decided
 
 
-def set_thread(storage_path: Path, response_id: int, thread_id: int) -> None:
-    """The thread or channel opened for a response. It starts out waiting on the staff."""
+def set_thread(storage_path: Path, response_id: int, thread_id: int, action: int = -1) -> None:
+    """The thread or channel opened for a response, and which of the form's
+    actions (by its place in the list) opened it. It starts out waiting on the staff."""
     with connect(storage_path) as connection:
-        connection.execute("UPDATE form_responses SET thread_id = ?, ticket_state = ? WHERE id = ?", (int(thread_id), WAITING_ON_STAFF, int(response_id)))
+        connection.execute("UPDATE form_responses SET thread_id = ?, ticket_state = ?, ticket_action = ? WHERE id = ?",
+                           (int(thread_id), WAITING_ON_STAFF, int(action), int(response_id)))
 
 
 # Where a ticket (the thread or channel opened for a response) stands. The bot keeps it at the front of the name.

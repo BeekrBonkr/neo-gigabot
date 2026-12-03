@@ -423,6 +423,41 @@ def test_the_closer_is_told_why_and_offered_to_close_without_a_transcript(storag
     run(storage, scenario)
 
 
+def test_the_action_that_opened_a_ticket_decides_its_transcript_and_buttons(storage):
+    """FRM-12 (F-90): with two ticket actions, a ticket uses the one that opened it, not the form's first."""
+    async def scenario(w, get, post):
+        service, cog = service_for(w), cog_for(w)
+        first = {"on": "submit", "do": "thread", "channel_id": "12", "roles": [str(STAFF_ROLE.id)], "buttons": ["close"], "log_channel_id": "10",
+                 "if_question": "q1", "if_value": "a", "name": "a {number}"}
+        second = {**first, "buttons": ["solved", "close", "reason"], "log_channel_id": "11", "if_value": "b", "name": "b {number}"}
+        form_id = await make_website_form(post, options={"actions": [first, second], "multiple": True})
+        form = service.get(GUILD, form_id)
+        await service.respond(w.guild, form, ROBIN, "robin", {"q1": "b"})
+        thread = w.channels[12].threads[0]
+        response = forms.responses_of(storage, form_id, ROBIN)[0]
+        assert response["ticket_action"] == 1 and service.ticket_action_for(form, response)["log_channel_id"] == "11"
+        drawn = []
+        solving = interaction(w, w.people[STAFF], thread)
+
+        async def edit_message(**kwargs):
+            drawn.append(kwargs["view"])
+
+        solving.response.edit_message = edit_message
+        await cog.solve(solving, response["id"])
+        assert [child.item.custom_id.split(":")[1] for child in drawn[0].children] == ["solved", "close", "reason"]
+
+        async def history(limit=None, oldest_first=False):
+            for text, _kwargs in thread.sent:
+                yield NS(created_at=datetime(2026, 12, 3, tzinfo=timezone.utc), author=NS(id=999, __str__=lambda self: "bot"), content=text or "", embeds=[], attachments=[])
+
+        thread.history = history
+        before = len(w.channels[10].sent)
+        assert await service.close_ticket(w.guild, thread, form, forms.get_response(storage, GUILD, response["id"]), w.people[STAFF])
+        assert w.channels[11].sent[-1][1]["file"].filename == "ticket-1.txt" and len(w.channels[10].sent) == before
+
+    run(storage, scenario)
+
+
 @pytest.mark.xfail(strict=True, reason="FRM-8: when a ticket's channel can't be opened, the person is told their answers were sent and nothing else")
 def test_a_failed_ticket_action_is_reported(storage):
     async def scenario(w, get, post):

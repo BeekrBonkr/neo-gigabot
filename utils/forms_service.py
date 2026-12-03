@@ -564,7 +564,7 @@ class FormsService:
         member = guild.get_member(int(response["user_id"]))
         only_them = discord.AllowedMentions(everyone=False, roles=False, users=[discord.Object(id=int(response["user_id"]))])
         reason = f"Form \"{forms.plain(form['title'])[:60]}\": response {moment}"
-        for action in form["options"]["actions"]:
+        for index, action in enumerate(form["options"]["actions"]):
             if action["on"] != moment or not forms.matches(action, response["answers"]):
                 continue
             do = action["do"]
@@ -611,7 +611,7 @@ class FormsService:
                     name = self.fill(action["name"], guild, form, response) if action["name"] else f"{forms.plain(form['title'])[:60]} - {response['user_name'] or response['user_id']}"
                     thread = await channel.create_thread(name=ticket_names.with_status(name, forms.WAITING_ON_STAFF, thread=True),
                                                          type=discord.ChannelType.private_thread, invitable=False, reason=reason)
-                    self._opened(response, thread)
+                    self._opened(response, thread, index)
                     if member is not None:
                         try:
                             await thread.add_user(member)  # not left to the ping in the first message: that can't add anyone without Manage Threads
@@ -620,7 +620,7 @@ class FormsService:
                     await self._send_opening(thread, guild, form, response, action, only_them)
                     in_background(self.add_staff(guild, thread, action, int(response["user_id"])))
                 elif do == "channel":
-                    await self._open_channel(guild, form, response, action, member, reason, only_them)
+                    await self._open_channel(guild, form, response, action, member, reason, only_them, index)
             except (discord.HTTPException, FormError) as exc:
                 failed.append(f"{do}: {exc}")
                 log.warning("A form action failed in guild %s (form %s, %s on %s): %s", guild.id, form["id"], do, moment, exc)
@@ -673,7 +673,7 @@ class FormsService:
         return ((self.fill(action["text"], guild, form, response) + "\n\n") if action["text"] else "") + ping + (f" · {link}" if link else ""), None
 
     async def _open_channel(self, guild: discord.Guild, form: dict[str, Any], response: dict[str, Any], action: dict[str, Any],
-                            member: discord.Member | None, reason: str, only_them: discord.AllowedMentions) -> None:
+                            member: discord.Member | None, reason: str, only_them: discord.AllowedMentions, index: int = -1) -> None:
         """A text channel only the person, the chosen roles and the bot can see, like a ticket."""
         if member is None:
             raise FormError("they are not in the server")
@@ -691,12 +691,12 @@ class FormsService:
         name = re.sub(r"[^a-z0-9_-]+", "-", wanted.lower()).strip("-")[:90] or "form-response"
         channel = await guild.create_text_channel(ticket_names.with_status(name, forms.WAITING_ON_STAFF, thread=False), category=category,
                                                   overwrites=overwrites, reason=reason)
-        self._opened(response, channel)
+        self._opened(response, channel, index)
         await self._send_opening(channel, guild, form, response, action, only_them)
 
-    def _opened(self, response: dict[str, Any], where: Any) -> None:
-        """Remember the thread or channel opened for a response: it starts out waiting on the staff."""
-        forms.set_thread(self.storage, response["id"], where.id)
+    def _opened(self, response: dict[str, Any], where: Any, index: int = -1) -> None:
+        """Remember the thread or channel opened for a response, and which action opened it: it starts out waiting on the staff."""
+        forms.set_thread(self.storage, response["id"], where.id, index)
         self.desk.channels.add(where.id)
 
     async def _send_opening(self, where: Any, guild: discord.Guild, form: dict[str, Any], response: dict[str, Any], action: dict[str, Any],
@@ -727,6 +727,15 @@ class FormsService:
     def ticket_action(self, form: dict[str, Any]) -> dict[str, Any] | None:
         """The action that opens this form's private channels or threads with buttons under them."""
         return next((action for action in form["options"]["actions"] if action["do"] in forms.TICKET_ACTIONS and forms.ticket_buttons(form, action)), None)
+
+    def ticket_action_for(self, form: dict[str, Any], response: dict[str, Any]) -> dict[str, Any] | None:
+        """The action that opened this response's ticket, for its transcript
+        channel and its buttons. A ticket opened before that was kept, or whose
+        action has since been removed, goes by the form's first ticket action."""
+        index, actions = response.get("ticket_action", -1), form["options"]["actions"]
+        if isinstance(index, int) and 0 <= index < len(actions) and actions[index]["do"] in forms.TICKET_ACTIONS:
+            return actions[index]
+        return self.ticket_action(form)
 
     @staticmethod
     def answer_roles(form: dict[str, Any]) -> set[int]:
@@ -772,7 +781,7 @@ class FormsService:
     async def _close(self, guild: discord.Guild, channel: Any, form: dict[str, Any], response: dict[str, Any], closer: Any, reason: str,
                      without_transcript: bool, problems: list[str] | None) -> bool:
         reason = " ".join(reason.split())[:500]
-        action = self.ticket_action(form) or {}
+        action = self.ticket_action_for(form, response) or {}
         saved = False
         if action.get("log_channel_id") and not without_transcript:
             problem = await self._save_transcript(guild, channel, form, response, closer, reason, action)
