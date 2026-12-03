@@ -128,7 +128,6 @@ def test_a_delegated_modules_manager_saves_modules_but_not_the_access_keys(stora
 
 # ---------- findings ----------
 
-@pytest.mark.xfail(strict=True, reason="PNL-2: a non-admin with the Modules area can make the bot hand out a role above their own (verify_role_id)")
 def test_a_delegated_modules_manager_cannot_pick_a_role_above_their_own(storage):
     cog = _world(storage)
     update_guild_settings(storage, GUILD, {"access_modules_manage": "manage_messages", "access_modules_view": "manage_messages"})
@@ -138,6 +137,27 @@ def test_a_delegated_modules_manager_cannot_pick_a_role_above_their_own(storage)
 
     status = _run(cog, body)
     assert get_guild_settings(storage, GUILD)["verify_role_id"] != str(ADMIN_ROLE.id), status
+
+
+def test_role_settings_follow_the_rank_rules_for_every_saver(storage):
+    """F-79: an admin may not make a moderation role the verify role, nor a
+    role above their own; the rank check covers the other role settings too."""
+    cog = _world(storage)
+    update_guild_settings(storage, GUILD, {"access_modules_manage": "manage_messages", "access_modules_view": "manage_messages"})
+    MID = Role(850, 3)
+    cog.bot.get_guild(GUILD).get_role = {r.id: r for r in (LOW, MID, ADMIN_ROLE, BOT_ROLE)}.get
+
+    async def body(client):
+        return [
+            (await _put(client, storage, ADMIN, verify_role_id=str(ADMIN_ROLE.id))).status,     # elevated, and the admin's own rank
+            (await _put(client, storage, ADMIN, verify_role_id=str(MID.id))).status,            # fine
+            (await _put(client, storage, HELPER, music_djadmin_role_id=str(MID.id))).status,    # above the helper
+            (await _put(client, storage, HELPER, automod_exempt_roles=[LOW.id])).status,        # the helper's own role
+            (await _put(client, storage, OWNER, music_djadmin_role_id=str(ADMIN_ROLE.id))).status,
+        ]
+
+    assert _run(cog, body) == [403, 200, 403, 403, 200]
+    assert get_guild_settings(storage, GUILD)["verify_role_id"] == str(MID.id)
 
 
 @pytest.mark.xfail(strict=True, reason="F-32: settings PUT replaces the whole document; a change made in between is silently reverted")

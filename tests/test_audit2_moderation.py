@@ -269,7 +269,6 @@ def test_a_member_turned_away_by_antiraid_is_not_greeted(storage, monkeypatch):
     assert member.kicked and sent == [] and dms == []
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-5: the verification role is never checked against the person who sets it")
 def test_a_modules_manager_cannot_point_verification_at_an_admin_role(storage):
     from cogs.panel_bridge import BridgeError, PanelBridge
 
@@ -286,7 +285,6 @@ def test_a_modules_manager_cannot_point_verification_at_an_admin_role(storage):
         bridge._may_change(guild.id, helper.id, before, after)
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-5: /verification role accepts a role above the admin's own and one with Administrator")
 def test_verification_role_refuses_a_role_above_the_admin_setting_it(storage):
     from cogs.verification import Verification
 

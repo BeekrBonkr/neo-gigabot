@@ -628,6 +628,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         standing = self._member_access(guild, user_id)
         if not standing["member"]:
             raise BridgeError(403, "You are not a member of this server.")
+        self._check_role_settings(guild, guild.get_member(user_id), before, after, changed)
         if standing["admin"]:
             return
         if any(key.startswith(site_access.PREFIX) for key in changed):
@@ -636,6 +637,42 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         area = "commands" if changed <= {"blocked_commands"} else "modules"
         if not standing["access"][area]["manage"]:
             raise BridgeError(403, "You don't have the permission this server asks for to change that on the website.")
+
+    # Settings that name roles. The bot hands out the granted ones itself, so they get the same
+    # rules as a reaction role, and never a moderation role: everyone pressing a button gets it.
+    # The others are checked for rank only, so nobody picks a role above their own.
+    GRANTED_ROLE_SETTINGS = ("verify_role_id",)
+    RANKED_ROLE_SETTINGS = ("music_djadmin_role_id", "automod_exempt_roles", "honeypot_exempt_roles")
+
+    def _check_role_settings(self, guild: discord.Guild, member: discord.Member, before: dict[str, Any],
+                             after: dict[str, Any], changed: set[str]) -> None:
+        """Refuse a save that points a role setting at a role this person may
+        not pick. Only roles that are new in this save are checked, so a role
+        an owner chose earlier never blocks someone else's unrelated save."""
+        def new_roles(key: str) -> list[discord.Role]:
+            old, new = before.get(key), after.get(key)
+            old_ids = {str(v) for v in (old if isinstance(old, list) else [old]) if v}
+            new_ids = [str(v) for v in (new if isinstance(new, list) else [new]) if v]
+            roles = (guild.get_role(int(v)) for v in new_ids if v not in old_ids and is_digits(v))
+            return [role for role in roles if role is not None]
+
+        for key in self.GRANTED_ROLE_SETTINGS:
+            if key not in changed:
+                continue
+            for role in new_roles(key):
+                problem = self._rr_role_problem(guild, role, member)
+                if problem is None and role.permissions.value & discord.Permissions.elevated().value:
+                    problem = f"{role.name} carries moderation permissions, so it can't be given out automatically."
+                if problem:
+                    raise BridgeError(403, problem)
+        if member.id == guild.owner_id:
+            return
+        for key in self.RANKED_ROLE_SETTINGS:
+            if key not in changed:
+                continue
+            for role in new_roles(key):
+                if role >= member.top_role:
+                    raise BridgeError(403, f"{role.name} is at or above your own highest role.")
 
     async def h_defaults_get(self, request: web.Request) -> web.Response:
         return web.json_response({"settings": get_default_settings(self.storage)})
