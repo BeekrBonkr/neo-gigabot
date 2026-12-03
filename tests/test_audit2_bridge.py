@@ -140,19 +140,50 @@ def test_a_delegated_modules_manager_cannot_pick_a_role_above_their_own(storage)
     assert get_guild_settings(storage, GUILD)["verify_role_id"] != str(ADMIN_ROLE.id), status
 
 
-@pytest.mark.xfail(strict=True, reason="F-32: settings PUT replaces the whole document; a change made in between is silently reverted")
 def test_a_settings_save_keeps_changes_made_since_the_page_was_loaded(storage):
+    # F-32: the website sends what it changed plus the values its page started from.
     cog = _world(storage)
     loaded = get_guild_settings(storage, GUILD)
     update_guild_settings(storage, GUILD, {"honeypot_enabled": True, "honeypot_channel_id": "123"})  # e.g. /honeypot setup meanwhile
 
     async def body(client):
         return (await client.put(f"/v1/guilds/{GUILD}/settings", headers=AUTH,
-                                 json={"settings": {**loaded, "listen_to_bots": True}, "user_id": str(ADMIN)})).status
+                                 json={"settings": {**loaded, "listen_to_bots": True}, "base": loaded, "user_id": str(ADMIN)})).status
 
     status = _run(cog, body)
     saved = get_guild_settings(storage, GUILD)
-    assert (status, saved["honeypot_enabled"], saved["honeypot_channel_id"]) in ((409, True, "123"), (200, True, "123"))
+    assert (status, saved["honeypot_enabled"], saved["honeypot_channel_id"], saved["listen_to_bots"]) == (200, True, "123", True)
+
+
+def test_a_settings_save_that_changes_a_setting_changed_meanwhile_is_refused(storage):
+    # F-32: both sides changed the same setting: nothing is saved, and the panel learns which one.
+    cog = _world(storage)
+    loaded = get_guild_settings(storage, GUILD)
+    update_guild_settings(storage, GUILD, {"honeypot_channel_id": "123"})
+
+    async def body(client):
+        response = await client.put(f"/v1/guilds/{GUILD}/settings", headers=AUTH, json={
+            "settings": {"honeypot_channel_id": "456", "listen_to_bots": True},
+            "base": {"honeypot_channel_id": loaded["honeypot_channel_id"], "listen_to_bots": loaded["listen_to_bots"]},
+            "user_id": str(ADMIN)})
+        return response.status, await response.json()
+
+    status, answer = _run(cog, body)
+    saved = get_guild_settings(storage, GUILD)
+    assert status == 409 and answer["conflicts"] == ["honeypot_channel_id"]
+    assert (saved["honeypot_channel_id"], saved["listen_to_bots"]) == ("123", loaded["listen_to_bots"])
+
+
+def test_a_settings_save_to_the_value_already_set_meanwhile_is_not_a_conflict(storage):
+    cog = _world(storage)
+    loaded = get_guild_settings(storage, GUILD)
+    update_guild_settings(storage, GUILD, {"honeypot_channel_id": "123"})
+
+    async def body(client):
+        return (await client.put(f"/v1/guilds/{GUILD}/settings", headers=AUTH, json={
+            "settings": {"honeypot_channel_id": "123"}, "base": {"honeypot_channel_id": loaded["honeypot_channel_id"]}})).status
+
+    assert _run(cog, body) == 200
 
 
 @pytest.mark.xfail(strict=True, reason="F-67: channel and role IDs are not checked against the guild when settings are saved")

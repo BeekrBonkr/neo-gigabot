@@ -271,11 +271,12 @@ PLAYLIST_SEARCH_RESULTS = 30
 
 
 class BridgeError(Exception):
-    def __init__(self, status: int, message: str, *, field: str | None = None) -> None:
+    def __init__(self, status: int, message: str, *, field: str | None = None, conflicts: list[str] | None = None) -> None:
         super().__init__(message)
         self.status = status
         self.message = message
         self.field = field  # what was wrong, for a form the panel can point into
+        self.conflicts = conflicts  # settings changed by someone else since the page was opened (409)
 
 
 class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
@@ -412,7 +413,8 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         try:
             return await handler(request)
         except BridgeError as exc:
-            return web.json_response({"error": exc.message, **({"field": exc.field} if exc.field else {})}, status=exc.status)
+            return web.json_response({"error": exc.message, **({"field": exc.field} if exc.field else {}),
+                                      **({"conflicts": exc.conflicts} if exc.conflicts else {})}, status=exc.status)
         except playlist_store.PlaylistError as exc:
             # The store's messages use `backticks` for Discord; plain quotes read better on a web page.
             return web.json_response({"error": str(exc).replace("`", '"')}, status=400)
@@ -600,7 +602,10 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         body = await self._json(request)
         defaults = get_default_settings(self.storage)
         before = get_guild_settings(self.storage, int(raw))
-        cleaned = sync_command_modules(before, validate_settings(body.get("settings"), defaults))
+        submitted = body.get("settings")
+        if body.get("base") is not None:
+            submitted = self._changes_since(before, submitted, body.get("base"), defaults)
+        cleaned = sync_command_modules(before, validate_settings(submitted, defaults))
         for key in RETIRED_KEYS:
             cleaned[key] = before.get(key, defaults.get(key))
         if cleaned.get("welcome_card_background") == "image" and welcome_card.read_background(self.storage, raw) is None:
@@ -612,6 +617,43 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         save_guild_settings(self.storage, int(raw), cleaned)
         log.info("Panel updated settings for guild %s", raw)
         return web.json_response({"before": before, "settings": get_guild_settings(self.storage, int(raw))})
+
+    @staticmethod
+    def _changes_since(current: dict[str, Any], submitted: Any, base: Any, defaults: dict[str, Any]) -> dict[str, Any]:
+        """A save that names the values its page started from (`base`): apply
+        only what it changes, onto the settings as they are now, so a change
+        made elsewhere in the meantime (a Discord command, another admin)
+        survives. A setting this save changes that was also changed since the
+        page was opened is a conflict: nothing is saved (409). Keys without a
+        starting value are written as given."""
+        if not isinstance(submitted, dict) or not isinstance(base, dict):
+            raise SettingsValidationError("Settings must be an object.")
+        unknown = sorted((set(submitted) | set(base)) - set(defaults))
+        if unknown:
+            raise SettingsValidationError(f"Unknown setting(s): {', '.join(unknown)}")
+        # compare in the shapes the bot stores ("123" and 123 are the same ID)
+        wanted = validate_settings({**current, **submitted}, defaults)
+        started = validate_settings({**current, **{k: v for k, v in base.items() if k in submitted}}, defaults)
+
+        def norm(value: Any) -> Any:
+            return [str(v) for v in value] if isinstance(value, list) else value
+
+        result = dict(current)
+        conflicts = []
+        for key, value in submitted.items():
+            if key in base:
+                new, old, now = norm(wanted[key]), norm(started[key]), norm(current.get(key, defaults[key]))
+                if new == old:
+                    continue  # this save leaves it as the page showed it
+                if now != old and now != new:
+                    conflicts.append(key)
+                    continue
+            result[key] = value
+        if conflicts:
+            raise BridgeError(409, f"Someone changed {', '.join(sorted(conflicts))} since this page was opened. "
+                                   "Reload the page to see the current values, then make your change again.",
+                              conflicts=sorted(conflicts))
+        return result
 
     def _may_change(self, guild_id: int, user_id: int, before: dict[str, Any], after: dict[str, Any]) -> None:
         """Refuse a settings save that changes more than this person may. The
