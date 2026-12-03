@@ -1,0 +1,331 @@
+"""Audit 2 (2026-12-03), area FRM: tickets, forms and website access.
+
+Tests marked xfail(strict=True) demonstrate a finding and pass once it is fixed.
+The others cover behavior that had no test before.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timezone
+from types import SimpleNamespace as NS
+
+import discord
+import pytest
+
+from modfakes import Member, make_interaction
+from test_forms_bridge import ADMIN, EVERYONE, GUILD, OUTSIDER, ROBIN, SAM, STAFF, STAFF_ROLE, Channel, run
+from utils import forms
+from utils.settings import update_guild_settings
+
+
+# ---------- helpers ----------
+
+def ticket_world(w):
+    """Give the fake guild create_text_channel and a category, like the existing ticket test."""
+    made = []
+
+    async def create_text_channel(name, category=None, overwrites=None, reason=None):
+        channel = Channel(5000 + len(made), name)
+        channel.overwrites, channel.deleted, channel.category = overwrites, False, category
+
+        async def delete(reason=None):
+            channel.deleted = True
+
+        async def history(limit=None, oldest_first=False):
+            for content, kwargs in list(channel.sent):
+                await asyncio.sleep(0)  # a real history call awaits the API between pages
+                yield NS(created_at=datetime(2026, 12, 3, tzinfo=timezone.utc), author=NS(id=999, __str__=lambda self: "bot"),
+                         content=content or "", embeds=[], attachments=[])
+
+        channel.delete, channel.history = delete, history
+        made.append(channel)
+        return channel
+
+    w.guild.create_text_channel, w.guild.default_role = create_text_channel, EVERYONE
+    category = discord.CategoryChannel.__new__(discord.CategoryChannel)
+    category.id = 30
+    w.channels[30] = category
+    return made
+
+
+async def make_ticket_form(w, post, staff_roles=None):
+    status, made = await post("forms", user_id=str(ADMIN), action="create", form_type="ticket", title="Help desk",
+                              ticket={"button_channel_id": "11", "staff_roles": staff_roles or [str(STAFF_ROLE.id)], "category_id": "30", "log_channel_id": "12"})
+    assert status == 200, made
+    return made["form"]["id"]
+
+
+async def make_website_form(post, *, items=None, options=None):
+    _, made = await post("forms", user_id=str(ADMIN), action="create", template="blank", title="Sign up", answered_in="website")
+    form_id = made["form"]["id"]
+    status, saved = await post("forms", user_id=str(ADMIN), action="update", form_id=form_id, status="open",
+                               items=items or [{"kind": "short", "text": "Name", "required": True}], options=options or {})
+    assert status == 200, saved
+    return form_id
+
+
+def service_for(w):
+    from utils.forms_service import FormsService
+
+    return FormsService(w.cog.bot)
+
+
+def cog_for(w):
+    from cogs.forms import Forms
+
+    return Forms(w.cog.bot)
+
+
+def interaction(w, user, channel):
+    found = make_interaction(w.guild, user, channel)
+    return found
+
+
+# ---------- coverage: mentions and IDs ----------
+
+def test_answers_cannot_ping_everyone_roles_or_other_members(storage):
+    """A post action that quotes the answers pings only the person who answered (and the chosen role)."""
+    async def scenario(w, get, post):
+        action = {"on": "submit", "do": "post", "channel_id": "10", "text": "{mention} wrote: {q1}"}
+        form_id = await make_website_form(post, options={"actions": [action]})
+        status, _ = await post(f"forms/{form_id}/respond", user_id=str(ROBIN), user_name="robin", answers={"q1": f"@everyone @here <@&{STAFF_ROLE.id}> <@{SAM}>"})
+        assert status == 200
+        content, kwargs = w.channels[10].sent[-1]
+        assert "@everyone" in content                                                       # the text is posted as typed
+        allowed = kwargs["allowed_mentions"]
+        assert allowed.everyone is False and allowed.roles is False
+        assert [user.id for user in allowed.users] == [ROBIN]                               # never SAM
+
+    run(storage, scenario)
+
+
+def test_response_ids_are_bound_to_their_form_and_owner(storage):
+    """Deciding, removing, withdrawing or editing a response from another form or another person is refused."""
+    async def scenario(w, get, post):
+        first = await make_website_form(post, options={"review": True, "editable": True})
+        second = await make_website_form(post, options={"review": True})
+        _, sent = await post(f"forms/{first}/respond", user_id=str(ROBIN), user_name="robin", answers={"q1": "Rob"})
+        rid = sent["response_id"]
+        assert (await post(f"forms/{second}/decide", user_id=str(ADMIN), action="approve", response_id=str(rid)))[0] == 409
+        assert (await post(f"forms/{second}/decide", user_id=str(ADMIN), action="remove", response_id=str(rid)))[0] == 404
+        assert (await post(f"forms/{first}/withdraw", user_id=str(SAM), response_id=str(rid)))[0] == 409       # not Sam's
+        assert (await post(f"forms/{second}/withdraw", user_id=str(ROBIN), response_id=str(rid)))[0] == 409     # wrong form
+        edited = await post(f"forms/{first}/respond", user_id=str(SAM), user_name="sam", answers={"q1": "hijack"}, response_id=str(rid))
+        assert edited[0] == 409
+        assert forms.get_response(storage, GUILD, rid)["answers"][0]["answer"] == "Rob"
+        assert (await post(f"forms/{first}/decide", user_id=str(ROBIN), action="approve", response_id=str(rid)))[0] == 403   # not staff
+        assert (await get(f"forms/{first}/responses", user_id=ROBIN))[0] == 403
+
+    run(storage, scenario)
+
+
+def test_ticket_buttons_refuse_other_members_and_other_guilds(storage):
+    """Only the opener and the staff may press a ticket's buttons; a response ID of another guild is not found."""
+    async def scenario(w, get, post):
+        made = ticket_world(w)
+        form_id = await make_ticket_form(w, post)
+        service, cog = service_for(w), cog_for(w)
+        form = service.get(GUILD, form_id)
+        await service.respond(w.guild, form, ROBIN, "robin", {"q1": "A question", "q2": "help"}, via="discord")
+        channel = made[0]
+        rid = forms.responses_of(storage, form_id, ROBIN)[0]["id"]
+        refused = interaction(w, w.people[SAM], channel)
+        await cog.ask_to_close(refused, rid)
+        assert "Only the person who opened this ticket" in refused.response.sent[0][1]["embed"].description
+        await cog.close(interaction(w, w.people[SAM], channel), rid)
+        assert not channel.deleted
+        other_guild = NS(**{**vars(w.guild), "id": 78})
+        elsewhere = make_interaction(other_guild, w.people[STAFF], channel)
+        assert cog._ticket(elsewhere, rid)[2] is None                                        # guild-scoped lookup
+        allowed = interaction(w, w.people[STAFF], channel)
+        await cog.close(allowed, rid)
+        assert channel.deleted and forms.ticket_in(storage, channel.id) is None
+
+    run(storage, scenario)
+
+
+def test_website_access_needs_membership_unless_the_form_is_for_anyone(storage):
+    """A members-only form is invisible to a non-member; an "anyone" form can be answered by any Discord user."""
+    async def scenario(w, get, post):
+        members_only = await make_website_form(post)
+        assert (await get(f"forms/{members_only}", user_id=OUTSIDER))[0] == 404
+        assert (await post(f"forms/{members_only}/respond", user_id=str(OUTSIDER), user_name="x", answers={"q1": "hi"}))[0] == 404
+        anyone = await make_website_form(post, options={"audience": "anyone"})
+        status, page = await get(f"forms/{anyone}", user_id=OUTSIDER)
+        assert status == 200 and page["can_respond"] is True
+        assert (await post(f"forms/{anyone}/respond", user_id=str(OUTSIDER), user_name="x", answers={"q1": "hi"}))[0] == 200
+        assert (await get("forms", user_id=OUTSIDER))[0] == 404                               # no listing for non-members
+
+    run(storage, scenario)
+
+
+# ---------- findings ----------
+
+@pytest.mark.xfail(strict=True, reason="FRM-1: withdrawing a ticket's response deletes it while the ticket is open; its buttons stop working")
+def test_withdrawing_does_not_orphan_an_open_ticket(storage):
+    async def scenario(w, get, post):
+        made = ticket_world(w)
+        form_id = await make_ticket_form(w, post)
+        service, cog = service_for(w), cog_for(w)
+        await service.respond(w.guild, service.get(GUILD, form_id), ROBIN, "robin", {"q1": "A question", "q2": "help"}, via="discord")
+        channel = made[0]
+        rid = forms.responses_of(storage, form_id, ROBIN)[0]["id"]
+        await post(f"forms/{form_id}/withdraw", user_id=str(ROBIN), response_id=str(rid))   # the website shows a Withdraw button for it
+        staff = interaction(w, w.people[STAFF], channel)
+        assert await cog._allowed(staff, rid) is not None, staff.response.sent                # today: "This ticket's form no longer exists. Delete it by hand."
+        assert forms.ticket_in(storage, channel.id) is not None
+
+    run(storage, scenario)
+
+
+@pytest.mark.xfail(strict=True, reason="FRM-2: withdraw then answer again replays the form's submit actions on a one-response form")
+def test_withdraw_and_resubmit_does_not_replay_actions(storage):
+    async def scenario(w, get, post):
+        action = {"on": "submit", "do": "post", "channel_id": "10", "text": "New sign-up: {q1}"}
+        form_id = await make_website_form(post, options={"multiple": False, "actions": [action]})
+        for _ in range(3):
+            status, sent = await post(f"forms/{form_id}/respond", user_id=str(ROBIN), user_name="robin", answers={"q1": "Rob"})
+            assert status == 200
+            await post(f"forms/{form_id}/withdraw", user_id=str(ROBIN), response_id=str(sent["response_id"]))
+        assert len([m for m in w.channels[10].sent if m[0] and m[0].startswith("New sign-up")]) == 1
+
+    run(storage, scenario)
+
+
+@pytest.mark.xfail(strict=True, reason="FRM-3: no limit on open tickets per member; one member can open channels until the category/guild cap")
+def test_one_member_cannot_open_unlimited_ticket_channels(storage):
+    async def scenario(w, get, post):
+        made = ticket_world(w)
+        form_id = await make_ticket_form(w, post)
+        service = service_for(w)
+        for n in range(10):
+            try:
+                await service.respond(w.guild, service.get(GUILD, form_id), ROBIN, "robin", {"q1": "A question", "q2": f"spam {n}"}, via="discord")
+            except forms.FormError:
+                pass
+        assert len(made) < 10, f"{len(made)} private channels opened by one member"
+
+    run(storage, scenario)
+
+
+@pytest.mark.xfail(strict=True, reason="FRM-4: turning the Forms module off does not stop website forms taking answers and running actions")
+def test_forms_module_off_stops_website_answers(storage):
+    async def scenario(w, get, post):
+        action = {"on": "submit", "do": "post", "channel_id": "10", "text": "got {q1}"}
+        form_id = await make_website_form(post, options={"actions": [action]})
+        update_guild_settings(storage, GUILD, {"forms_enabled": False})
+        before = len(w.channels[10].sent)
+        status, _ = await post(f"forms/{form_id}/respond", user_id=str(ROBIN), user_name="robin", answers={"q1": "Rob"})
+        assert status != 200 and len(w.channels[10].sent) == before
+
+    run(storage, scenario)
+
+
+@pytest.mark.xfail(strict=True, reason="FRM-5: a non-member on an 'anyone' form gets every text channel name, hidden ones included")
+def test_channel_picker_hides_private_channels_from_non_members(storage):
+    async def scenario(w, get, post):
+        class Hidden(Channel):
+            def permissions_for(self, member):
+                return discord.Permissions(view_channel=member.id in (ADMIN, 999))
+
+        w.guild.text_channels.append(Hidden(13, "staff-secrets"))
+        form_id = await make_website_form(post, items=[{"kind": "channel", "text": "Where?", "required": True}], options={"audience": "anyone"})
+        _, as_member = await get(f"forms/{form_id}", user_id=ROBIN)
+        assert "staff-secrets" not in [c["name"] for c in as_member["pickers"]["channels"]]   # members are filtered
+        status, as_outsider = await get(f"forms/{form_id}", user_id=OUTSIDER)
+        assert status == 200
+        assert "staff-secrets" not in [c["name"] for c in as_outsider["pickers"]["channels"]]
+
+    run(storage, scenario)
+
+
+@pytest.mark.xfail(strict=True, reason="FRM-6: @everyone is accepted as a ticket answering role, making every ticket channel public")
+def test_everyone_is_not_an_answering_role(storage):
+    async def scenario(w, get, post):
+        made = ticket_world(w)
+        status, body = await post("forms", user_id=str(ADMIN), action="create", form_type="ticket", title="Help desk",
+                                  ticket={"button_channel_id": "11", "staff_roles": [str(EVERYONE.id)], "category_id": "30"})
+        if status == 200:
+            service = service_for(w)
+            await service.respond(w.guild, service.get(GUILD, body["form"]["id"]), ROBIN, "robin", {"q1": "A question", "q2": "private"}, via="discord")
+            overwrite = made[0].overwrites[EVERYONE]
+            assert not overwrite.view_channel, "the ticket channel is visible to @everyone"
+            assert not service.may_close(w.guild, service.get(GUILD, body["form"]["id"]), forms.responses_of(storage, body["form"]["id"], ROBIN)[0], w.people[SAM])
+        assert status == 400
+
+    run(storage, scenario)
+
+
+@pytest.mark.xfail(strict=True, reason="FRM-7: a transcript that fails to save does not stop the ticket channel being deleted")
+def test_ticket_is_not_deleted_when_its_transcript_fails(storage):
+    async def scenario(w, get, post):
+        made = ticket_world(w)
+        form_id = await make_ticket_form(w, post)
+        service = service_for(w)
+        form = service.get(GUILD, form_id)
+        await service.respond(w.guild, form, ROBIN, "robin", {"q1": "A question", "q2": "help"}, via="discord")
+
+        async def refuse(*args, **kwargs):
+            raise discord.HTTPException(NS(status=403, reason="Forbidden"), "Missing Access")
+
+        w.channels[12].send = refuse
+        response = forms.responses_of(storage, form_id, ROBIN)[0]
+        saved = await service.close_ticket(w.guild, made[0], form, response, w.people[STAFF])
+        assert saved is False                                                                 # it knows it failed
+        assert not made[0].deleted, "the conversation is gone with no transcript"
+
+    run(storage, scenario)
+
+
+@pytest.mark.xfail(strict=True, reason="FRM-8: when a ticket's channel can't be opened, the person is told their answers were sent and nothing else")
+def test_a_failed_ticket_action_is_reported(storage):
+    async def scenario(w, get, post):
+        made = ticket_world(w)
+        form_id = await make_ticket_form(w, post)
+        del w.channels[30]                                                                    # the ticket category was deleted
+        service = service_for(w)
+        result = await service.respond(w.guild, service.get(GUILD, form_id), ROBIN, "robin", {"q1": "A question", "q2": "help"}, via="discord")
+        assert made == []                                                                     # no ticket channel
+        assert result.get("failed"), result
+
+    run(storage, scenario)
+
+
+@pytest.mark.xfail(strict=True, reason="FRM-9: two staff closing the same ticket at once each save a transcript (and the opener is told twice)")
+def test_closing_twice_at_once_saves_one_transcript(storage):
+    async def scenario(w, get, post):
+        made = ticket_world(w)
+        form_id = await make_ticket_form(w, post)
+        service = service_for(w)
+        form = service.get(GUILD, form_id)
+        await service.respond(w.guild, form, ROBIN, "robin", {"q1": "A question", "q2": "help"}, via="discord")
+        response = forms.responses_of(storage, form_id, ROBIN)[0]
+        before = len(w.channels[12].sent)
+        await asyncio.gather(service.close_ticket(w.guild, made[0], form, response, w.people[STAFF], "done"),
+                             service.close_ticket(w.guild, made[0], form, response, w.people[ADMIN], "done"), return_exceptions=True)
+        transcripts = [m for m in w.channels[12].sent[before:] if m[1].get("file")]
+        assert len(transcripts) == 1, f"{len(transcripts)} transcripts"
+
+    run(storage, scenario)
+
+
+@pytest.mark.xfail(strict=True, reason="FRM-10: the renamer keeps every channel object and rename stamp forever, closed tickets included")
+def test_renamer_forgets_closed_tickets(storage, monkeypatch):
+    monkeypatch.setattr("utils.ticket_names.RENAMES_PER_WINDOW", 100)
+
+    async def scenario(w, get, post):
+        made = ticket_world(w)
+        form_id = await make_ticket_form(w, post)
+        service = service_for(w)
+        form = service.get(GUILD, form_id)
+        await service.respond(w.guild, form, ROBIN, "robin", {"q1": "A question", "q2": "help"}, via="discord")
+        response = forms.responses_of(storage, form_id, ROBIN)[0]
+        await service.solve_ticket(made[0], w.people[STAFF], response)
+        await service.desk.renamer.settle()
+        assert made[0].name.startswith("✅")
+        await service.close_ticket(w.guild, made[0], form, forms.get_response(storage, GUILD, response["id"]), w.people[STAFF])
+        renamer = service.desk.renamer
+        assert made[0].id not in renamer.channels and made[0].id not in renamer.renames
+
+    run(storage, scenario)
