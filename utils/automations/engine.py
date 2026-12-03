@@ -422,7 +422,11 @@ class Engine:
         """Run every automation of the event's server that listens for it."""
         results = []
         for automation in list(store.listening(self.storage_path, event.guild_id, event.type)):
-            result = await self.consider(automation, event)
+            try:
+                result = await self.consider(automation, event)
+            except Exception:  # noqa: BLE001 - one bad automation must not stop the others for this event (audit F-83)
+                LOGGER.exception("Automation %s failed on a %s event in guild %s", automation.get("id"), event.type, event.guild_id)
+                continue
             if result is not None:
                 results.append(result)
         return results

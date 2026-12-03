@@ -222,7 +222,6 @@ def test_renaming_keeps_waits_and_waiting_steps_are_checked_again(storage):
     assert [step["options"]["content"] for step in due["steps"]] == ["later"]
 
 
-@pytest.mark.xfail(strict=True, reason="AUT-6: an exception in one automation (here a locked database) skips the others for that event")
 def test_one_automation_raising_stops_the_others_for_that_event(storage, monkeypatch):
     executor = FakeExecutor()
     engine = make_engine(storage, executor)
