@@ -458,8 +458,13 @@ class FormsService:
             if action["log_channel_id"]:
                 text_channel(action["log_channel_id"], "the transcripts")
             for raw in action["roles"]:
-                if guild.get_role(int(raw)) is None:
+                role = guild.get_role(int(raw))
+                if role is None:
                     raise FormError("One of the roles that can answer this ticket isn't a role of this server.")
+                if role.is_default():
+                    raise FormError("@everyone can't answer tickets: every ticket would be open to the whole server. Choose your staff roles.")
+                if role.managed:
+                    raise FormError(f"@{role.name} belongs to an app or a bot, so it can't answer tickets. Choose your staff roles.")
         if action["ping_role_id"]:
             role = guild.get_role(int(action["ping_role_id"]))
             if role is None:
@@ -630,7 +635,7 @@ class FormsService:
         Members come from the bot's member cache (the members intent), so the
         guild is chunked first if it hasn't been. At most STAFF_ADD_CAP are
         added; past that the rest are left out and it is logged. Returns how many were added."""
-        roles = [role for role in (guild.get_role(int(raw)) for raw in action.get("roles", [])) if role is not None]
+        roles = [role for role in (guild.get_role(int(raw)) for raw in action.get("roles", [])) if role is not None and not role.is_default()]
         if not roles:
             return 0
         if not getattr(guild, "chunked", True):
@@ -679,7 +684,7 @@ class FormsService:
                                                                guild.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, manage_channels=True)}
         for raw in action["roles"]:
             role = guild.get_role(int(raw))
-            if role is not None:
+            if role is not None and not role.is_default():  # never replace the @everyone overwrite that keeps the channel private
                 overwrites[role] = seen
         wanted = self.fill(action["name"], guild, form, response) if action["name"] else f"{forms.plain(form['title'])}-{response['user_name'] or response['user_id']}"
         name = re.sub(r"[^a-z0-9_-]+", "-", wanted.lower()).strip("-")[:90] or "form-response"
@@ -737,7 +742,7 @@ class FormsService:
         if permissions is not None and (permissions.administrator or permissions.manage_channels):
             return True
         staff = self.answer_roles(form)
-        return any(role.id in staff for role in getattr(user, "roles", []))
+        return any(role.id in staff and not role.is_default() for role in getattr(user, "roles", []))  # @everyone is never staff
 
     def may_close(self, guild: discord.Guild, form: dict[str, Any], response: dict[str, Any], user: Any) -> bool:
         """The person the ticket is for, and the staff who answer it."""

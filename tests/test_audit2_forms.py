@@ -7,6 +7,7 @@ The others cover behavior that had no test before.
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime, timezone
 from types import SimpleNamespace as NS
 
@@ -14,8 +15,9 @@ import discord
 import pytest
 
 from modfakes import Member, make_interaction
-from test_forms_bridge import ADMIN, EVERYONE, GUILD, OUTSIDER, ROBIN, SAM, STAFF, STAFF_ROLE, Channel, run
+from test_forms_bridge import ADMIN, BOT_ROLE, EVERYONE, GUILD, OUTSIDER, ROBIN, SAM, STAFF, STAFF_ROLE, Channel, run
 from utils import forms
+from utils.db import connect
 from utils.settings import update_guild_settings
 
 
@@ -330,7 +332,6 @@ def test_channel_picker_hides_private_channels_from_non_members(storage):
     run(storage, scenario)
 
 
-@pytest.mark.xfail(strict=True, reason="FRM-6: @everyone is accepted as a ticket answering role, making every ticket channel public")
 def test_everyone_is_not_an_answering_role(storage):
     async def scenario(w, get, post):
         made = ticket_world(w)
@@ -342,7 +343,30 @@ def test_everyone_is_not_an_answering_role(storage):
             overwrite = made[0].overwrites[EVERYONE]
             assert not overwrite.view_channel, "the ticket channel is visible to @everyone"
             assert not service.may_close(w.guild, service.get(GUILD, body["form"]["id"]), forms.responses_of(storage, body["form"]["id"], ROBIN)[0], w.people[SAM])
-        assert status == 400
+        assert status == 400 and "@everyone" in body["error"]
+        BOT_ROLE.managed = True
+        try:
+            status, body = await post("forms", user_id=str(ADMIN), action="create", form_type="ticket", title="Help desk",
+                                      ticket={"button_channel_id": "11", "staff_roles": [str(BOT_ROLE.id)], "category_id": "30"})
+            assert status == 400 and "app or a bot" in body["error"]
+        finally:
+            BOT_ROLE.managed = False
+
+
+def test_a_ticket_saved_with_everyone_earlier_stays_private(storage):
+    """A form saved before @everyone was refused: its channel keeps the @everyone deny, and @everyone is not staff."""
+    async def scenario(w, get, post):
+        made = ticket_world(w)
+        form_id = await make_ticket_form(w, post)
+        form = forms.get_form(storage, GUILD, form_id)
+        action = {**form["options"]["actions"][0], "roles": [str(EVERYONE.id), str(STAFF_ROLE.id)]}
+        with connect(storage) as connection:
+            connection.execute("UPDATE forms SET options = ? WHERE id = ?", (json.dumps({**form["options"], "actions": [action]}), form_id))
+        service = service_for(w)
+        form = service.get(GUILD, form_id)
+        await service.respond(w.guild, form, ROBIN, "robin", {"q1": "A question", "q2": "private"}, via="discord")
+        assert made[0].overwrites[EVERYONE].view_channel is False and made[0].overwrites[STAFF_ROLE].view_channel is True
+        assert not service.answers_tickets(w.guild, form, w.people[SAM]) and service.answers_tickets(w.guild, form, w.people[STAFF])
 
     run(storage, scenario)
 
