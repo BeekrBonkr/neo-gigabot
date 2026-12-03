@@ -1,0 +1,242 @@
+"""Audit 2 (2026-12-03), area AUT: automations. Tests either cover something
+untested before or demonstrate a finding (xfail strict, passes once fixed)."""
+
+from __future__ import annotations
+
+import asyncio
+import random
+import sqlite3
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace as NS
+
+import discord
+import pytest
+
+from cogs.automations import Automations, build_event
+from modfakes import Member, Role
+from test_automations_discord import setup_server
+from test_automations_engine import Clock, FakeExecutor, event, make_engine, rule
+from utils.automations import access, hooks, model, store
+from utils.automations.engine import Event, Text
+
+
+def send(text, **options):
+    return {"type": "send_message", "options": {"content": text, **options}}
+
+
+def fails_condition_rule():
+    return rule(conditions=[{"type": "message_text", "options": {"match": "contains", "text": "never-typed"}}])
+
+
+# ---------- rate limits: counted before conditions ----------
+
+@pytest.mark.xfail(strict=True, reason="AUT-1: runs that fail their conditions count towards runs_per_minute and pause the automation")
+def test_members_can_pause_an_automation_with_messages_that_fail_its_conditions(storage):
+    executor = FakeExecutor()
+    engine = make_engine(storage, executor)
+    saved = store.save(storage, 1, "Keyword reply", fails_condition_rule(), 5)
+    for n in range(model.LIMITS["runs_per_minute"] + 1):
+        asyncio.run(engine.process(event(content="ordinary chat", member_id=n)))
+    assert executor.done == []  # it never had anything to do
+    assert store.get(storage, 1, saved["id"])["paused_reason"] == ""
+
+
+@pytest.mark.xfail(strict=True, reason="AUT-1: spamming a blocked command pauses the Block automation, then the command runs")
+def test_spamming_a_blocked_command_switches_the_block_off(storage):
+    engine = make_engine(storage, FakeExecutor())
+    store.save(storage, 1, "No memes", {"trigger": {"type": "command_before", "options": {}},
+                                        "steps": [{"type": "block_command", "options": {"message": "Not here."}}]}, 5)
+
+    def use():
+        e = Event(guild_id=1, type="command_before", facts={"member_id": 5, "member_role_ids": [], "channel_id": 70, "command_name": "meme"},
+                  values={}, summary="sam used /meme")
+        return asyncio.run(engine.decide(e))
+
+    results = [use() for _ in range(model.LIMITS["runs_per_minute"] + 2)]
+    assert all(r is not None for r in results), f"unblocked after {next(i for i, r in enumerate(results) if r is None)} uses"
+
+
+@pytest.mark.xfail(strict=True, reason="AUT-2: non-matching runs use up the server's hourly budget, so other automations stop")
+def test_non_matching_messages_use_up_the_servers_hourly_runs(storage):
+    clock = Clock()
+    executor = FakeExecutor()
+    engine = make_engine(storage, executor, clock=clock)
+    store.save(storage, 1, "Keyword reply", fails_condition_rule(), 5)
+    store.save(storage, 1, "Join role", rule("member_join", steps=[send("welcome")]), 5)
+    for n in range(model.LIMITS["runs_per_hour_guild"]):
+        clock.t += 2.5  # about 24 a minute: never trips the per-automation pause
+        asyncio.run(engine.process(event(content="chat", member_id=n)))
+    result = asyncio.run(engine.process(event("member_join", member_id=9999)))[0]
+    assert result["status"] == "ok", result
+
+
+# ---------- mentions and text ----------
+
+@pytest.mark.xfail(strict=True, reason="AUT-3: with ping_roles on, {message.content} lets any member ping @everyone and roles")
+def test_ping_roles_lets_message_content_ping_everyone(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    cog = Automations(bot)
+    message = NS(id=555, content="@everyone free nitro <@&3>", attachments=[])
+    e = build_event("message_sent", guild, member=sam, channel=channel, message=message)
+    step = send("New post by {member.name}: {message.content}", channel="70", ping_roles=True)
+    asyncio.run(cog.executor.perform(step, e, {"id": 1, "name": "Repost"}, Text(e, random.Random())))
+    content, _, mentions = channel.sent[0]
+    assert not (mentions.everyone and "@everyone" in content), content
+
+
+@pytest.mark.xfail(strict=True, reason="AUT-7: names put into nicknames/thread/channel names keep Markdown backslashes")
+def test_a_nickname_from_member_name_gets_markdown_backslashes(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    cog = Automations(bot)
+    sam.display_name = sam.name = "cool_guy"
+    e = build_event("member_join", guild, member=sam)
+    step = {"type": "set_nickname", "options": {"nickname": "{member.name}"}}
+    asyncio.run(cog.executor.perform(step, e, {"id": 1, "name": "Nick"}, Text(e, random.Random())))
+    assert sam.nick == "cool_guy", sam.nick
+
+
+def test_dm_and_ping_roles_off_never_let_member_text_ping(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    cog = Automations(bot)
+    message = NS(id=555, content="@everyone <@&3>", attachments=[])
+    e = build_event("message_sent", guild, member=sam, channel=channel, message=message)
+    asyncio.run(cog.executor.perform(send("{message.content}", channel="70"), e, {"id": 1, "name": "Echo"}, Text(e, random.Random())))
+    _, _, mentions = channel.sent[0]
+    assert mentions.everyone is False and mentions.roles is False and mentions.users == [sam]
+
+
+# ---------- who may have the bot do what ----------
+
+@pytest.mark.xfail(strict=True, reason="AUT-4: steps aimed at a channel never check the editor can see or act in it")
+def test_editor_problems_ignore_channels_the_editor_cannot_see(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    channel.permissions_for = lambda who: discord.Permissions.none() if who is mod else discord.Permissions.all()
+    hidden = model.validate_rule({"trigger": {"type": "member_join"}, "steps": [send("posted by the bot", channel="70")]})
+    assert access.editor_problems(guild, mod, hidden) != []
+
+
+def test_managed_and_default_roles_are_refused_on_save_and_at_run_time(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    managed = Role(6, "Booster", 2, managed=True)
+    guild.get_role = lambda rid: {6: managed, 4242: guild.default_role, 1: low}.get(rid)
+    cog = Automations(bot)
+    for role_id in ("6", "4242"):
+        cleaned = model.validate_rule({"trigger": {"type": "member_join"}, "steps": [{"type": "add_role", "options": {"role": role_id}}]})
+        assert "can't be given or taken" in access.editor_problems(guild, mod, cleaned)[0]
+        e = build_event("member_join", guild, member=sam)
+        with pytest.raises(Exception, match="out of the bot's reach"):
+            asyncio.run(cog.executor.perform(cleaned["steps"][0], e, {"id": 1, "name": "x"}, Text(e, random.Random())))
+
+
+def test_run_automation_cannot_reach_another_servers_automation(storage):
+    executor = FakeExecutor()
+    engine = make_engine(storage, executor)
+    other = store.save(storage, 2, "Elsewhere", rule(steps=[send("other server")]), 5)
+    store.save(storage, 1, "Start", rule(steps=[{"type": "run_automation", "options": {"automation": str(other["id"])}}]), 5)
+    result = asyncio.run(engine.process(event()))[0]
+    assert result["status"] == "failed" and executor.done == []
+    assert "doesn't exist" in result["detail"]["steps"][0]["result"]
+
+
+# ---------- waits, loops and isolation ----------
+
+@pytest.mark.xfail(strict=True, reason="AUT-5: waits queued before an edit still run the old steps afterwards")
+def test_a_wait_runs_the_old_steps_after_the_automation_is_edited(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    cog = Automations(bot)
+    saved = store.save(storage, guild.id, "Later", {"trigger": {"type": "member_join"}, "steps": [
+        {"type": "wait", "options": {"seconds": 60}}, send("old step", channel="70")]}, mod.id)
+    assert asyncio.run(cog.engine.process(build_event("member_join", guild, member=sam)))[0]["status"] == "waiting"
+    store.save(storage, guild.id, "Later", {"trigger": {"type": "member_join"}, "steps": [send("new step", channel="70")]}, mod.id, saved["id"])
+    asyncio.run(cog.resume_due(datetime.now(timezone.utc) + timedelta(minutes=5)))
+    assert all(content != "old step" for content, _, _ in channel.sent), channel.sent
+
+
+@pytest.mark.xfail(strict=True, reason="AUT-6: an exception in one automation (here a locked database) skips the others for that event")
+def test_one_automation_raising_stops_the_others_for_that_event(storage, monkeypatch):
+    executor = FakeExecutor()
+    engine = make_engine(storage, executor)
+    store.save(storage, 1, "First", rule(steps=[send("first")]), 5)
+    store.save(storage, 1, "Second", rule(steps=[send("second")]), 5)
+    real = store.log_run
+    calls = []
+
+    def flaky(path, automation, *args, **kwargs):
+        calls.append(automation["name"])
+        if automation["name"] == "First":
+            raise sqlite3.OperationalError("database is locked")
+        return real(path, automation, *args, **kwargs)
+
+    monkeypatch.setattr(store, "log_run", flaky)
+    try:
+        asyncio.run(engine.process(event()))
+    except sqlite3.OperationalError:
+        pass
+    assert "Second" in calls
+
+
+@pytest.mark.xfail(strict=True, reason="AUT-9: a message the automation deleted reports as someone else's deletion")
+def test_a_message_the_bot_deleted_is_not_marked_as_its_own(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    cog = Automations(bot)
+    store.save(storage, guild.id, "Deleted log", {"trigger": {"type": "message_deleted"}, "steps": [send("deleted: {message.content}", channel="70")]}, mod.id)
+
+    async def delete():
+        return None
+
+    message = NS(id=556, content="bad word", attachments=[], author=sam, guild=guild, channel=channel, delete=delete)
+    e = build_event("message_sent", guild, member=sam, channel=channel, message=message)
+    asyncio.run(cog.executor.perform({"type": "delete_message", "options": {}}, e, {"id": 1, "name": "Filter"}, Text(e, random.Random())))
+    seen = []
+    cog.engine.dispatch = seen.append
+    asyncio.run(cog.on_message_delete(message))
+    assert seen and seen[0].by_bot is True
+
+
+def test_a_bot_actions_echo_loop_pauses_itself(storage):
+    executor = FakeExecutor()
+    engine = make_engine(storage, executor)
+    saved = store.save(storage, 1, "Echo", rule(steps=[send("echo")], bot_actions=True), 5)
+    for _ in range(model.LIMITS["runs_per_minute"] + 5):
+        asyncio.run(engine.process(event(by_bot=True)))
+    assert len(executor.done) == model.LIMITS["runs_per_minute"] and store.get(storage, 1, saved["id"])["paused_reason"]
+
+
+def test_what_a_step_sets_off_counts_as_the_bots_own_and_one_level_deeper():
+    sent = []
+    bot = NS(dispatch=lambda *args, **kwargs: sent.append((args, kwargs)), user=NS(id=999))
+    guild = NS(id=1, get_member=lambda _id: None)
+    token = hooks.RUNNING.set(2)
+    try:
+        hooks.suggestion_posted(bot, guild, None, None, {"text": "@everyone hi", "number": 3}, "link")
+    finally:
+        hooks.RUNNING.reset(token)
+    args, kwargs = sent[0]
+    assert args[:2] == ("automation_hook", "suggestion_posted") and kwargs["by_bot"] is True and kwargs["depth"] == 3
+    assert "@​everyone" in kwargs["values"]["suggestion.text"]
+
+
+# ---------- validation of what is stored ----------
+
+def test_limits_hold_for_hand_written_json_the_editor_never_sends():
+    many = [send(str(n)) for n in range(model.LIMITS["steps_per_automation"] - 1)]
+    nested = {"type": "if", "options": {}, "conditions": [{"type": "chance", "options": {"percent": 50}}], "then": [send("a"), send("b")]}
+    with pytest.raises(model.RuleError, match="up to 25 steps"):
+        model.validate_rule(rule(steps=[*many, nested]))
+    deep = send("core")
+    for _ in range(model.IF_DEPTH + 1):
+        deep = {"type": "if", "options": {}, "conditions": [{"type": "chance", "options": {"percent": 50}}], "then": [deep]}
+    with pytest.raises(model.RuleError, match="only 3 deep"):
+        model.validate_rule(rule(steps=[deep]))
+    for bad in ([{"type": "ban_member", "options": {}}], "steps", [send("x" * 2001)], [{"type": "send_message", "options": "junk"}]):
+        with pytest.raises(model.RuleError):
+            model.validate_rule(rule(steps=bad))
+    cleaned = model.validate_rule({**rule(steps=[{**send("x"), "id": "s1", "extra": "dropped"}]),
+                                   "layout": {"s1": [1, 2], "ghost": [3, 4], "trigger": [1e9, 0]}, "evil": True})
+    assert cleaned["layout"] == {"s1": [1, 2]} and "evil" not in cleaned and "extra" not in cleaned["steps"][0]
+    assert "ban_member" not in model.STEPS and not any("ban" in key for key in model.STEPS)
+
+
+@pytest.mark.xfail(strict=True, reason="AUT-8: bot_actions is bool() of whatever arrives, so the string 'false' switches it on")
+def test_bot_actions_false_as_text_stays_off():
+    assert model.validate_rule({**rule(), "bot_actions": "false"})["bot_actions"] is False
