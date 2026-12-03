@@ -140,7 +140,7 @@ def ensure_tables(storage_path: Path) -> None:
         # Drafts (2026-12-03): what the editor saved without publishing, next to the rule that runs.
         # published = 0 for an automation that only ever had a draft (its rule is that draft, cleaned, and never runs).
         for column, kind in (("draft_rule", "TEXT NOT NULL DEFAULT ''"), ("draft_updated_at", "TEXT NOT NULL DEFAULT ''"),
-                             ("published", "INTEGER NOT NULL DEFAULT 1")):
+                             ("published", "INTEGER NOT NULL DEFAULT 1"), ("draft_name", "TEXT NOT NULL DEFAULT ''")):
             if column not in columns:
                 connection.execute(f"ALTER TABLE automations ADD COLUMN {column} {kind}")
         try:  # one name per server, also when two saves race (audit F-109)
@@ -165,6 +165,8 @@ def _entry(row) -> dict[str, Any]:
     except ValueError:
         entry["draft"] = None
     entry.pop("draft_rule", None)
+    # A new name typed into a draft waits for Publish, like the rest of the draft (audit 3 F-140).
+    entry["draft_name"] = (entry.get("draft_name") or entry["name"]) if entry["draft"] is not None else entry["name"]
     entry["draft_updated_at"] = entry.get("draft_updated_at") or ""
     entry["version"] = max(entry.get("updated_at") or "", entry["draft_updated_at"])  # changes on every save, draft or not
     return entry
@@ -300,7 +302,7 @@ def _save_locked(storage_path: Path, guild_id: int, name: str, cleaned: dict[str
                 connection.execute("DELETE FROM automation_pending WHERE automation_id = ?", (int(automation_id),))
             # Saving again is how a paused automation is fixed, so it clears the pause.
             connection.execute(
-                "UPDATE automations SET name = ?, rule = ?, schema_version = ?, updated_by = ?, updated_at = ?, paused_reason = '', draft_rule = '', draft_updated_at = '', published = 1"
+                "UPDATE automations SET name = ?, rule = ?, schema_version = ?, updated_by = ?, updated_at = ?, paused_reason = '', draft_rule = '', draft_updated_at = '', draft_name = '', published = 1"
                 + (", enabled = ?" if enabled is not None else "") + " WHERE id = ?",
                 (name, json.dumps(cleaned), model.SCHEMA_VERSION, int(user_id), now, *((int(bool(enabled)),) if enabled is not None else ()), int(automation_id)),
             )
@@ -367,8 +369,8 @@ def save_draft(storage_path: Path, guild_id: int, name: Any, rule: Any, user_id:
                 if expected_version is not None and str(expected_version) != version:
                     raise AutomationConflict("Someone else changed this automation since you opened it. Reload the page to see their version, then make your changes again.")
                 now = _stamp(version)
-                if row["published"]:
-                    connection.execute("UPDATE automations SET name = ?, draft_rule = ?, draft_updated_at = ? WHERE id = ?",
+                if row["published"]:  # what runs keeps its name until the draft is published
+                    connection.execute("UPDATE automations SET draft_name = ?, draft_rule = ?, draft_updated_at = ? WHERE id = ?",
                                        (name, text, now, int(automation_id)))
                 else:  # never published: the draft is all there is
                     connection.execute("UPDATE automations SET name = ?, rule = ?, draft_rule = ?, draft_updated_at = ? WHERE id = ?",
@@ -394,7 +396,7 @@ def discard_draft(storage_path: Path, guild_id: int, automation_id: int, *, expe
             return None
         if expected_version is not None and str(expected_version) != max(row["updated_at"], row["draft_updated_at"] or ""):
             raise AutomationConflict("Someone else saved a newer draft since you opened this. Reload the page to see it before you throw it away.")
-        connection.execute("UPDATE automations SET draft_rule = '', draft_updated_at = '' WHERE id = ?", (int(automation_id),))
+        connection.execute("UPDATE automations SET draft_rule = '', draft_updated_at = '', draft_name = '' WHERE id = ?", (int(automation_id),))
     return get(storage_path, guild_id, automation_id)
 
 

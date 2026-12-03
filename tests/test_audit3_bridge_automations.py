@@ -258,3 +258,11 @@ def test_two_saves_in_one_second_still_conflict(storage, monkeypatch):
     store.save_draft(storage, GUILD, "Welcome", PURGE_JOIN, ADMIN, saved["id"], expected_version=opened)
     with pytest.raises(store.AutomationConflict):
         store.save_draft(storage, GUILD, "Welcome", WELCOME, MANAGER, saved["id"], expected_version=opened)
+
+
+def test_a_name_in_a_draft_waits_for_publish(storage):
+    saved = store.save(storage, GUILD, "Welcome", WELCOME, MANAGER)
+    drafted = store.save_draft(storage, GUILD, "Greeter", WELCOME, MANAGER, saved["id"], expected_version=saved["version"])
+    assert drafted["name"] == "Welcome" and drafted["draft_name"] == "Greeter"
+    published = store.save(storage, GUILD, "Greeter", WELCOME, MANAGER, saved["id"], expected_updated_at=drafted["version"])
+    assert published["name"] == "Greeter" and published["draft"] is None and published["draft_name"] == "Greeter"

@@ -55,6 +55,7 @@ class AutomationRoutes:
             "created_at": entry["created_at"], "updated_at": entry["updated_at"],
             "stats": stats.get(entry["id"], {"last": None, "today": 0, "failed": 0}),
             "published": entry["published"], "draft": entry["draft"], "draft_updated_at": entry["draft_updated_at"], "version": entry["version"],
+            "draft_name": entry["draft_name"],
             "unfinished": store.unfinished(entry),
         }
 
