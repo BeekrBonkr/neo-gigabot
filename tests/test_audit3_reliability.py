@@ -212,7 +212,6 @@ def test_a_discord_refusal_is_in_the_run_log_and_told_once_a_day(storage):
 
 # ---------- REL-6: the startup migration to node graphs ----------
 
-@pytest.mark.xfail(strict=True, reason="REL-6: one malformed old rule makes migrate_v2 raise inside setup_hook, so the bot can't start")
 def test_one_malformed_old_rule_does_not_stop_the_startup_migration(storage):
     from utils.automations import migrate_v2
 

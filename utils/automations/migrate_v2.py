@@ -30,11 +30,17 @@ def migrate(storage_path: Path) -> list[int]:
                 continue
             if not isinstance(rule, dict) or graph.is_v2(rule) or rule.get("v", 1) != 1:
                 continue
-            converted = graph.to_v2(rule)
+            try:
+                converted = graph.to_v2(rule)
+                guild_id = int(row["guild_id"])
+                payload = json.dumps(converted)
+            except Exception:  # one broken rule must not stop the bot from starting
+                LOGGER.error("Could not turn automation %s into a node graph; left it as it is", row["id"], exc_info=True)
+                continue
             connection.execute("INSERT OR IGNORE INTO automation_migrations (guild_id, key, created_ids, detail, at) VALUES (?, ?, ?, ?, ?)",
-                               (int(row["guild_id"]), f"v2:{int(row['id'])}", "[]", json.dumps({"rule": rule}), now))
+                               (guild_id, f"v2:{int(row['id'])}", "[]", json.dumps({"rule": rule}), now))
             connection.execute("UPDATE automations SET rule = ?, schema_version = ? WHERE id = ?",
-                               (json.dumps(converted), graph.VERSION, int(row["id"])))
+                               (payload, graph.VERSION, int(row["id"])))
             changed.append(int(row["id"]))
     if changed:
         store._drop_index(storage_path)
