@@ -376,6 +376,20 @@ def test_quote_menu_quotes_the_clicked_message(storage):
     run(storage, blocked)
 
 
+def test_quote_menu_counts_as_one_of_the_members_image_jobs(storage):
+    """Audit 3 F-146: a member with two pictures in the works can't start a quote too."""
+    from utils.imaging import MAX_JOBS_PER_USER, USER_BUSY_MESSAGE
+
+    author = types.SimpleNamespace(display_avatar=None, display_name="Somebody", name="somebody", mention="<@2>", id=2)
+
+    async def body(harness):
+        harness.bot.image_tools._user_jobs[1] = MAX_JOBS_PER_USER  # user 1 (FakeInteraction) is busy
+        await harness.cog.quote_message(FakeInteraction(), types.SimpleNamespace(content="hello", author=author, guild=None))
+        assert harness.sent == [] and harness.errors == [("Quote Failed", USER_BUSY_MESSAGE)]
+
+    run(storage, body)
+
+
 def test_the_picker_and_the_datamosh_panel_say_when_they_time_out(storage):
     # audit UX-26
     async def body(harness):

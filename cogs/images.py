@@ -682,6 +682,7 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
 
         await self.bot.image_tools.defer(interaction)
         try:
+            self.bot.image_tools.claim_user_job(interaction)  # counts as one of their image jobs until this command ends
             message = await self.bot.image_tools.fetch_message_from_link(interaction, message_link)
             data, filename = await self.build_quote_image(message)
             await self.bot.image_tools.send_processed_file(

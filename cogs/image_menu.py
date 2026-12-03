@@ -472,6 +472,7 @@ class ImageMenu(commands.Cog):
             return
         await tools.defer(interaction)
         try:
+            tools.claim_user_job(interaction)  # counts as one of their image jobs until this command ends
             data, filename = await images.build_quote_image(message)
             await tools.send_processed_file(
                 interaction, data=data, filename=filename, title="Quote", description=f"Quoted message from {message.author.mention}.",
