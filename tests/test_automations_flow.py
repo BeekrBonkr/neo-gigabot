@@ -24,16 +24,49 @@ def test_if_otherwise_picks_a_branch_and_branches_are_checked():
         ({"type": "if", "options": {}, "conditions": [], "then": [send("x")]}, "steps.0.conditions"),
         ({"type": "if", "options": {}, "conditions": [{"type": "chance", "options": {"percent": 5}}], "then": [], "otherwise": []}, "steps.0.then"),
         ({"type": "if", "options": {}, "conditions": [{"type": "chance", "options": {"percent": 5}}],
-          "then": [{"type": "if", "options": {}, "conditions": [], "then": []}]}, "steps.0.then"),
+          "then": [{"type": "if", "options": {}, "conditions": [], "then": []}]}, "steps.0.then.0.conditions"),
         ({"type": "if", "options": {}, "conditions": [{"type": "chance", "options": {"percent": 5}}], "then": [{"type": "reply", "options": {"content": "x"}}]}, "steps.0.then.0"),
     ):
         with pytest.raises(model.RuleError) as caught:
             model.validate_rule(rule("member_join", steps=[bad]))
         assert caught.value.where == where, (bad, str(caught.value))
     # Steps inside branches count towards the limit.
-    with pytest.raises(model.RuleError, match="up to 15 steps"):
+    with pytest.raises(model.RuleError, match="up to 25 steps"):
         model.validate_rule(rule(steps=[{"type": "if", "options": {}, "conditions": [{"type": "chance", "options": {"percent": 5}}],
-                                         "then": [send("a")] * 8, "otherwise": [send("b")] * 8}]))
+                                         "then": [send("a")] * 13, "otherwise": [send("b")] * 13}]))
+
+
+def nest(depth, inner):
+    """`depth` If steps inside each other, the innermost doing `inner`."""
+    step = inner
+    for _ in range(depth):
+        step = {"type": "if", "options": {}, "conditions": [{"type": "chance", "options": {"percent": 50}}], "then": [step], "otherwise": []}
+    return step
+
+
+def test_if_steps_sit_inside_each_other_three_deep():
+    cleaned = model.validate_rule(rule(steps=[nest(model.IF_DEPTH, send("deep"))]))
+    assert cleaned["steps"][0]["then"][0]["then"][0]["then"][0]["options"]["content"] == "deep"
+    with pytest.raises(model.RuleError, match="only 3 deep") as caught:
+        model.validate_rule(rule(steps=[nest(model.IF_DEPTH + 1, send("too deep"))]))
+    assert caught.value.where == "steps.0.then.0.then.0.then"
+
+
+def test_ids_and_the_node_layout_are_kept_and_cleaned():
+    raw = rule(conditions=[{"id": "c1", "type": "chance", "options": {"percent": 50}}],
+               steps=[{"id": "s1", "type": "if", "options": {}, "conditions": [{"id": "c2", "type": "chance", "options": {"percent": 5}}],
+                       "then": [{"id": "s2", **send("a")}], "otherwise": [{"id": "s1", **send("dup")}]},
+                      {"id": "Bad ID!", **send("b")}, {"id": "trigger", **send("c")}])
+    raw["layout"] = {"trigger": [0, 0], "s1": [320.6, -40], "s2": [640, 0], "c1": ["x", 1], "gone": [1, 1],
+                     "c2": [10 ** 9, 0], "s9": True}
+    cleaned = model.validate_rule(raw)
+    assert cleaned["conditions"][0]["id"] == "c1"
+    first = cleaned["steps"][0]
+    assert first["id"] == "s1" and first["conditions"][0]["id"] == "c2" and first["then"][0]["id"] == "s2"
+    assert "id" not in first["otherwise"][0]  # a repeated id is dropped; the website gives a new one
+    assert "id" not in cleaned["steps"][1] and "id" not in cleaned["steps"][2]
+    assert cleaned["layout"] == {"trigger": [0, 0], "s1": [321, -40], "s2": [640, 0]}
+    assert "layout" not in model.validate_rule(rule(steps=[send("x")]))
 
 
 def test_branches_run_and_the_steps_after_them_too(storage):
@@ -44,6 +77,20 @@ def test_branches_run_and_the_steps_after_them_too(storage):
     asyncio.run(engine.process(event(member_role_ids=[9])))
     asyncio.run(engine.process(event(member_id=6)))
     assert [text for _, text in executor.done] == ["member", "always", "guest", "always"]
+
+
+def test_the_run_log_says_which_step_and_condition_each_line_is(storage):
+    engine = make_engine(storage, FakeExecutor())
+    store.save(storage, 1, "Ids", rule(conditions=[{"id": "c1", "type": "has_role", "options": {"roles": ["9"]}}],
+                                       steps=[{"id": "s1", "type": "if", "options": {},
+                                               "conditions": [{"id": "c2", "type": "has_role", "options": {"roles": ["9"]}}],
+                                               "then": [{"id": "s2", **send("member")}], "otherwise": [{"id": "s3", **send("guest")}]},
+                                              {"id": "s4", **send("always")}, send("no id")]), 5)
+    result = asyncio.run(engine.process(event(member_role_ids=[9])))[0]
+    assert [c["id"] for c in result["detail"]["conditions"]] == ["c1"]
+    steps = result["detail"]["steps"]
+    assert [s.get("id") for s in steps] == ["s1", "s2", "s4", None]
+    assert steps[0]["branch"] == "then" and steps[0]["checks"][0]["id"] == "c2"
 
 
 def test_a_wait_puts_the_rest_aside_and_it_runs_later(storage):

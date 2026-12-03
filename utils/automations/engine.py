@@ -247,8 +247,11 @@ def conditions_pass(rule: dict[str, Any], facts: dict[str, Any], now: datetime, 
     results = []
     for condition in conditions:
         passed, why = check_condition(condition, facts, now, rng)
-        results.append({"type": condition["type"], "label": model.CONDITIONS.get(condition["type"], {}).get("label", condition["type"]),
-                        "passed": passed, "why": why})
+        entry = {"type": condition["type"], "label": model.CONDITIONS.get(condition["type"], {}).get("label", condition["type"]),
+                 "passed": passed, "why": why}
+        if condition.get("id"):
+            entry["id"] = condition["id"]
+        results.append(entry)
     flags = [r["passed"] for r in results]
     return (any(flags) if rule.get("match") == "any" else all(flags)), results
 
@@ -485,34 +488,44 @@ class Engine:
         a branch), which a Wait has to put aside too."""
         text = Text(event, self.rng)
         for index, step in enumerate(steps):
-            label = model.STEPS.get(step["type"], {}).get("label", step["type"])
-            if step["type"] == "stop":
-                results.append({"type": "stop", "label": label, "ok": True, "result": "Stopped here"})
-                raise Stop
-            flow = FLOW_STEPS.get(step["type"])
-            if flow is not None:
-                rest = list(steps[index + 1:]) + list(tail or [])
-                await flow(self, step, automation, event, results, dry, rest, text)
-                continue
-            if dry:
-                results.append({"type": step["type"], "label": label, "ok": True, "result": self.executor.describe(step, event, automation, text)})
-                continue
-            if not unlimited(automation, event) and not self.limits.step_allowed(event.guild_id):
-                results.append({"type": step["type"], "label": label, "ok": False, "result": "This server ran too many automation steps this minute."})
-                raise StepError("rate")
-            running = hooks.RUNNING.set(event.depth)  # what the step sets off counts as the bot's own (hooks.py)
+            first = len(results)
             try:
-                done = await self.executor.perform(step, event, automation, text)
-            except StepError as exc:
-                results.append({"type": step["type"], "label": label, "ok": False, "result": str(exc)})
-                raise
-            except Exception as exc:  # noqa: BLE001 - reported in the run log
-                LOGGER.warning("Automation %s step %s failed: %s", automation["id"], step["type"], exc)
-                results.append({"type": step["type"], "label": label, "ok": False, "result": f"Failed: {exc}"[:300]})
-                raise StepError(str(exc)) from exc
+                await self._run_step(index, step, steps, automation, event, results, dry, tail, text)
             finally:
-                hooks.RUNNING.reset(running)
-            results.append({"type": step["type"], "label": label, "ok": True, "result": done})
+                # the step's first log line says which step it was, for the website's node view
+                if step.get("id") and len(results) > first and "id" not in results[first]:
+                    results[first]["id"] = step["id"]
+
+    async def _run_step(self, index: int, step: dict[str, Any], steps: list[dict[str, Any]], automation: dict[str, Any], event: Event,
+                        results: list[dict[str, Any]], dry: bool, tail: list[dict[str, Any]] | None, text: Text) -> None:
+        label = model.STEPS.get(step["type"], {}).get("label", step["type"])
+        if step["type"] == "stop":
+            results.append({"type": "stop", "label": label, "ok": True, "result": "Stopped here"})
+            raise Stop
+        flow = FLOW_STEPS.get(step["type"])
+        if flow is not None:
+            rest = list(steps[index + 1:]) + list(tail or [])
+            await flow(self, step, automation, event, results, dry, rest, text)
+            return
+        if dry:
+            results.append({"type": step["type"], "label": label, "ok": True, "result": self.executor.describe(step, event, automation, text)})
+            return
+        if not unlimited(automation, event) and not self.limits.step_allowed(event.guild_id):
+            results.append({"type": step["type"], "label": label, "ok": False, "result": "This server ran too many automation steps this minute."})
+            raise StepError("rate")
+        running = hooks.RUNNING.set(event.depth)  # what the step sets off counts as the bot's own (hooks.py)
+        try:
+            done = await self.executor.perform(step, event, automation, text)
+        except StepError as exc:
+            results.append({"type": step["type"], "label": label, "ok": False, "result": str(exc)})
+            raise
+        except Exception as exc:  # noqa: BLE001 - reported in the run log
+            LOGGER.warning("Automation %s step %s failed: %s", automation["id"], step["type"], exc)
+            results.append({"type": step["type"], "label": label, "ok": False, "result": f"Failed: {exc}"[:300]})
+            raise StepError(str(exc)) from exc
+        finally:
+            hooks.RUNNING.reset(running)
+        results.append({"type": step["type"], "label": label, "ok": True, "result": done})
 
     async def _pause(self, automation: dict[str, Any], reason: str) -> None:
         store.pause(self.storage_path, automation["id"], reason)
@@ -548,7 +561,8 @@ async def _flow_if(engine: Engine, step, automation, event, results, dry, rest, 
                                      event.facts, engine.now(), engine.rng)
     why = "; ".join(f"{'yes' if c['passed'] else 'no'}: {c['label'].lower()} ({c['why']})" for c in checks)
     branch = step.get("then" if passed else "otherwise") or []
-    results.append({"type": "if", "label": "If", "ok": True, "result": f"{'Yes' if passed else 'No'}, so {'the first' if passed else 'the otherwise'} branch ({why})"[:300]})
+    results.append({"type": "if", "label": "If", "ok": True, "result": f"{'Yes' if passed else 'No'}, so {'the first' if passed else 'the otherwise'} branch ({why})"[:300],
+                    "branch": "then" if passed else "otherwise", "checks": checks})
     await engine.run_steps(branch, automation, event, results, dry=dry, tail=rest)
 
 

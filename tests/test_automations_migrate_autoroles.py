@@ -20,7 +20,7 @@ def server(**overrides):
         5: {"name": "Top", "position": 9, "managed": False, "default": False, "elevated": False},
         GUILD: {"name": "@everyone", "position": 0, "managed": False, "default": True, "elevated": False},
     }
-    for n in range(100, 120):
+    for n in range(100, 130):
         roles[n] = {"name": f"Extra {n}", "position": 6, "managed": False, "default": False, "elevated": False}
     return {"id": GUILD, "owner_id": OWNER, "bot_top": 8, "roles": roles} | overrides
 
@@ -68,11 +68,11 @@ def test_member_roles_switched_off_makes_it_switched_off_too(storage):
 
 def test_more_roles_than_steps_are_split_and_names_never_clash(storage):
     store.save(storage, GUILD, "Auto roles (from /autorole)", {"trigger": {"type": "message_sent"}, "steps": [{"type": "react", "options": {"emoji": "⭐"}}]}, OWNER)
-    configure(storage, [1, 2, *range(100, 120)])
+    configure(storage, [1, 2, *range(100, 130)])
     result = mig.migrate_guild(storage, server())
     names = [store.get(storage, GUILD, i)["name"] for i in result["created_ids"]]
     sizes = [len(store.get(storage, GUILD, i)["rule"]["steps"]) for i in result["created_ids"]]
-    assert names == ["Auto roles (from /autorole) 2", "Auto roles (from /autorole) 3"] and sizes == [15, 7]
+    assert names == ["Auto roles (from /autorole) 2", "Auto roles (from /autorole) 3"] and sizes == [25, 7]
 
 
 def test_roles_an_existing_join_automation_already_gives_are_not_doubled(storage):

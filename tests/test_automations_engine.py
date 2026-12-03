@@ -71,7 +71,7 @@ def test_a_rule_is_normalized_and_bad_rules_say_where_they_are_wrong():
         (rule(conditions=[{"type": "has_role", "options": {}}]), "conditions.0.roles"),
         (rule("member_join", cooldown={"scope": "channel", "seconds": 60}), "cooldown"),
         (rule(steps=[{"type": "add_role", "options": {"role": "abc"}}]), "steps.0.role"),
-        (rule(steps=[{"type": "send_message", "options": {"content": "x"}}] * 16), "steps.15"),
+        (rule(steps=[{"type": "send_message", "options": {"content": "x"}}] * 26), "steps.25"),
         (rule(conditions=[{"type": "time_between", "options": {"start": 5, "end": 5}}]), "conditions.0"),
         (rule(conditions=[{"type": "weekday", "options": {"days": ["mon"], "timezone": "Mars/Base"}}]), "conditions.0.timezone"),
     ]
