@@ -1,0 +1,211 @@
+"""Audit 2 (2026-12-03), UX and command help: what Discord shows people
+(names, descriptions, limits, /help) and how replies and flows behave.
+Tests marked xfail demonstrate a finding and pass once it is fixed."""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import re
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+import discord
+import pytest
+from discord import app_commands
+
+from command_tree import real_tree
+from modfakes import Member, Role, make_bot, make_guild, make_interaction, said
+
+ROOT = Path(__file__).resolve().parents[1]
+NAME = re.compile(r"^[-_\w]{1,32}$")
+PLACEHOLDERS = {"…", "...", "-", "No description provided."}
+
+
+def _slash():
+    return real_tree().slash
+
+
+def _by_name(name):
+    return next(c for c in _slash() if c.qualified_name == name)
+
+
+# ---------- Discord's limits and the text people see in the slash menu ----------
+
+def test_every_command_fits_discords_limits_and_has_a_real_description():
+    slash = _slash()
+    tops = {(c.root_parent or c).name for c in slash}
+    assert len(tops) <= 100, "Discord allows 100 top-level slash commands"
+    assert len(real_tree().menus) <= 5, "Discord allows 5 message context menus"
+    children: dict[str, int] = {}
+    for command in slash:
+        assert NAME.match(command.name) and command.name == command.name.lower(), command.qualified_name
+        assert 1 <= len(command.description) <= 100 and command.description not in PLACEHOLDERS, command.qualified_name
+        assert len(command.parameters) <= 25, command.qualified_name
+        for param in command.parameters:
+            assert NAME.match(param.name), (command.qualified_name, param.name)
+            assert len(param.choices) <= 25, (command.qualified_name, param.name)
+            assert all(1 <= len(choice.name) <= 100 for choice in param.choices)
+        if command.parent is not None:
+            children[command.parent.qualified_name] = children.get(command.parent.qualified_name, 0) + 1
+    assert max(children.values()) <= 25, "a group holds at most 25 subcommands"
+
+
+@pytest.mark.xfail(strict=True, reason="UX-25: /say's message option is described as a bare placeholder '…'")
+def test_every_option_has_a_real_description():
+    bad = [(c.qualified_name, p.name) for c in _slash() for p in c.parameters
+           if not p.description or p.description in PLACEHOLDERS or len(p.description) > 100]
+    assert bad == []
+
+
+def test_help_lists_every_top_level_command():
+    from cogs.help import CATEGORY_DEFS
+
+    listed = {name for *_, names in CATEGORY_DEFS for name in names}
+    tops = {(c.root_parent or c).name for c in _slash()}
+    # /help itself, the owner's DM-only tools and the /autorole signpost are deliberately left out
+    assert tops - listed <= {"help", "owner", "autorole"}
+    assert listed <= tops, f"help names commands that are gone: {sorted(listed - tops)}"
+
+
+@pytest.mark.xfail(strict=True, reason="UX-23: /help never mentions the right-click menus (Edit Image, Quote Message, Datamosh)")
+def test_help_mentions_the_right_click_menus():
+    source = (ROOT / "cogs" / "help.py").read_text()
+    assert "Edit Image" in source and ("right-click" in source.lower() or "Apps" in source)
+
+
+def test_every_error_reply_is_private():
+    """Error replies go through embeds.error_interaction, which defaults to a
+    public reply: every caller has to ask for ephemeral itself."""
+    public = []
+    for path in [ROOT / "main.py", *sorted((ROOT / "cogs").glob("*.py")), *sorted((ROOT / "utils").rglob("*.py"))]:
+        if "garden" in path.name:
+            continue
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "error_interaction":
+                flag = next((k.value for k in node.keywords if k.arg == "ephemeral"), None)
+                if flag is None or (isinstance(flag, ast.Constant) and flag.value is False):
+                    public.append(f"{path.relative_to(ROOT)}:{node.lineno}")
+    assert public == []
+
+
+@pytest.mark.xfail(strict=True, reason="UX-43: generated images are sent with no alt text (discord.File description)")
+def test_generated_images_carry_alt_text():
+    tree = ast.parse((ROOT / "utils" / "imaging.py").read_text())
+    files = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "File"]
+    assert files and all(any(k.arg == "description" for k in n.keywords) for n in files)
+
+
+# ---------- moderation ----------
+
+@pytest.mark.xfail(strict=True, reason="UX-03: /ban, /tempban and /warnings view|clear take a Member, so someone who left can't be picked")
+def test_ban_and_warnings_accept_someone_who_already_left():
+    for name in ("ban", "tempban", "warnings view", "warnings clear"):
+        transformer = _by_name(name)._params["user"]._annotation
+        assert not isinstance(transformer, app_commands.transformers.MemberTransformer), name
+
+
+EVERYONE = Role(1, "@everyone", 0, default=True)
+TARGET = Role(5, "Member", 1)
+ADMIN = Role(3, "Admin", 5, discord.Permissions(administrator=True))
+BOT_ROLE = Role(4, "Bot", 9)
+
+
+@pytest.fixture()
+def server(storage, monkeypatch):
+    import cogs.moderation as moderation
+
+    monkeypatch.setattr(moderation, "MASS_ACTION_DELAY_SECONDS", 0, raising=False)
+    admin = Member(11, "admin", [EVERYONE, ADMIN])
+    plain = Member(12, "plain", [EVERYONE, TARGET])
+    other = Member(13, "other", [EVERYONE, TARGET])
+    me = Member(999, "bot", [EVERYONE, BOT_ROLE], bot=True)
+    guild = make_guild(admin, plain, other, me, roles=(EVERYONE, TARGET, ADMIN, BOT_ROLE))
+    return NS(cog=moderation.Moderation(make_bot(storage)), guild=guild, admin=admin, plain=plain, other=other)
+
+
+@pytest.mark.xfail(strict=True, reason="UX-06: /role strips or adds a role server-wide on the first call, with no confirmation")
+def test_role_asks_before_changing_every_member(server):
+    interaction = make_interaction(server.guild, server.admin)
+    asyncio.run(server.cog.role.callback(server.cog, interaction, app_commands.Choice(name="remove", value="remove"), TARGET))
+    assert TARGET in server.plain.roles and TARGET in server.other.roles  # nothing changed yet
+    assert interaction.response.sent and interaction.response.sent[0][1].get("view") is not None
+
+
+@pytest.mark.xfail(strict=True, reason="UX-07: a /poll closes after 5 minutes and its message never says when")
+def test_poll_says_when_it_closes(server):
+    interaction = make_interaction(server.guild, server.admin)
+    asyncio.run(server.cog.poll.callback(server.cog, interaction, "Pizza?"))
+    content, kwargs = interaction.response.sent[0]
+    view, embed = kwargs["view"], kwargs["embed"]
+    assert view.timeout is None or view.timeout >= 3600 or "<t:" in (embed.description or "") + (embed.footer.text or "")
+
+
+@pytest.mark.xfail(strict=True, reason="UX-21: moderation replies such as 'Not Muted' are posted publicly in the channel")
+def test_moderation_status_replies_are_private(server):
+    server.plain.is_timed_out = lambda: False
+    interaction = make_interaction(server.guild, server.admin)
+    asyncio.run(server.cog.unmute.callback(server.cog, interaction, server.plain))
+    assert "Not Muted" in said(interaction)
+    assert interaction.response.sent[0][1].get("ephemeral") is True
+
+
+@pytest.mark.xfail(strict=True, reason="UX-19: /tags delete removes the tag on the first call, with no confirmation")
+def test_tag_delete_asks_first(storage, server):
+    from cogs.tags import Tags
+    from utils import tags as tag_store
+
+    tag_store.set_tag(storage, server.guild.id, "rules", "Be nice.", server.admin.id)
+    cog = Tags(make_bot(storage))
+    interaction = make_interaction(server.guild, server.admin)
+    asyncio.run(cog.delete_tag.callback(cog, interaction, "rules"))
+    assert tag_store.get_tag(storage, server.guild.id, "rules") is not None
+
+
+# ---------- the bot's DMs and the personal app ----------
+
+@pytest.mark.xfail(strict=True, reason="UX-22: in the bot's DMs /music play passes the gate and then fails on interaction.guild (None)")
+def test_server_only_music_commands_are_refused_in_the_bots_dms():
+    from test_user_app import MEMBER, command, interaction
+    from test_user_app import make_bot as app_bot
+    from utils import user_app
+
+    bot = app_bot()
+    assert asyncio.run(user_app.gate(bot, interaction(MEMBER), command("music play"))) is False
+
+
+@pytest.mark.xfail(strict=True, reason="UX-08: /help and /whatsnew are not opened to the personal app")
+def test_help_works_as_a_personal_app():
+    from utils import user_app
+
+    assert user_app.works_as_user_app("help") and user_app.works_as_user_app("whatsnew")
+
+
+# ---------- image panels ----------
+
+@pytest.mark.xfail(strict=True, reason="UX-26: Edit Image and Datamosh panels keep live-looking buttons after they time out")
+def test_image_panels_disable_themselves_on_timeout():
+    from cogs.image_menu import EffectPicker, MoshPanel
+
+    for view in (EffectPicker, MoshPanel):
+        assert view.on_timeout is not discord.ui.View.on_timeout, view.__name__
+
+
+# ---------- automations in Discord ----------
+
+@pytest.mark.xfail(strict=True, reason="UXN-3: /automation new says 'is on' while the Automations module is off")
+def test_automation_new_warns_when_the_module_is_off(storage):
+    from cogs.automations import Automations
+    from test_automations_discord import setup_server
+    from utils.automations import store
+    from utils.settings import update_guild_settings
+
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    store.save(storage, guild.id, "Earlier", {"trigger": {"type": "member_join"}, "steps": [{"type": "add_role", "options": {"role": "1"}}]}, mod.id)
+    update_guild_settings(storage, guild.id, {"automations_enabled": False})  # switched off on the website
+    cog = Automations(bot)
+    interaction = make_interaction(guild, mod, channel)
+    asyncio.run(cog.new.callback(cog, interaction, "auto-role", name="Second", role=low))
+    text = said(interaction)
+    assert "Automation Created" in text
+    assert "module" in text.lower() and "off" in text.lower()
