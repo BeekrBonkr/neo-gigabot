@@ -692,6 +692,12 @@ def _check_node(node: dict[str, Any], raw: dict[str, Any], spec: dict[str, Any],
                 problems.error(exc, node_id)
         if node_type == "time_between" and not {"start", "end"} & wired and options.get("start") is not None and options.get("start") == options.get("end"):
             problems.add("The start and end hour can't be the same.", node_id, "start")
+    for spec_field in spec["fields"]:
+        if spec_field["kind"] == "template" and spec_field["key"] not in wired:
+            from utils.automations.variables import math_problems
+
+            for message in math_problems(options.get(spec_field["key"])):
+                problems.add(message, node_id, spec_field["key"])
     if node_type == "wait_until" and "at" not in wired:
         from utils.automations import schedule
 

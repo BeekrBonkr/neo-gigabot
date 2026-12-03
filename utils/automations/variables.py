@@ -7,7 +7,9 @@ mentions limited to the triggering member (utils/automations/runner.py).
 
 Helpers, the only "logic" in text: {random:a|b|c} picks one, {upper:x} and
 {lower:x} change case (x is a variable name or plain text), {number:x} adds
-thousands separators.
+thousands separators, and {math:server.members - 10} works out a sum (see
+calculate: numbers, variable names, + - * / % ^, brackets and a few
+functions; never Python's eval).
 """
 
 from __future__ import annotations
@@ -98,7 +100,7 @@ CATALOG: dict[str, list[tuple[str, str, str]]] = {
     ],
 }
 ALWAYS = ("server", "time", "values")
-HELPERS = ("random", "upper", "lower", "number")
+HELPERS = ("random", "upper", "lower", "number", "math")
 MAX_OUTPUT = 4000
 
 _PLACEHOLDER = re.compile(r"\{([a-z_]+(?:\.[a-z0-9_]+)*)(?::([^{}]{0,500}))?\}")
@@ -127,6 +129,11 @@ def render(template: str, values: dict[str, Any], *, rng: random.Random | None =
     def replace(match: re.Match) -> str:
         name, argument = match.group(1), match.group(2)
         if argument is not None and name in HELPERS:
+            if name == "math":
+                try:
+                    return format_number(calculate(argument, values))
+                except MathError:
+                    return match.group(0)  # a broken sum stays as written, like an unknown placeholder
             if name == "random":
                 choices = [c for c in argument.split("|")]
                 return rng.choice(choices) if choices else ""
@@ -146,6 +153,206 @@ def render(template: str, values: dict[str, Any], *, rng: random.Random | None =
         return match.group(0) if value is None else value
 
     return _PLACEHOLDER.sub(replace, template)[:MAX_OUTPUT]
+
+
+# ---------- {math:...} ----------
+
+class MathError(ValueError):
+    """A sum that can't be worked out; the message says why, for the editor."""
+
+
+MATH_FUNCTIONS = {"round": (1, 2), "floor": (1, 1), "ceil": (1, 1), "abs": (1, 1), "sqrt": (1, 1), "min": (2, 10), "max": (2, 10)}
+_MATH_TOKEN = re.compile(r"\s*(?:(\d+(?:\.\d+)?|\.\d+)|([a-z_][a-z0-9_]*(?:\.[a-z0-9_]+)*)|(.))", re.IGNORECASE)
+_STORED = ("var.", "member.var.", "local.")  # a stored value not set yet counts as 0
+MATH_MAX_TOKENS = 200
+MATH_MAX_DEPTH = 20
+
+
+def _number_of(text: Any) -> float | None:
+    try:
+        value = float(str(text).replace(",", "").strip())
+    except ValueError:
+        return None
+    return value if value == value and abs(value) != float("inf") else None
+
+
+def calculate(expression: str, values: dict[str, Any] | None = None) -> float:
+    """Work out a {math:...} sum. Numbers, variable names (their values must be
+    numbers), + - * / % ^ (power), brackets, and round(x[, places]), floor,
+    ceil, abs, sqrt, min and max. Dividing by zero gives 0, as the math block
+    does. Raises MathError for anything else."""
+    import math
+
+    values = {} if values is None else values  # not "or": the save check passes an empty-looking mapping
+    tokens: list[tuple[str, Any]] = []
+    for match in _MATH_TOKEN.finditer(str(expression or "")):
+        number, name, symbol = match.groups()
+        if number is not None:
+            tokens.append(("num", float(number)))
+        elif name is not None:
+            tokens.append(("name", name.lower()))
+        elif symbol is not None:
+            if symbol not in "+-*/%^(),":
+                raise MathError(f"\"{symbol}\" can't be used in a sum.")
+            tokens.append(("op", symbol))
+        if len(tokens) > MATH_MAX_TOKENS:
+            raise MathError("That sum is too long.")
+    if not tokens:
+        raise MathError("Write a sum, like server.members - 10.")
+    at = 0
+
+    def peek() -> tuple[str, Any] | None:
+        return tokens[at] if at < len(tokens) else None
+
+    def take(symbol: str) -> bool:
+        nonlocal at
+        if peek() == ("op", symbol):
+            at += 1
+            return True
+        return False
+
+    def finite(value: float) -> float:
+        if value != value or abs(value) > 1e15:
+            raise MathError("The answer is too big.")
+        return value
+
+    def expr(depth: int) -> float:
+        if depth > MATH_MAX_DEPTH:
+            raise MathError("Too many brackets inside each other.")
+        value = term(depth)
+        while True:
+            if take("+"):
+                value = finite(value + term(depth))
+            elif take("-"):
+                value = finite(value - term(depth))
+            else:
+                return value
+
+    def term(depth: int) -> float:
+        value = unary(depth)
+        while True:
+            if take("*"):
+                value = finite(value * unary(depth))
+            elif take("/"):
+                divisor = unary(depth)
+                value = value / divisor if divisor else 0.0
+            elif take("%"):
+                divisor = unary(depth)
+                value = math.fmod(value, divisor) if divisor else 0.0
+            else:
+                return value
+
+    def power(depth: int) -> float:
+        base = primary(depth)
+        if take("^"):  # binds tighter than a minus in front (-2^2 is -4) and goes right to left
+            exponent = unary(depth + 1)
+            if abs(exponent) > 100:
+                raise MathError("A power can be at most 100.")
+            try:
+                result = base ** exponent
+            except (OverflowError, ZeroDivisionError):
+                raise MathError("The answer is too big.") from None
+            if isinstance(result, complex):
+                raise MathError("That power has no real answer.")
+            return finite(result)
+        return base
+
+    def unary(depth: int) -> float:
+        if depth > MATH_MAX_DEPTH:
+            raise MathError("Too many signs or brackets inside each other.")
+        if take("-"):
+            return -unary(depth + 1)
+        if take("+"):
+            return unary(depth + 1)
+        return power(depth)
+
+    def primary(depth: int) -> float:
+        nonlocal at
+        token = peek()
+        if token is None:
+            raise MathError("The sum stops too early.")
+        if token[0] == "num":
+            at += 1
+            return token[1]
+        if token == ("op", "("):
+            at += 1
+            value = expr(depth + 1)
+            if not take(")"):
+                raise MathError("A bracket isn't closed.")
+            return value
+        if token[0] == "name":
+            at += 1
+            name = token[1]
+            if peek() == ("op", "("):
+                if name not in MATH_FUNCTIONS:
+                    raise MathError(f"There is no {name}(). Use round, floor, ceil, abs, sqrt, min or max.")
+                at += 1
+                args = [expr(depth + 1)]
+                while take(","):
+                    args.append(expr(depth + 1))
+                if not take(")"):
+                    raise MathError(f"{name}( isn't closed.")
+                low, high = MATH_FUNCTIONS[name]
+                if not low <= len(args) <= high:
+                    raise MathError(f"{name}() takes {low}{'' if low == high else f' to {high}'} number{'s' if high > 1 else ''}.")
+                if name == "round":
+                    places = int(args[1]) if len(args) > 1 else 0
+                    return round(args[0], max(0, min(10, places)))
+                if name == "sqrt":
+                    if args[0] < 0:
+                        raise MathError("sqrt() of a number below 0 has no answer.")
+                    return math.sqrt(args[0])
+                return {"floor": math.floor, "ceil": math.ceil, "abs": abs, "min": min, "max": max}[name](*args) if name in ("min", "max") \
+                    else float({"floor": math.floor, "ceil": math.ceil, "abs": abs}[name](args[0]))
+            if name in MATH_FUNCTIONS:
+                raise MathError(f"{name} needs brackets: {name}(...).")
+            if name in values and values[name] is not None:
+                number = _number_of(values[name])
+                if number is None:
+                    raise MathError(f"{name} isn't a number.")
+                return number
+            if name.startswith(_STORED):
+                return 0.0
+            raise MathError(f"{name} isn't a variable this automation has.")
+        raise MathError(f"\"{token[1]}\" is in the wrong place.")
+
+    result = expr(0)
+    if at != len(tokens):
+        raise MathError(f"\"{tokens[at][1]}\" is in the wrong place.")
+    return finite(float(result))
+
+
+class _AnyName(dict):
+    """For checking a sum when saving: every name is there and is 1."""
+
+    def __contains__(self, key: object) -> bool:
+        return True
+
+    def __getitem__(self, key: Any) -> str:
+        return "1"
+
+
+_MATH_PART = re.compile(r"\{math:([^{}]{0,500})\}")
+
+
+def math_problems(template: Any) -> list[str]:
+    """Why each {math:...} in a text can't be worked out (its wording only:
+    which variables exist depends on the run)."""
+    found = []
+    for match in _MATH_PART.finditer(str(template or "")):
+        try:
+            calculate(match.group(1), _AnyName())
+        except MathError as exc:
+            if "too big" not in str(exc):  # with every name as 1 an answer can't really overflow; leave it to the run
+                found.append(f"{{math:{match.group(1)}}}: {exc}")
+    return found
+
+
+def format_number(value: float) -> str:
+    """A sum's answer as text: whole numbers without .0, others to at most 6 places."""
+    if value == int(value):
+        return str(int(value))
+    return f"{value:.6f}".rstrip("0").rstrip(".")
 
 
 def ago(seconds: float) -> str:
