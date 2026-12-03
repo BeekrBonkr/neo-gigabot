@@ -166,7 +166,7 @@ class AutomationRoutes:
             from utils.automations.engine import StepError
 
             try:
-                await post_button(entry, guild, channel)
+                await post_button(entry, guild, channel, member)
             except StepError as exc:
                 raise self.Error(409, str(exc)) from None
             return web.json_response({"ok": True, "detail": f"Posted the button for {entry['name']} in #{channel.name}"})

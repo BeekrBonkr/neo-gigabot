@@ -129,12 +129,41 @@ def test_dm_and_ping_roles_off_never_let_member_text_ping(storage):
 
 # ---------- who may have the bot do what ----------
 
-@pytest.mark.xfail(strict=True, reason="AUT-4: steps aimed at a channel never check the editor can see or act in it")
 def test_editor_problems_ignore_channels_the_editor_cannot_see(storage):
     bot, guild, channel, mod, sam, low, high = setup_server(storage)
     channel.permissions_for = lambda who: discord.Permissions.none() if who is mod else discord.Permissions.all()
     hidden = model.validate_rule({"trigger": {"type": "member_join"}, "steps": [send("posted by the bot", channel="70")]})
     assert access.editor_problems(guild, mod, hidden) != []
+
+
+def test_channel_steps_need_the_editors_own_permissions_in_that_channel(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    seen = discord.Permissions(view_channel=True, send_messages=True)
+    channel.permissions_for = lambda who: seen if who is mod else discord.Permissions.all()
+    post = model.validate_rule({"trigger": {"type": "member_join"}, "steps": [send("hi", channel="70")]})
+    assert access.editor_problems(guild, mod, post) == []
+    for step in ({"type": "lock", "options": {"channel": "70"}}, {"type": "purge", "options": {"channel": "70", "count": 5}},
+                 {"type": "rename_channel", "options": {"channel": "70", "name": "x"}}):
+        cleaned = model.validate_rule({"trigger": {"type": "member_join"}, "steps": [{"type": "if", "options": {}, "conditions": [
+            {"type": "chance", "options": {"percent": 50}}], "then": [step]}]})
+        problems = access.editor_problems(guild, mod, cleaned)
+        assert any("in #general" in p for p in problems), (step, problems)
+    # The server owner and administrators aren't held back by channel overrides.
+    guild.owner_id = mod.id
+    assert access.editor_problems(guild, mod, model.validate_rule({"trigger": {"type": "member_join"}, "steps": [
+        {"type": "lock", "options": {"channel": "70"}}]})) == []
+
+
+def test_posting_a_button_needs_the_editor_to_post_there(storage):
+    from cogs.automations import post_button
+    from utils.automations.engine import StepError
+
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    channel.permissions_for = lambda who: discord.Permissions.none() if who is mod else discord.Permissions.all()
+    saved = store.save(storage, guild.id, "Press", {"trigger": {"type": "button_pressed", "options": {"label": "Go"}}, "steps": [send("hi")]}, mod.id)
+    with pytest.raises(StepError, match="View Channel, Send Messages in #general"):
+        asyncio.run(post_button(saved, guild, channel, mod))
+    assert channel.sent == []
 
 
 def test_managed_and_default_roles_are_refused_on_save_and_at_run_time(storage):

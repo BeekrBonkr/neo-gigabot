@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 from utils import site_access
+from utils.numbers import is_digits
 from utils.automations import model
 from utils.settings import get_guild_settings
 
@@ -20,6 +21,16 @@ PERMISSION_LABELS = {
     "manage_messages": "Manage Messages", "manage_nicknames": "Manage Nicknames", "send_messages": "Send Messages",
     "add_reactions": "Add Reactions", "read_message_history": "Read Message History", "moderate_members": "Timeout Members",
     "kick_members": "Kick Members", "ban_members": "Ban Members", "mention_everyone": "Mention @everyone",
+    "view_channel": "View Channel",
+}
+
+# What the person saving needs in a channel a step names (besides seeing it), by step and option (audit F-74).
+CHANNEL_NEEDS: dict[str, dict[str, tuple[str, ...]]] = {
+    "send_message": {"channel": ("send_messages",)},
+    "lock": {"channel": ("manage_channels",)}, "unlock": {"channel": ("manage_channels",)},
+    "slowmode": {"channel": ("manage_channels",)}, "rename_channel": {"channel": ("manage_channels",)},
+    "purge": {"channel": ("manage_messages", "read_message_history")},
+    "run_command": {"channel": ("send_messages",), "reply_channel": ("send_messages",)},
 }
 
 
@@ -50,6 +61,7 @@ def editor_problems(guild: Any, member: Any, rule: dict[str, Any]) -> list[str]:
         missing = sorted(p for p in editor_needs if not getattr(permissions, p, False))
         if missing:
             problems.append("You need " + ", ".join(label(p) for p in missing) + " for the steps of this automation.")
+        problems += channel_problems(guild, member, rule)
     me = guild.me
     for role_id in sorted(model.role_ids(rule)):
         role = guild.get_role(role_id)
@@ -62,6 +74,43 @@ def editor_problems(guild: Any, member: Any, rule: dict[str, Any]) -> list[str]:
             problems.append(f"{role.name} is at or above the bot's highest role.")
         elif not is_owner and role >= member.top_role:
             problems.append(f"{role.name} is at or above your own highest role.")
+    return problems
+
+
+def _find_channel(guild: Any, raw: Any) -> Any:
+    if not raw or not is_digits(str(raw)):
+        return None
+    channel_id = int(raw)
+    getter = getattr(guild, "get_channel", None)
+    channel = getter(channel_id) if getter else None
+    if channel is None and getattr(guild, "get_thread", None):
+        channel = guild.get_thread(channel_id)
+    return channel
+
+
+def missing_in_channel(channel: Any, member: Any, needs: tuple[str, ...] | list[str]) -> list[str]:
+    """Labels of what `member` lacks in `channel`: View Channel and `needs`."""
+    permissions = channel.permissions_for(member)
+    return [label(p) for p in ("view_channel", *needs) if not getattr(permissions, p, False)]
+
+
+def channel_problems(guild: Any, member: Any, rule: dict[str, Any]) -> list[str]:
+    """Fixed channels in the rule's steps the person can't see, or can't do
+    there what the step has the bot do. A channel that is gone is left to the
+    step itself, which reports it when it runs."""
+    problems: list[str] = []
+    for step in model.walk_steps(rule.get("steps", [])):
+        options = step.get("options", {})
+        for key, needs in CHANNEL_NEEDS.get(step["type"], {}).items():
+            channel = _find_channel(guild, options.get(key))
+            if channel is None:
+                continue
+            command = model._command(step) or {} if key == "channel" else {}
+            missing = missing_in_channel(channel, member, (*needs, *command.get("permissions", [])))
+            if missing:
+                problem = f"You need {', '.join(dict.fromkeys(missing))} in #{getattr(channel, 'name', channel.id)} for the steps of this automation."
+                if problem not in problems:
+                    problems.append(problem)
     return problems
 
 

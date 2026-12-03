@@ -184,7 +184,13 @@ def button_message(automation: dict[str, Any], guild: Any) -> tuple[str | None, 
     return text[:2000] or None, view
 
 
-async def post_button(automation: dict[str, Any], guild: Any, channel: Any) -> Any:
+async def post_button(automation: dict[str, Any], guild: Any, channel: Any, editor: Any = None) -> Any:
+    """Post the button in `channel`. `editor` (whoever asked) has to be able
+    to post there themselves (audit F-74)."""
+    if editor is not None and guild.owner_id != editor.id and not editor.guild_permissions.administrator:
+        missing = access.missing_in_channel(channel, editor, ("send_messages",))
+        if missing:
+            raise StepError(f"You need {', '.join(missing)} in #{channel.name} to post the button there.")
     permissions = channel.permissions_for(guild.me) if guild.me else discord.Permissions.none()
     if not (permissions.view_channel and permissions.send_messages):
         raise StepError(f"The bot can't post in #{channel.name}.")
@@ -925,7 +931,7 @@ class Automations(commands.Cog):
             await self.bot.embeds.error_interaction(interaction, "Not a Button", "That automation doesn't start with \"Someone presses a button\".", ephemeral=True)
             return
         try:
-            await post_button(entry, interaction.guild, channel)
+            await post_button(entry, interaction.guild, channel, interaction.user)
         except StepError as exc:
             await self.bot.embeds.error_interaction(interaction, "Not Posted", str(exc), ephemeral=True)
             return
