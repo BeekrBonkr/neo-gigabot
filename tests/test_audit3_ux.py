@@ -110,7 +110,6 @@ def test_discord_replies_name_events_as_the_editor_does():
     assert model.TRIGGERS["schedule"]["label"] in moved
 
 
-@pytest.mark.xfail(strict=True, reason="UXR-6: /automation list shows a never-published draft like an automation that is just off")
 def test_automation_list_marks_drafts(storage):
     bot, guild, channel, mod, sam, low, high = setup_server(storage)
     store.save_draft(storage, guild.id, "Half done", {"v": 2, "trigger": {"type": "member_join", "options": {}}, "nodes": [], "links": []}, mod.id)

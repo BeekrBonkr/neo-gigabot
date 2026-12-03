@@ -408,7 +408,7 @@ def unfinished(entry: dict[str, Any]) -> str | None:
     from utils.automations import graph
 
     if not entry.get("published", True):
-        return "It is still a draft. Publish it first (it has to be finished for that)."
+        return "It is still a draft. Publish it on the website first (it has to be finished for that)."
     try:
         _cleaned, problems = graph.check(entry["rule"])
     except model.RuleError as exc:

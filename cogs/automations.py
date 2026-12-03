@@ -1275,7 +1275,13 @@ class Automations(commands.Cog):
         for entry in entries:
             state = "🟢" if entry["active"] else ("⏸️" if entry["paused_reason"] else "⚪")
             runs = stats.get(entry["id"], {}).get("today", 0)
-            line = f"{state} **{_plain(entry['name'])}** · {runs} run{'s' if runs != 1 else ''} today\n> {model.summary(entry['rule'], names)[:200]}"
+            if not entry["published"]:  # a draft never ran: say so instead of an empty summary (audit 3 UX-61)
+                lines.append(f"📝 **{_plain(entry['name'])}** · Draft, not published yet: publish it on the website to make it run")
+                continue
+            line = f"{state} **{_plain(entry['name'])}** · {runs} run{'s' if runs != 1 else ''} today"
+            if entry["draft"] is not None:
+                line += " · Unpublished changes"
+            line += f"\n> {model.summary(entry['rule'], names)[:200]}"
             if entry["paused_reason"]:
                 line += f"\n> ⏸️ {entry['paused_reason'][:150]}"
             lines.append(line)
