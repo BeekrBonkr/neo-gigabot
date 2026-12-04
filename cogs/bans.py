@@ -115,17 +115,40 @@ class Bans(commands.Cog):
 
     # ---------- leaving servers ----------
 
+    def _name(self) -> str:
+        return self.bot.user.name if self.bot.user else "This bot"
+
+    def _appeal(self, *, automatic: bool = False) -> str:
+        invite = getattr(self.bot.config, "support_server_invite", "")
+        text = "\nThe content filter is automatic and can be wrong." if automatic else ""
+        if invite:
+            return text + f"\nTo appeal, join the support server: {invite}"
+        return text + ("\nIf you think this is a mistake, contact the bot's owner." if automatic else "")
+
+    def _filter_suspension(self) -> str:
+        """The content filter's ban, as told to the person: neutral, never what the filter thought it saw."""
+        name = self._name()
+        return f"A picture you sent to **{name}** was refused by the content filter, and your access to {name} was suspended."
+
     def _notice(self, guild: discord.Guild, found: dict[str, Any]) -> str:
-        name = self.bot.user.name if self.bot.user else "This bot"
+        name = self._name()
+        if found.get("source") == "content_filter":
+            return f"**{name}** has left **{guild.name}**. " + self._filter_suspension() + self._appeal(automatic=True)
         if found["kind"] == "user":
             text = f"**{name}** has left **{guild.name}**. You have been banned from using {name}"
         else:
             text = f"**{name}** has left **{guild.name}**. This server has been banned from using {name}"
         text += f": {found['reason']}" if found.get("reason") else "."
-        invite = getattr(self.bot.config, "support_server_invite", "")
-        if invite:
-            text += f"\nTo appeal, join the support server: {invite}"
-        return text
+        return text + self._appeal()
+
+    async def notify_suspended(self, user: Any) -> bool:
+        """DM a person the content filter banned: why (neutrally) and how to appeal."""
+        try:
+            await user.send(self._filter_suspension() + self._appeal(automatic=True))
+            return True
+        except (discord.Forbidden, discord.HTTPException, AttributeError):
+            LOGGER.info("Could not DM user %s about their content filter ban", getattr(user, "id", None))
+            return False
 
     async def leave(self, guild: discord.Guild | None, found: dict[str, Any]) -> bool:
         """DM the owner why, then leave. Safe to call twice."""

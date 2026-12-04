@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace as NS
 
+import discord
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -202,5 +203,40 @@ def test_the_bridge_refuses_banned_people_and_manages_bans(storage):
             again = await client.post("/v1/bans", headers=AUTH, json={"action": "lift", "kind": "user", "target_id": str(BAD)})
             assert again.status == 404
             assert (await client.get(f"/v1/users/{BAD}/playlists", headers=AUTH)).status != 403
+
+    asyncio.run(go())
+
+
+def test_a_content_filter_ban_is_told_neutrally_with_the_appeal(storage):
+    async def go():
+        owned = Guild(SERVER, BAD, "Raiders")
+        cog = make_cog(storage, [owned])
+        cog.ban_and_enforce("user", BAD, source="content_filter", reason="Automatic: very sure it was sexual and showed a minor")
+        await asyncio.sleep(0.05)
+        notice = owned.owner.dms[0]
+        assert owned.left and "refused by the content filter, and your access to" in notice and "was suspended" in notice
+        assert "minor" not in notice and "sexual" not in notice and "can be wrong" in notice and "discord.gg/help" in notice
+
+        sent = []
+
+        class Person:
+            id = BAD
+
+            async def send(self, text):
+                sent.append(text)
+
+        assert await cog.notify_suspended(Person())
+        assert sent[0].startswith("A picture you sent to **") and "minor" not in sent[0] and "discord.gg/help" in sent[0]
+        cog.bot.config.support_server_invite = ""
+        await cog.notify_suspended(Person())
+        assert "contact the bot's owner" in sent[1]
+
+        class Closed:
+            id = BAD
+
+            async def send(self, text):
+                raise discord.Forbidden(NS(status=403, reason="Forbidden"), "Cannot send messages to this user")
+
+        assert await cog.notify_suspended(Closed()) is False
 
     asyncio.run(go())

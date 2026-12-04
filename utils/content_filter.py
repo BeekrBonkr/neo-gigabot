@@ -28,6 +28,7 @@ them, pictures pass and an error is logged once: the bot keeps working.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import logging
 import re
@@ -338,6 +339,8 @@ def recent(storage_path: Path, limit: int = 200) -> list[dict[str, Any]]:
 
 # ---------- what happens after a refusal ----------
 
+_tasks: set[asyncio.Task] = set()  # DMs in flight (a task with no reference can be collected mid-way)
+
 async def handle_refusal(bot: Any, verdict: Verdict, *, guild_id: int | None, channel_id: int | None, user: Any, command: str) -> None:
     """Log it (no media), alert the owner on minors-related or repeated
     refusals, and ban the person when a minors-related hit is very sure."""
@@ -352,6 +355,11 @@ async def handle_refusal(bot: Any, verdict: Verdict, *, guild_id: int | None, ch
                     f"Automatic: the content filter was very sure a picture sent to /{command} was sexual and showed a minor "
                     f"(scores {verdict.nsfw:.2f}, age {verdict.age:.0f}). Review and lift it if it's wrong."))
                 action = "banned"
+                notify = getattr(bans_cog, "notify_suspended", None)
+                if notify is not None:  # in the background: the refusal reply shouldn't wait on a DM
+                    task = asyncio.create_task(notify(user))
+                    _tasks.add(task)
+                    task.add_done_callback(_tasks.discard)
             except Exception:  # noqa: BLE001 - refused and alerted all the same
                 LOGGER.exception("Could not ban user %s after a content filter hit", user_id)
     try:

@@ -113,6 +113,7 @@ class Bot:
         self.storage_path = storage
         self.config = NS(owner_id=1)
         self.banned = []
+        self.notified = []
 
     def get_cog(self, name):
         bot = self
@@ -121,6 +122,9 @@ class Bot:
             def ban_and_enforce(self, kind, target, **kwargs):
                 bot.banned.append((kind, target, kwargs))
                 return {}
+
+            async def notify_suspended(self, user):
+                bot.notified.append(user.id)
 
         return FakeBans() if name == "Bans" else None
 
@@ -142,6 +146,8 @@ def test_after_a_refusal_it_is_logged_alerted_and_sure_hits_ban(storage, caplog)
         assert bot.banned[0][:2] == ("user", 7) and bot.banned[0][2]["source"] == "content_filter"
         await content_filter.handle_refusal(bot, Verdict(True, "minor", 0.98, 8.0, sure=True), guild_id=10, channel_id=20, user=NS(id=1), command="caption")
         assert len(bot.banned) == 1  # never the owner
+        await asyncio.sleep(0)
+        assert bot.notified == [7]  # only the banned person is told
 
     asyncio.run(go())
     rows = content_filter.recent(storage)
