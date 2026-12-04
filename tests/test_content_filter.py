@@ -194,10 +194,10 @@ def test_age_restricted_music_needs_both_places_nsfw():
     track = Track.from_extracted_info({"title": "Song", "webpage_url": "https://youtube.com/watch?v=a", "age_limit": 18})
     assert track.adult and not Track.from_extracted_info({"title": "x", "webpage_url": "https://youtube.com/watch?v=b"}).adult
     plain_voice, adult_voice = NS(guild=NS(id=1), is_nsfw=lambda: False), NS(guild=NS(id=1), is_nsfw=lambda: True)
-    assert "age-restricted" in Music.adult_refusal(track, plain_voice)
+    assert Music.adult_refusal(track, plain_voice) == "`Song` is age-restricted. It only plays in a voice channel marked age-restricted."
     assert Music.adult_refusal(track, adult_voice) is None  # asked for from the website or an automation
     track.requested_in_nsfw = False
-    assert "age-restricted" in Music.adult_refusal(track, adult_voice)
+    assert "both the channel it was asked for in and the voice channel" in Music.adult_refusal(track, adult_voice)
     track.requested_in_nsfw = True
     assert Music.adult_refusal(track, adult_voice) is None
     harmless = Track(title="ok", webpage_url="https://youtube.com/watch?v=c", requested_in_nsfw=False)

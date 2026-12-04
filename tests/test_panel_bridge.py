@@ -851,3 +851,43 @@ def test_an_announcement_is_posted_with_its_sample_and_published(storage):
 def test_oversized_and_lookalike_values_are_refused_not_stored(key, value):
     with pytest.raises(SettingsValidationError):
         validate_settings({**DEFAULT_GUILD_SETTINGS, key: value}, DEFAULT_GUILD_SETTINGS)
+
+
+def test_the_web_player_refuses_age_restricted_tracks_and_shows_skips(storage):
+    import time as _time
+
+    from cogs.music import Music
+
+    make_client, state, voice = _music_world(storage)
+    music = voice.guild.music
+    music.adult_refusal = Music.adult_refusal
+    voice.channel.guild, voice.channel.is_nsfw = voice.guild, (lambda: False)
+    plain_extract = music.extract_track
+
+    async def extract(query, requester=None, guild_id=None):
+        track = await plain_extract(query, requester, guild_id)
+        track.adult, track.requested_in_nsfw = query.startswith("adult"), None
+        return track
+
+    music.extract_track = extract
+
+    state.queue.clear()
+
+    async def run():
+        async with make_client() as client:
+            refused = await _act(client, 1, "play", query="adult-song")
+            assert refused.status == 409
+            assert (await refused.json())["error"] == "adult-song is age-restricted. It only plays in a voice channel marked age-restricted."
+            assert "adult-song" not in [t.title for t in state.queue]
+            assert (await _act(client, 1, "play", query="fine")).status == 200
+            voice.channel.is_nsfw = lambda: True
+            assert (await _act(client, 1, "play", query="adult-ok")).status == 200
+
+            view = lambda: client.get("/v1/guilds/77/music", headers=AUTH, params={"user_id": "1"})
+            assert (await (await view()).json())["session"]["notice"] is None
+            state.notice = (123, "Skipped: x is age-restricted.", _time.monotonic())
+            assert (await (await view()).json())["session"]["notice"] == {"id": 123, "text": "Skipped: x is age-restricted."}
+            state.notice = (123, "old", _time.monotonic() - 60)
+            assert (await (await view()).json())["session"]["notice"] is None
+
+    asyncio.run(run())

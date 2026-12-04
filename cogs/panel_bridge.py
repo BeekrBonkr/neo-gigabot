@@ -270,6 +270,7 @@ HIDDEN_VOICE = "The music is playing in a voice channel you can't see."
 # quiet, how long one connection lasts (the browser reconnects), and caps.
 STREAM_TICK_SECONDS = 0.5
 STREAM_HEARTBEAT_SECONDS = 15
+MUSIC_NOTICE_SECONDS = 30  # how long a skip notice stays in the player's state
 STREAM_MAX_SECONDS = 600
 STREAM_MAX_PER_USER = 4
 STREAM_MAX_TOTAL = 300
@@ -919,7 +920,16 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             # an automation started this session (its name), and whether it stays in voice on its own
             "automation": state.session.automation_name if state and getattr(state, "session", None) else None,
             "stays": bool(state and getattr(state, "session", None) and state.session.stays),
+            "notice": self._music_notice(state),
         }
+
+    @staticmethod
+    def _music_notice(state) -> dict[str, Any] | None:
+        """The player's last skip notice while it is fresh, for the web player to show once."""
+        notice = getattr(state, "notice", None) if state else None
+        if not notice or time.monotonic() - notice[2] > MUSIC_NOTICE_SECONDS:
+            return None
+        return {"id": notice[0], "text": notice[1]}
 
     async def h_music(self, request: web.Request) -> web.Response:
         sessions = []
@@ -1374,6 +1384,11 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             allowed, reason = self._music_access(guild, user_id, command)
             if not allowed:
                 raise BridgeError(403, reason)
+            voice_client = guild.voice_client
+            voice_channel = getattr(voice_client, "channel", None) if voice_client else getattr(getattr(member, "voice", None), "channel", None)
+            refusal = music.adult_refusal(track, voice_channel) if hasattr(music, "adult_refusal") else None
+            if refusal:
+                raise BridgeError(409, refusal.replace("`", ""))
             _, added = await music.enqueue_tracks(guild.id, [track])
             if added == 0:
                 raise BridgeError(409, f"The queue is full. Maximum size is {music.effective_queue_limit(guild.id)}.")

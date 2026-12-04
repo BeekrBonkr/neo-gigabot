@@ -363,6 +363,9 @@ class GuildMusicState:
     autoplay: bool | None = None
     # Why the bot is about to leave, set just before it disconnects itself.
     leave_reason: str | None = None
+    # The last track the player skipped on its own and why: (id, text, monotonic time),
+    # shown briefly on the web player, which can't see the Discord message.
+    notice: tuple[int, str, float] | None = None
 
     def clear_queue(self) -> None:
         self.queue.clear()
@@ -1081,6 +1084,8 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
             return None
         if track.requested_in_nsfw is not False and content_filter.channel_allows_adult(voice_channel):
             return None
+        if track.requested_in_nsfw is None:  # the web player, a saved playlist or a DM: only the voice channel counts
+            return f"`{track.title}` is age-restricted. It only plays in a voice channel marked age-restricted."
         return (f"`{track.title}` is age-restricted. It only plays when both the channel it was asked for in "
                 "and the voice channel are marked age-restricted.")
 
@@ -1614,6 +1619,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
                 refusal = self.adult_refusal(track, getattr(voice_client, "channel", None))
                 if refusal:  # learned when its link was fetched just now (a saved playlist, autoplay)
                     source.cleanup()
+                    state.notice = (int(time.time() * 1000), "Skipped: " + refusal.replace("`", ""), time.monotonic())
                     if isinstance(text_channel, discord.abc.Messageable):
                         await self.bot.embeds.warning(text_channel, "Skipped", refusal)
                     state.current = None
