@@ -176,7 +176,7 @@ def test_image_commands_screen_their_pictures(storage, monkeypatch):
         return NS(guild_id=guild_id, channel=channel, channel_id=getattr(channel, "id", None), user=NS(id=5), command=NS(qualified_name="deepfry"))
 
     async def go():
-        with pytest.raises(ContentRefused, match="can't process that"):
+        with pytest.raises(ContentRefused, match="^This appears to be an NSFW image. I can only process that in a channel marked NSFW.$"):
             await toolkit.screen(interaction(plain), b"x")
         await toolkit.screen(interaction(adult), b"x")
         await toolkit.screen(interaction(None, guild_id=None), b"x")  # a DM
@@ -296,3 +296,10 @@ def test_inspect_picture_runs_the_real_models_on_a_harmless_gif():
     assert found["total_frames"] == 3 and len(found["frames"]) == 3
     assert all(f["nsfw"] < content_filter.NSFW_THRESHOLD for f in found["frames"])
     assert not any(v.refused for v in found["verdicts"].values())
+
+
+def test_a_minors_related_refusal_says_nothing_more():
+    assert str(ContentRefused(verdict=Verdict(True, "minor", 0.9, 10.0))) == "I can't process that."
+    assert str(ContentRefused(verdict=Verdict(True, "minor", 0.9, 10.0, sure=True))) == "I can't process that."
+    assert str(ContentRefused()) == "I can't process that."
+    assert "channel marked NSFW" in str(ContentRefused(verdict=Verdict(True, "classifier", 0.9)))

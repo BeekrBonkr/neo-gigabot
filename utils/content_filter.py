@@ -61,7 +61,8 @@ REPEAT_WINDOW = 24 * 3600
 REPEAT_ALERT = 3  # refusals of one person in a day that alert the owner
 THREADS = 2
 
-REFUSAL = "I can't process that."
+REFUSAL = "I can't process that."  # minors-related: says nothing more on purpose
+NSFW_REFUSAL = "This appears to be an NSFW image. I can only process that in a channel marked NSFW."
 
 # Sites that are for adult content. Matched on the host and its parents
 # (www.example.com matches example.com).
@@ -100,9 +101,14 @@ class ContentRefused(ValueError):
     """Raised with a message that is safe to show. A ValueError, so the image
     commands' error handling shows it like their other plain refusals."""
 
-    def __init__(self, message: str = REFUSAL, *, verdict: "Verdict | None" = None) -> None:
-        super().__init__(message)
+    def __init__(self, message: str | None = None, *, verdict: "Verdict | None" = None) -> None:
+        super().__init__(message or refusal_message(verdict))
         self.verdict = verdict
+
+
+def refusal_message(verdict: "Verdict | None") -> str:
+    """What the person is told: where an adult picture is allowed, but nothing for a minors-related one."""
+    return NSFW_REFUSAL if verdict is not None and verdict.check == "classifier" else REFUSAL
 
 
 @dataclass
