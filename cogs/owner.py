@@ -13,6 +13,7 @@ import psutil
 from discord import app_commands
 from discord.ext import commands
 
+from utils import bans as bot_bans
 from utils.command_log import log_path_for_date, parse_day, parse_entry, summarize_log
 from utils import scamflags
 from utils import scamlinks
@@ -589,6 +590,87 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
         name = guild.name
         await guild.leave()
         await self.bot.embeds.success_interaction(interaction, "Left Server", f"Left **{name}** (`{guild.id}`).", ephemeral=True)
+
+    # ---------- bans (utils/bans.py, cogs/bans.py) ----------
+
+    bans_group = app_commands.Group(name="bans", description="Ban servers or people from using the bot.")
+
+    def _bans_cog(self):
+        return self.bot.get_cog("Bans")
+
+    async def _ban(self, interaction: discord.Interaction, kind: str, target: str, reason: str) -> dict | None:
+        cog = self._bans_cog()
+        if cog is None:
+            await self.bot.embeds.error_interaction(interaction, "Not Loaded", "The bans part of the bot isn't running.", ephemeral=True)
+            return None
+        try:
+            return cog.ban_and_enforce(kind, target, reason=reason, created_by=interaction.user.id)
+        except bot_bans.BanError as exc:
+            await self.bot.embeds.error_interaction(interaction, "Not Banned", str(exc), ephemeral=True)
+            return None
+
+    @bans_group.command(name="server", description="Ban a server: the bot leaves it now and every time it is added back.")
+    @app_commands.describe(server_id="The server's ID.", reason="Sent to the server owner.", also_owner="Ban its owner too, from every server and from using the bot at all.")
+    async def bans_server(self, interaction: discord.Interaction, server_id: str, reason: app_commands.Range[str, 1, 500],
+                          also_owner: bool = False) -> None:
+        guild = self._resolve_guild(server_id)
+        if also_owner and guild is None:
+            await self.bot.embeds.error_interaction(interaction, "Owner Unknown", "I'm not in that server, so I can't tell who owns it. Ban the owner by their user ID with `/owner bans user`.", ephemeral=True)
+            return
+        found = await self._ban(interaction, "server", server_id, reason)
+        if found is None:
+            return
+        lines = [f"Banned server `{found['target_id']}`{f' ({guild.name})' if guild else ''}." + (" Leaving it now." if guild else "")]
+        if also_owner and guild is not None:
+            owner_ban = await self._ban(interaction, "user", str(guild.owner_id), reason)
+            if owner_ban is None:
+                return
+            lines.append(f"Banned its owner `{guild.owner_id}` too.")
+        await self.bot.embeds.success_interaction(interaction, "Banned", "\n".join(lines), ephemeral=True)
+
+    @bans_group.command(name="user", description="Ban a person: every server they own is left and the bot ignores them everywhere.")
+    @app_commands.describe(user_id="The person's user ID.", reason="Sent to them when a server of theirs is left.")
+    async def bans_user(self, interaction: discord.Interaction, user_id: str, reason: app_commands.Range[str, 1, 500]) -> None:
+        found = await self._ban(interaction, "user", user_id, reason)
+        if found is None:
+            return
+        owned = [g for g in self.bot.guilds if g.owner_id == found["target_id"]]
+        named = f" ({found['name']})" if found["name"] else ""
+        text = f"Banned user `{found['target_id']}`{named}."
+        if owned:
+            text += f" Leaving the {len(owned)} server{'s' if len(owned) != 1 else ''} they own."
+        await self.bot.embeds.success_interaction(interaction, "Banned", text, ephemeral=True)
+
+    @bans_group.command(name="lift", description="Lift a ban on a server or a person.")
+    @app_commands.describe(kind="A server or a user.", target_id="The server's or the person's ID.")
+    @app_commands.choices(kind=[app_commands.Choice(name="Server", value="server"), app_commands.Choice(name="User", value="user")])
+    async def bans_lift(self, interaction: discord.Interaction, kind: app_commands.Choice[str], target_id: str) -> None:
+        try:
+            found = bot_bans.lift(self.bot.storage_path, kind.value, target_id)
+        except bot_bans.BanError as exc:
+            await self.bot.embeds.error_interaction(interaction, "Not Lifted", str(exc), ephemeral=True)
+            return
+        if found is None:
+            await self.bot.embeds.error_interaction(interaction, "Not Banned", f"That {kind.value} isn't banned.", ephemeral=True)
+            return
+        self.bot.logger.info("Owner lifted the %s ban on %s", kind.value, target_id)
+        extra = " They can add the bot back, and its settings are still there." if kind.value == "server" else ""
+        await self.bot.embeds.success_interaction(interaction, "Ban Lifted", f"Lifted the ban on {kind.value} `{found['target_id']}`.{extra}", ephemeral=True)
+
+    @bans_group.command(name="list", description="Show every ban.")
+    async def bans_list(self, interaction: discord.Interaction) -> None:
+        rows = bot_bans.all_bans(self.bot.storage_path)
+        lines = []
+        for r in rows[:30]:
+            icon = "🏠" if r["kind"] == "server" else "👤"
+            named = f" **{discord.utils.escape_markdown(r['name'])}**" if r["name"] else ""
+            source = " (content filter)" if r["source"] == "content_filter" else ""
+            reason = discord.utils.escape_markdown(r["reason"] or "no reason")[:80]
+            lines.append(f"{icon} `{r['target_id']}`{named}{source} · <t:{r['created_at']}:d> · {reason}")
+        text = "\n".join(lines) or "Nobody is banned."
+        if len(rows) > 30:
+            text += f"\n... and {len(rows) - 30} more (the owner panel lists them all)."
+        await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed(f"Bans ({len(rows)})", text[:4000]), ephemeral=True)
 
     # ---------- scam links ----------
 

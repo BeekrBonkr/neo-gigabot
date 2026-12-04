@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from utils import bans
 from utils.db import connect, write_transaction
 from utils.scamlinks import _connect as _connect_scam_db
 
@@ -146,6 +147,8 @@ def delete_departed(storage_path: Path, present: set[int], *, days: int = GRACE_
         guild_id = int(row["guild_id"])
         if guild_id in present:
             bot_returned(storage_path, guild_id)
+        elif bans.server_ban(storage_path, guild_id):
+            continue  # banned servers keep their data (utils/bans.py)
         elif row["due"]:
             removed = delete_guild_data(storage_path, guild_id)
             LOGGER.info("Deleted the data of server %s, which removed the bot over %s days ago: %s", guild_id, days, removed or "nothing stored")

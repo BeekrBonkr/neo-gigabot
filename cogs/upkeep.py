@@ -9,6 +9,7 @@ import logging
 import discord
 from discord.ext import commands, tasks
 
+from utils import bans
 from utils import departures
 from utils.command_log import rotate_command_logs
 from utils.db import BACKED_UP, DEFAULT_BACKUPS_KEPT, backup_database, newest_snapshot_age
@@ -37,6 +38,8 @@ class Upkeep(commands.Cog):
 
     @commands.Cog.listener()
     async def on_guild_remove(self, guild: discord.Guild) -> None:
+        if bans.server_ban(self.bot.storage_path, guild.id, getattr(guild, "owner_id", None)):
+            return  # left because of a ban: its data is kept, so lifting the ban gives it back (owner decision 2026-12-03)
         departures.bot_left(self.bot.storage_path, guild.id)
 
     @commands.Cog.listener()

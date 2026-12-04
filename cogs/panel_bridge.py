@@ -37,6 +37,7 @@ from aiohttp import web
 from discord import app_commands
 from discord.ext import commands
 
+from utils import bans as bot_bans
 from utils import bot_settings
 from utils import site_access
 from utils.bridge_automations import AutomationRoutes
@@ -358,6 +359,8 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         r.add_post("/v1/guilds/{guild_id}/leave", self.h_guild_leave)
         r.add_post("/v1/guilds/{guild_id}/invite", self.h_guild_invite)
         r.add_get("/v1/defaults", self.h_defaults_get)
+        r.add_get("/v1/bans", self.h_bans_get)
+        r.add_post("/v1/bans", self.h_bans_post)
         r.add_get("/v1/bot-settings", self.h_bot_settings_get)
         r.add_put("/v1/bot-settings", self.h_bot_settings_put)
         r.add_put("/v1/defaults", self.h_defaults_put)
@@ -421,6 +424,8 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         if not self._token or not hmac.compare_digest(supplied.encode(), expected.encode()):
             return web.json_response({"error": "unauthorized"}, status=401)
         try:
+            if await self._acting_user_banned(request):
+                return web.json_response({"error": "You can't use this bot.", "banned": True}, status=403)
             return await handler(request)
         except BridgeError as exc:
             return web.json_response({"error": exc.message, **({"field": exc.field} if exc.field else {}),
@@ -436,6 +441,66 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             log.exception("Panel bridge request failed: %s %s", request.method, request.path)
             # the detail stays in the log: the panel shows this text to whoever is using the site
             return web.json_response({"error": "The bot ran into a problem with that. It has been logged."}, status=500)
+
+    # Routes where a user ID is someone looked at, never someone acting.
+    BAN_EXEMPT_PREFIXES = ("/v1/bans", "/v1/users/resolve")
+
+    async def _acting_user_banned(self, request: web.Request) -> bool:
+        """Whether the request is made for a banned person (owner decision
+        2026-12-03: a banned person can't use the website either). The person
+        acting is named by `user_id` or `actor_id` in the path, the query or a
+        JSON body. The bot's owner is never refused."""
+        if request.path.startswith(self.BAN_EXEMPT_PREFIXES) or not bot_bans.banned_user_ids(self.storage):
+            return False
+        candidates = [request.match_info.get("user_id"), request.query.get("user_id"), request.query.get("actor_id")]
+        if request.method in ("POST", "PUT", "PATCH") and request.content_type == "application/json" and request.can_read_body:
+            try:
+                body = await request.json()  # aiohttp keeps the bytes, so the handler can read it again
+            except Exception:  # noqa: BLE001 - the handler reports a bad body itself
+                body = None
+            if isinstance(body, dict):
+                candidates += [body.get("user_id"), body.get("actor_id")]
+        owner = getattr(getattr(self.bot, "config", None), "owner_id", None)
+        for raw in candidates:
+            if raw is None or not is_digits(str(raw)) or int(raw) == owner:
+                continue
+            if bot_bans.user_ban(self.storage, int(raw)):
+                return True
+        return False
+
+    async def h_bans_get(self, request: web.Request) -> web.Response:
+        rows = bot_bans.all_bans(self.storage)
+        for row in rows:
+            row["target_id"] = str(row["target_id"])
+            row["created_by"] = str(row["created_by"]) if row.get("created_by") else None
+            if row["kind"] == "server":
+                guild = self.bot.get_guild(int(row["target_id"]))
+                row["present"] = guild is not None
+            else:
+                row["owns"] = [{"id": str(g.id), "name": g.name} for g in self.bot.guilds if g.owner_id == int(row["target_id"])]
+        return web.json_response({"bans": rows, "banned_user_ids": bot_bans.banned_user_ids(self.storage)})
+
+    async def h_bans_post(self, request: web.Request) -> web.Response:
+        body = await self._json(request)
+        action, kind, target = str(body.get("action", "")), str(body.get("kind", "")), str(body.get("target_id", "")).strip()
+        cog = self.bot.get_cog("Bans")
+        try:
+            if action == "ban":
+                if cog is None:
+                    raise BridgeError(503, "The bans part of the bot isn't running.")
+                created_by = int(body["created_by"]) if is_digits(str(body.get("created_by", ""))) else None
+                found = cog.ban_and_enforce(kind, target, reason=str(body.get("reason", "")), created_by=created_by)
+                return web.json_response({"ban": {**found, "target_id": str(found["target_id"])},
+                                          "detail": f"Banned {kind} {found['target_id']}" + (f" ({found['name']})" if found["name"] else "")})
+            if action == "lift":
+                found = bot_bans.lift(self.storage, kind, target)
+                if found is None:
+                    raise BridgeError(404, f"That {kind or 'ban'} isn't banned.")
+                log.info("Panel lifted the %s ban on %s", kind, target)
+                return web.json_response({"ban": {**found, "target_id": str(found["target_id"])}, "detail": f"Lifted the ban on {kind} {target}"})
+        except bot_bans.BanError as exc:
+            raise BridgeError(400, str(exc)) from exc
+        raise BridgeError(400, "Unknown action.")
 
     # ---------- helpers ----------
 

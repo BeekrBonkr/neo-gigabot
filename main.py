@@ -25,6 +25,7 @@ from utils.storage import ensure_storage_layout
 from utils.website import site_link
 
 COGS = [
+    "cogs.bans",  # first: its check runs in front of every interaction
     "cogs.help",
     "cogs.info",
     "cogs.fun",

@@ -7,6 +7,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from utils import bans
 from utils.modules import MODULES, enabled_in
 from utils.numbers import is_digits
 from utils.durations import parse_duration
@@ -1314,6 +1315,8 @@ class Settings(commands.Cog):
         # seed defaults for guilds we've truly never stored. A known guild is
         # greeted again only if the bot really just joined, which rules out a
         # join event replayed after an outage.
+        if bans.server_ban(self.bot.storage_path, guild.id, getattr(guild, "owner_id", None)):
+            return  # banned: the Bans cog leaves at once, with no greeting first
         if guild_settings_exists(self.bot.storage_path, guild.id):
             if not self._just_joined(guild):
                 return
