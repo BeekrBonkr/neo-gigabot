@@ -14,6 +14,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from utils import bans as bot_bans
+from utils import content_filter
 from utils.command_log import log_path_for_date, parse_day, parse_entry, summarize_log
 from utils import scamflags
 from utils import scamlinks
@@ -671,6 +672,60 @@ class Owner(commands.GroupCog, group_name="owner", group_description="Owner-only
         if len(rows) > 30:
             text += f"\n... and {len(rows) - 30} more (the owner panel lists them all)."
         await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed(f"Bans ({len(rows)})", text[:4000]), ephemeral=True)
+
+    # ---------- content filter ----------
+
+    safety_group = app_commands.Group(name="safety", description="The content filter's models.")
+
+    @staticmethod
+    def _safety_report(found: dict) -> str:
+        cf = content_filter
+        width, height = found["size"]
+        lines = [f"**Picture:** {width}×{height}, {found['total_frames']} frame{'s' if found['total_frames'] != 1 else ''}"
+                 f" ({len(found['frames'])} checked) · {found['seconds']:.2f} s",
+                 f"**Thresholds:** sexual ≥ {cf.NSFW_THRESHOLD:.0%} (very sure ≥ {cf.SURE_NSFW:.0%}) · minor under {cf.MINOR_AGE:g}"
+                 f" (very sure under {cf.SURE_AGE:g}) · faces at ≥ {cf.FACE_CONFIDENCE:.0%} confidence", ""]
+        for number, frame in enumerate(found["frames"], 1):
+            mark = " ⚠️" if frame["nsfw"] >= cf.NSFW_THRESHOLD else ""
+            faces = ", ".join(f"age {age:.1f} ({confidence:.0%})" for confidence, age in frame["faces"]) or "no faces"
+            label = f"Frame {number}" if len(found["frames"]) > 1 else "Picture"
+            lines.append(f"`{label}` sexual **{frame['nsfw']:.2%}**{mark} · {faces}")
+        lines += ["", "-# Ages only count toward the decision in frames that read as sexual.", ""]
+        names = {"normal": "Normal channel", "normal_classifier_off": "Normal channel, server turned the classifier off",
+                 "nsfw": "Age-restricted channel, DM or user app"}
+        for key, name in names.items():
+            verdict = found["verdicts"][key]
+            if not verdict.refused:
+                outcome = "✅ allowed"
+            elif verdict.check == "minor":
+                outcome = "⛔ refused: minors-related, owner alerted" + (", **user auto-banned** (both very sure)" if verdict.sure else "")
+            else:
+                outcome = "⛔ refused: sexual"
+            lines.append(f"**{name}:** {outcome}")
+        return "\n".join(lines)
+
+    @safety_group.command(name="debug", description="Run the content filter's models on a picture and show what they see. Nothing is logged.")
+    @app_commands.describe(picture="A picture or GIF.")
+    async def safety_debug(self, interaction: discord.Interaction, picture: discord.Attachment) -> None:
+        if not content_filter.models_ready():
+            await self.bot.embeds.error_interaction(interaction, "Models Missing", "The models aren't downloaded: run `scripts/fetch_safety_models.py` on the bot's machine.", ephemeral=True)
+            return
+        if picture.size > 25 * 1024 * 1024:
+            await self.bot.embeds.error_interaction(interaction, "Too Big", "Send a picture under 25 MB.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        data = await picture.read()
+        try:
+            found = await asyncio.wait_for(asyncio.to_thread(content_filter.inspect_picture, data), timeout=120)
+        except asyncio.TimeoutError:
+            await self.bot.embeds.error_interaction(interaction, "Too Slow", "The models took over 2 minutes.", ephemeral=True)
+            return
+        except Exception as exc:  # noqa: BLE001 - not a picture Pillow can read
+            await self.bot.embeds.error_interaction(interaction, "Not a Picture", f"I couldn't read that as a picture ({type(exc).__name__}). Videos aren't supported here.", ephemeral=True)
+            return
+        finally:
+            del data  # the picture is never kept
+        await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed("Content Filter Debug", self._safety_report(found)[:4000]), ephemeral=True)
 
     # ---------- scam links ----------
 

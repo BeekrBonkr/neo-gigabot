@@ -270,3 +270,29 @@ def test_the_bridge_lists_refusals_without_the_material(storage):
             assert row["check_name"] == "minor" and row["guild_name"] == "Server" and row["user_id"] == "5" and "models_ready" in reply
 
     asyncio.run(go())
+
+
+def test_the_owner_debug_report_shows_every_frame_and_each_place():
+    from cogs.owner import Owner
+
+    found = {"size": (64, 48), "total_frames": 20, "seconds": 0.5,
+             "frames": [{"nsfw": 0.02, "faces": []}, {"nsfw": 0.97, "faces": [(0.9, 11.0), (0.8, 30.2)]}],
+             "verdicts": {"normal": Verdict(True, "minor", 0.97, 11.0, sure=True),
+                          "normal_classifier_off": Verdict(True, "minor", 0.97, 11.0, sure=True),
+                          "nsfw": Verdict(False, "", 0.97, 11.0)}}
+    text = Owner._safety_report(found)
+    assert "64×48, 20 frames (2 checked)" in text and "`Frame 1` sexual **2.00%**" in text
+    assert "**97.00%** ⚠️ · age 11.0 (90%), age 30.2 (80%)" in text and "auto-banned" in text
+    assert "**Age-restricted channel, DM or user app:** ✅ allowed" in text
+
+
+@pytest.mark.real_models
+@pytest.mark.skipif(not (content_filter.MODELS / "nsfw.onnx").is_file(), reason="models not downloaded (scripts/fetch_safety_models.py)")
+def test_inspect_picture_runs_the_real_models_on_a_harmless_gif():
+    frames = [Image.new("RGB", (40, 40), color) for color in ("red", "blue", "green")]
+    out = io.BytesIO()
+    frames[0].save(out, "GIF", save_all=True, append_images=frames[1:])
+    found = content_filter.inspect_picture(out.getvalue())
+    assert found["total_frames"] == 3 and len(found["frames"]) == 3
+    assert all(f["nsfw"] < content_filter.NSFW_THRESHOLD for f in found["frames"])
+    assert not any(v.refused for v in found["verdicts"].values())

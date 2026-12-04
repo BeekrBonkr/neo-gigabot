@@ -205,6 +205,11 @@ def nsfw_score(image: Image.Image) -> float:
 
 def face_ages(image: Image.Image) -> list[float]:
     """Guessed ages of the faces in a picture (most confident faces first)."""
+    return [age for _, age in faces_with_ages(image)]
+
+
+def faces_with_ages(image: Image.Image) -> list[tuple[float, float]]:
+    """(detector confidence, guessed age) for each face, most confident first."""
     import cv2
 
     rgb = image.convert("RGB")
@@ -216,15 +221,15 @@ def face_ages(image: Image.Image) -> list[float]:
     found = sorted(((float(detections[0, 0, i, 2]), detections[0, 0, i, 3:7]) for i in range(detections.shape[2])
                     if detections[0, 0, i, 2] >= FACE_CONFIDENCE), key=lambda item: -item[0])[:MAX_FACES]
     session = _session("age.onnx")
-    ages = []
-    for _, box in found:
+    ages: list[tuple[float, float]] = []
+    for confidence, box in found:
         x1, y1, x2, y2 = (box * np.array([width, height, width, height])).astype(int)
         if x2 - x1 < 12 or y2 - y1 < 12:
             continue
         pad = int(0.25 * max(x2 - x1, y2 - y1))  # the age model was trained on faces with some hair and chin around them
         face = rgb.crop((max(0, x1 - pad), max(0, y1 - pad), min(width, x2 + pad), min(height, y2 + pad)))
         output = session.run(None, {session.get_inputs()[0].name: _pixels(face, 224, (0.485, 0.456, 0.406), (0.229, 0.224, 0.225))})[0][0]
-        ages.append(float(output[0]))
+        ages.append((confidence, float(output[0])))
     return ages
 
 
@@ -269,6 +274,31 @@ def check_picture(data: bytes, *, adult_allowed: bool, classifier_on: bool = Tru
             if score >= NSFW_THRESHOLD:
                 ages += face_ages(frame)
     return judge(scores, ages, adult_allowed=adult_allowed, classifier_on=classifier_on)
+
+
+def inspect_picture(data: bytes) -> dict[str, Any]:
+    """Everything the models see in a picture, for the owner's debug command: each
+    sampled frame's score and the faces in every frame (not only sexual ones), and
+    the decision in each kind of place. Logs, alerts and bans nothing."""
+    started = time.monotonic()
+    frames = sample_frames(data)
+    with Image.open(io.BytesIO(data)) as image:
+        total = getattr(image, "n_frames", 1) or 1
+        size = image.size
+    rows = []
+    with _lock:
+        for frame in frames:
+            rows.append({"nsfw": nsfw_score(frame), "faces": faces_with_ages(frame)})
+    scores = [row["nsfw"] for row in rows]
+    judged_ages = [age for row in rows if row["nsfw"] >= NSFW_THRESHOLD for _, age in row["faces"]]
+    return {
+        "frames": rows, "total_frames": total, "size": size, "seconds": time.monotonic() - started,
+        "verdicts": {
+            "normal": judge(scores, judged_ages, adult_allowed=False, classifier_on=True),
+            "normal_classifier_off": judge(scores, judged_ages, adult_allowed=False, classifier_on=False),
+            "nsfw": judge(scores, judged_ages, adult_allowed=True, classifier_on=True),
+        },
+    }
 
 
 # ---------- the log (never the material itself) ----------

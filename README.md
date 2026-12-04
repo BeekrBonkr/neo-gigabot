@@ -175,6 +175,7 @@ bot to their own account and use part of it in servers that never added it, in D
 | `system` | Host/process CPU, RAM, disk, uptime, latency |
 | `servers list/info/channels/invite/leave` | Multi-server inspection and management |
 | `bans server/user/lift/list` | Ban a server or a person from the bot: it leaves their servers (and leaves again if re-added), keeps their data, and ignores them everywhere |
+| `safety debug <picture>` | Run the content filter's models on a picture or GIF and show each frame's score, the faces and guessed ages, and what would happen in each kind of channel (nothing is logged or kept) |
 | `commandlog [day]` | Download the raw command log for a date |
 | `commandstats [day]` | Usage summary: totals, statuses, top commands/users/servers |
 | `errors [day]` | Failed commands for a date, with exception types |
