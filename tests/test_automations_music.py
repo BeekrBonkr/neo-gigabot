@@ -1,0 +1,359 @@
+"""Music in automations (owner decisions 2026-12-03): the blocks, the sessions
+they start in the music cog, who may change such a session, the bot-wide cap
+on sessions that stay in voice, and why the bot left voice."""
+
+from __future__ import annotations
+
+import asyncio
+from collections import deque
+from types import SimpleNamespace as NS
+
+import discord
+import pytest
+
+from cogs.automations import Automations, build_event
+from cogs.music import AutomationSession, GuildMusicState, Music, Track, is_playlist_link
+from test_automations_discord import setup_server
+from utils import bot_settings
+from utils import playlists as playlist_store
+from utils.automations import access, graph, model
+from utils.automations.engine import StepError
+from utils.settings import update_guild_settings
+
+
+# ---------- fakes ----------
+
+class VoiceClient:
+    def __init__(self, channel) -> None:
+        self.channel, self.connected = channel, True
+        self.playing = self.paused = False
+        self.stopped = self.disconnected = 0
+        self.source = NS(volume=0.5)
+
+    def is_connected(self):
+        return self.connected
+
+    def is_playing(self):
+        return self.playing
+
+    def is_paused(self):
+        return self.paused
+
+    def stop(self):
+        self.stopped += 1
+        self.playing = self.paused = False
+
+    def pause(self):
+        self.playing, self.paused = False, True
+
+    def resume(self):
+        self.playing, self.paused = True, False
+
+    async def move_to(self, channel):
+        self.channel = channel
+
+    async def disconnect(self, force=False):
+        self.disconnected += 1
+        self.connected = False
+
+
+class VoiceChannel:
+    bitrate = 64000
+
+    def __init__(self, channel_id, members=(), guild=None) -> None:
+        self.id, self.name, self.members, self.guild = channel_id, f"voice{channel_id}", list(members), guild
+        self.mention = f"<#{channel_id}>"
+        self.user_limit = 0
+
+    def permissions_for(self, member):
+        return discord.Permissions(view_channel=True, connect=True, speak=True)
+
+    async def connect(self, self_deaf=True):
+        client = VoiceClient(self)
+        self.guild.voice_client = client
+        return client
+
+
+def human(member_id=1):
+    return NS(id=member_id, bot=False)
+
+
+def music_cog(storage, guilds):
+    bot = NS(storage_path=storage, user=NS(id=999), get_guild=lambda gid: guilds.get(gid))
+    cog = Music.__new__(Music)
+    cog.bot = bot
+    cog.guild_states = {}
+    cog._connect_locks = {}
+    cog._extraction_semaphore = asyncio.Semaphore(1)
+    cog.started = []
+
+    async def start(guild):
+        cog.started.append(guild.id)
+
+    cog.start_playback_if_needed = start  # no real player loop in these tests
+    return cog
+
+
+def guild_with_voice(guild_id=1, members=(human(),)):
+    guild = NS(id=guild_id, voice_client=None, me=NS(id=999), owner_id=77)
+    channel = VoiceChannel(100 + guild_id, members, guild)
+    return guild, channel
+
+
+def session(**options):
+    return AutomationSession(automation_id=1, automation_name="Radio", **options)
+
+
+# ---------- the catalog and saving ----------
+
+def test_the_music_blocks_need_manage_server_to_save(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    rule = model.validate_rule({"trigger": {"type": "voice_join"}, "steps": [{"type": "music_join", "options": {}}, {"type": "music_play", "options": {"query": "lofi"}}]})
+    assert access.editor_problems(guild, mod, rule) == []  # the moderator has Manage Server
+    mod.roles[-1].permissions = discord.Permissions(manage_roles=True)
+    assert "Manage Server" in access.editor_problems(guild, mod, rule)[0]
+    assert set(model.MUSIC_STEPS) <= set(model.STEPS) and all(model.STEPS[k]["editor"] == ["manage_guild"] for k in model.MUSIC_STEPS)
+    assert graph.weight_of("music_join") == 5 and graph.weight_of("music_play") == 5 and graph.weight_of("music_volume") == 3
+
+
+def _problems(trigger, steps):
+    nodes = [{"id": f"s{i}", "type": s["type"], "options": s.get("options", {})} for i, s in enumerate(steps)]
+    links = [{"from": "trigger", "port": "next", "to": "s0", "toPort": "in"}]
+    links += [{"from": f"s{i}", "port": "next", "to": f"s{i + 1}", "toPort": "in"} for i in range(len(steps) - 1)]
+    _, problems = graph.check({"v": 2, "trigger": {"type": trigger, "options": {}}, "nodes": nodes, "links": links})
+    return [p["message"] for p in problems if p["level"] == "error"]
+
+
+def test_saving_checks_what_a_music_block_needs():
+    # a member to follow is enough for Join; an event with neither channel nor member isn't
+    assert _problems("member_join", [{"type": "music_join"}]) == []
+    assert any("voice channel" in p for p in _problems("schedule", [{"type": "music_join"}]))
+    assert _problems("schedule", [{"type": "music_join", "options": {"channel": "101"}}]) == []
+    assert any("Now playing" in p for p in _problems("voice_join", [{"type": "music_join", "options": {"announce": "channel"}}]))
+    assert any("search for" in p for p in _problems("voice_join", [{"type": "music_play", "options": {}}]))
+    assert any("playlist" in p for p in _problems("voice_join", [{"type": "music_play", "options": {"source": "playlist"}}]))
+    assert _problems("voice_join", [{"type": "music_play", "options": {"source": "playlist", "playlist": "Chill"}}]) == []
+
+
+# ---------- joining ----------
+
+def test_joining_remembers_the_session_and_where_now_playing_goes(storage):
+    guild, channel = guild_with_voice()
+    cog = music_cog(storage, {guild.id: guild})
+    done = asyncio.run(cog.automation_join(guild, channel, session=session(), announce_channel_id=None))
+    state = cog.guild_states[guild.id]
+    assert done == f"Joined {channel.name}" and guild.voice_client.channel is channel
+    assert state.session.automation_name == "Radio" and state.text_channel_id is None
+    # someone queueing from a text channel doesn't move the announcements of an automation's session
+    cog.remember_text_channel(state, 555)
+    assert state.text_channel_id is None
+    state.session = None
+    cog.remember_text_channel(state, 555)
+    assert state.text_channel_id == 555
+
+
+def test_joining_an_empty_channel_that_should_leave_when_empty_fails(storage):
+    guild, channel = guild_with_voice(members=())
+    cog = music_cog(storage, {guild.id: guild})
+    with pytest.raises(RuntimeError, match="Nobody is in"):
+        asyncio.run(cog.automation_join(guild, channel, session=session()))
+    asyncio.run(cog.automation_join(guild, channel, session=session(leave_when_empty=False)))  # told to stay: fine
+
+
+@pytest.mark.parametrize("when_busy, playing, listening, moves", [
+    ("never", False, False, False), ("idle", True, False, False), ("idle", False, True, True),
+    ("empty", True, True, False), ("empty", True, False, True), ("always", True, True, True),
+])
+def test_what_join_does_when_the_bot_is_in_another_channel(storage, when_busy, playing, listening, moves):
+    guild, target = guild_with_voice()
+    other = VoiceChannel(500, [human(2)] if listening else [], guild)
+    guild.voice_client = VoiceClient(other)
+    guild.voice_client.playing = playing
+    cog = music_cog(storage, {guild.id: guild})
+    cog.guild_states[guild.id] = GuildMusicState(guild_id=guild.id, queue=deque([Track(title="q", webpage_url="https://youtu.be/q")]) if playing else deque())
+    if moves:
+        asyncio.run(cog.automation_join(guild, target, session=session(), when_busy=when_busy))
+        assert guild.voice_client.channel is target
+        assert not cog.guild_states[guild.id].queue  # what played there is cleared, not carried over
+    else:
+        with pytest.raises(RuntimeError):
+            asyncio.run(cog.automation_join(guild, target, session=session(), when_busy=when_busy))
+        assert guild.voice_client.channel is other
+
+
+def test_sessions_that_stay_are_capped_across_the_whole_bot(storage):
+    guilds = {}
+    for gid in (1, 2, 3):
+        guilds[gid] = guild_with_voice(gid)
+    cog = music_cog(storage, {gid: g for gid, (g, _) in guilds.items()})
+    bot_settings.set_value(storage, "music_stay_sessions", 2)
+    for gid in (1, 2):
+        asyncio.run(cog.automation_join(guilds[gid][0], guilds[gid][1], session=session(leave_when_idle=False)))
+    with pytest.raises(RuntimeError, match="2 music sessions that stay"):
+        asyncio.run(cog.automation_join(guilds[3][0], guilds[3][1], session=session(leave_when_empty=False)))
+    # a session that leaves on its own isn't capped, and a server already staying can join again
+    asyncio.run(cog.automation_join(guilds[3][0], guilds[3][1], session=session()))
+    asyncio.run(cog.automation_join(guilds[1][0], guilds[1][1], session=session(leave_when_idle=False)))
+    with pytest.raises(ValueError):
+        bot_settings.set_value(storage, "music_stay_sessions", 9999)
+    assert bot_settings.get(storage, "music_stay_sessions") == 2
+
+
+# ---------- staying, leaving and why ----------
+
+def test_a_session_told_to_stay_skips_the_idle_and_empty_channel_leaves(storage):
+    guild, channel = guild_with_voice()
+    guild.voice_client = VoiceClient(channel)
+    cog = music_cog(storage, {guild.id: guild})
+    state = cog.guild_states.setdefault(guild.id, GuildMusicState(guild_id=guild.id))
+    state.session = session(leave_when_idle=False, leave_when_empty=False)
+
+    async def go():
+        await cog.schedule_idle_disconnect(guild.id)
+        assert state.idle_disconnect_task is None  # never even waits
+        channel.members = []
+        member = NS(id=5, bot=False, guild=guild)
+        await cog.on_voice_state_update(member, NS(channel=channel), NS(channel=None))
+        assert guild.voice_client.connected  # everyone left, it stayed
+
+    asyncio.run(go())
+
+
+def test_why_the_bot_left_and_the_session_ends_with_it(storage):
+    guild, channel = guild_with_voice()
+    cog = music_cog(storage, {guild.id: guild})
+    state = cog.guild_states.setdefault(guild.id, GuildMusicState(guild_id=guild.id))
+    state.session, state.autoplay = session(), True
+    assert asyncio.run(cog.bot_left_voice(guild, channel)) == "disconnected"  # nobody told it: someone disconnected it
+    assert state.session is None and state.autoplay is None
+    state.leave_reason = "idle"
+    assert asyncio.run(cog.bot_left_voice(guild, channel)) == "idle" and state.leave_reason is None
+
+
+def test_who_may_change_a_session_an_automation_runs(storage):
+    guild, channel = guild_with_voice()
+    cog = music_cog(storage, {guild.id: guild})
+    state = cog.guild_states.setdefault(guild.id, GuildMusicState(guild_id=guild.id))
+    member = NS(id=5, guild=guild, guild_permissions=discord.Permissions.none(), roles=[])
+    staff = NS(id=6, guild=guild, guild_permissions=discord.Permissions(manage_guild=True), roles=[])
+    cog.member_is_djadmin = lambda m: False
+    assert cog.session_refusal(member) is None  # no session: the usual rules
+    state.session = session(control="everyone")
+    assert cog.session_refusal(member) is None
+    state.session = session(control="queue")
+    assert cog.session_refusal(member, adds=True) is None and "add songs" in cog.session_refusal(member)
+    state.session = session(control="staff")
+    assert "Radio" in cog.session_refusal(member, adds=True) and cog.session_refusal(staff) is None
+    cog.member_is_djadmin = lambda m: m.id == 5
+    assert cog.session_refusal(member) is None  # the DJ admin role can always fix it
+
+
+# ---------- playing and controlling ----------
+
+def test_play_needs_the_bot_in_voice_and_puts_songs_where_asked(storage):
+    guild, channel = guild_with_voice()
+    cog = music_cog(storage, {guild.id: guild})
+    song = lambda n: Track(title=n, webpage_url=f"https://youtu.be/{n}")  # noqa: E731
+    with pytest.raises(RuntimeError, match="Join a voice channel"):
+        asyncio.run(cog.automation_play(guild, [song("a")]))
+    guild.voice_client = VoiceClient(channel)
+    assert asyncio.run(cog.automation_play(guild, [song("a")], requester="Automation: Radio")) == "Queued a"
+    state = cog.guild_states[guild.id]
+    assert state.queue[0].requested_by_name == "Automation: Radio" and cog.started == [guild.id]
+    assert asyncio.run(cog.automation_play(guild, [song("b"), song("c")], when="next")) == "Playing 2 songs next"
+    assert [t.title for t in state.queue] == ["b", "c", "a"]
+    assert asyncio.run(cog.automation_play(guild, [song("d")], when="idle")).startswith("Something is already playing")
+    guild.voice_client.playing = True
+    asyncio.run(cog.automation_play(guild, [song("e")], when="now"))
+    assert state.queue[0].title == "e" and state.skip_requested and guild.voice_client.stopped == 1
+
+
+def test_control_blocks_do_what_they_say_and_nothing_to_do_is_not_a_failure(storage):
+    guild, channel = guild_with_voice()
+    cog = music_cog(storage, {guild.id: guild})
+    cog.reset_session_volume = lambda gid: None
+    assert "isn't in a voice channel" in asyncio.run(cog.automation_control(guild, "skip"))
+    assert asyncio.run(cog.automation_control(guild, "leave")) == "The bot wasn't in a voice channel"
+    guild.voice_client = client = VoiceClient(channel)
+    assert asyncio.run(cog.automation_control(guild, "skip")) == "Nothing was playing"
+    client.playing = True
+    assert asyncio.run(cog.automation_control(guild, "pause")) == "Paused" and client.paused
+    assert asyncio.run(cog.automation_control(guild, "resume")) == "Resumed"
+    assert asyncio.run(cog.automation_control(guild, "volume", 150)) == "Volume 100%" and client.source.volume == 1.0
+    assert asyncio.run(cog.automation_control(guild, "loop", "queue")) == "Loop: queue"
+    assert asyncio.run(cog.automation_control(guild, "autoplay", "on")).startswith("Autoplay on")
+    assert cog.guild_states[guild.id].autoplay is True
+    assert asyncio.run(cog.automation_control(guild, "autoplay", "server")).endswith("server setting")
+    assert asyncio.run(cog.automation_control(guild, "leave")) == f"Left {channel.name}"
+    assert client.disconnected == 1 and cog.guild_states[guild.id].leave_reason == "told"
+
+
+def test_playlist_links_and_saved_playlists(storage):
+    assert is_playlist_link("https://www.youtube.com/playlist?list=PL123")
+    assert not is_playlist_link("https://www.youtube.com/watch?v=abc&list=PL123")  # one video in a playlist: just the video
+    assert is_playlist_link("https://soundcloud.com/someone/sets/chill") and is_playlist_link("https://x.bandcamp.com/album/y")
+    assert not is_playlist_link("https://soundcloud.com/someone/song")
+
+    guild, channel = guild_with_voice()
+    cog = music_cog(storage, {guild.id: guild})
+    owner, other = 123456789012345678, 223456789012345678
+    playlist_store.create_playlist(storage, owner, "Chill")
+    playlist_store.add_songs(storage, owner, "Chill", [{"title": "One", "webpage_url": "https://youtu.be/one", "duration": 100}])
+    playlist_store.create_playlist(storage, other, "Theirs")
+    playlist_store.add_songs(storage, other, "Theirs", [{"title": "Two", "webpage_url": "https://youtu.be/two", "duration": 100}])
+    playlist_store.set_status(storage, other, "Theirs", "private")
+    tracks, label = asyncio.run(cog.automation_tracks(guild, owner, playlist="chill"))
+    assert [t.title for t in tracks] == ["One"] and "Chill" in label
+    with pytest.raises(RuntimeError, match="private"):
+        asyncio.run(cog.automation_tracks(guild, owner, playlist=f"https://bot.example/playlists/{other}/Theirs"))
+    playlist_store.set_status(storage, other, "Theirs", "public")
+    tracks, _ = asyncio.run(cog.automation_tracks(guild, owner, playlist=f"https://bot.example/playlists/{other}/Theirs"))
+    assert [t.title for t in tracks] == ["Two"]
+
+
+# ---------- the executor ----------
+
+def test_the_join_block_follows_the_member_into_voice(storage, monkeypatch):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    voice = VoiceChannel(300, [sam], guild)
+    guild.get_channel = lambda cid: {channel.id: channel, voice.id: voice}.get(cid)
+    calls = []
+
+    class FakeMusic:
+        async def automation_join(self, guild, channel, *, session, when_busy, announce_channel_id):
+            calls.append((channel, session, when_busy, announce_channel_id))
+            return f"Joined {channel.name}"
+
+    bot.get_cog = lambda name: FakeMusic() if name == "Music" else None
+    cog = Automations(bot)
+    automation = {"id": 7, "name": "Follow", "guild_id": guild.id, "updated_by": mod.id, "rule": {}}
+
+    def run(options, *, member=sam, event_channel=channel):
+        event = build_event("member_join", guild, member=member, channel=event_channel)
+        return asyncio.run(cog.executor.perform({"type": "music_join", "options": options}, event, automation, lambda t: t))
+
+    with pytest.raises(StepError, match="isn't in one"):
+        run({})
+    sam.voice = NS(channel=voice)
+    assert run({"leave_when_idle": False, "control": "staff"}) == "Joined voice300"
+    joined, kept, busy, announce = calls[-1]
+    assert joined is voice and kept.stays and kept.control == "staff" and kept.automation_id == 7 and busy == "idle" and announce == voice.id
+    run({"announce": "none"})
+    assert calls[-1][3] is None
+    with pytest.raises(StepError, match="isn't a voice channel"):
+        run({"channel": str(channel.id)})
+    update_guild_settings(storage, guild.id, {"music_enabled": False})
+    with pytest.raises(StepError, match="turned off"):
+        run({})
+
+
+def test_a_dry_run_describes_the_music_blocks(storage):
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    cog = Automations(bot)
+    event = build_event("member_join", guild, member=sam, channel=channel)
+    automation = {"id": 1, "name": "x", "guild_id": guild.id, "updated_by": mod.id, "rule": {}}
+    describe = lambda step: cog.executor.describe(step, event, automation, lambda t: t)  # noqa: E731
+    assert describe({"type": "music_join", "options": {"leave_when_empty": False}}) == "Would join the member's voice channel, staying when everyone leaves"
+    assert describe({"type": "music_play", "options": {"query": "lofi", "when": "next"}}) == "Would play lofi (next)"
+    assert describe({"type": "music_control", "options": {"action": "stop"}}) == "Would stop the music and clear the queue"
+    assert describe({"type": "music_leave", "options": {}}) == "Would leave the voice channel"

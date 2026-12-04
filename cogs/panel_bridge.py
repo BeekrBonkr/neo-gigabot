@@ -787,6 +787,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
                 "duration": track.duration,
                 "thumbnail": track.thumbnail,
                 "requested_by": track.requested_by_name,
+                "live": bool(getattr(track, "is_live", False)),
             }
 
         queue = list(state.queue) if state else []
@@ -806,6 +807,9 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             "current": track_dict(state.current) if state else None,
             "queue_length": len(queue),
             "queue": [track_dict(t) for t in queue[:MAX_QUEUE_ITEMS_REPORTED]],
+            # an automation started this session (its name), and whether it stays in voice on its own
+            "automation": state.session.automation_name if state and getattr(state, "session", None) else None,
+            "stays": bool(state and getattr(state, "session", None) and state.session.stays),
         }
 
     async def h_music(self, request: web.Request) -> web.Response:
@@ -876,8 +880,15 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         if member.voice is None or member.voice.channel != voice_client.channel:
             return False, f"Join {voice_client.channel.name} to control the music."
 
-        refusal = self._command_refusal(guild, member, command)
+        refusal = self._command_refusal(guild, member, command) or self._session_refusal(member, adds=command in ("music play", "playlist play"))
         return not refusal, refusal
+
+    def _session_refusal(self, member: discord.Member, *, adds: bool = False) -> str:
+        """An automation's music session whose author chose who may change it
+        (cogs/music.py session_refusal), or "" when this member may."""
+        music = self.bot.get_cog("Music")
+        check = getattr(music, "session_refusal", None)
+        return (check(member, adds=adds) or "") if check is not None else ""
 
     @staticmethod
     def _can_see_voice(guild: discord.Guild, user_id: int) -> bool:
@@ -953,7 +964,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             state = getattr(music, "guild_states", {}).get(guild.id) if music else None
             if voice_client.is_playing() or voice_client.is_paused() or (state and (state.current or state.queue)):
                 return None, f"The bot is already playing music in {voice_client.channel.name}."
-        refusal = self._command_refusal(guild, member, "music join")
+        refusal = self._command_refusal(guild, member, "music join") or self._session_refusal(member)
         return (None, refusal) if refusal else (channel, "")
 
     async def _music_join(self, guild: discord.Guild, user_id: int, music: Any) -> web.Response:

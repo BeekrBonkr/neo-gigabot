@@ -320,6 +320,7 @@ WEIGHTS: dict[str, int] = {
     "run_automation": 5, "run_command": 5, "lock": 5, "unlock": 5, "slowmode": 5, "create_thread": 5,
     "move_voice": 5, "disconnect_voice": 5, "set_topic": 5,
     "find_member": 5, "find_channel": 5, "find_role": 5,  # each may read the whole member list (audit 3 F-128)
+    "music_join": 5, "music_play": 5,  # a voice connection; a lookup on YouTube and the like
     "rename_channel": 8,
     "purge": 15,
 }
@@ -675,9 +676,19 @@ def _check_node(node: dict[str, Any], raw: dict[str, Any], spec: dict[str, Any],
                      "Use Block the command, If, Stop and variables here, and a \"A command was used\" automation "
                      "(it sees blocked commands too) for the rest.", node_id)
     # A channel left empty means the event's own; some events don't happen in one (a join, a schedule).
-    if (kind_of(node_type) == "block" and node_type != "run_command" and "channel" not in have and "channel" not in wired
+    if (kind_of(node_type) == "block" and node_type not in ("run_command", "music_join") and "channel" not in have and "channel" not in wired
             and not options.get("channel") and any(f["key"] == "channel" and f["kind"] == "channel" for f in spec["fields"])):
         problems.add("Choose a channel: this event doesn't happen in one.", node_id, "channel")
+    if node_type == "music_join":
+        if not options.get("channel") and "channel" not in wired and not {"channel", "member"} & have:
+            problems.add("Choose a voice channel: this event has no voice channel or member to follow.", node_id, "channel")
+        if options.get("announce") == "channel" and not options.get("announce_channel") and "announce_channel" not in wired:
+            problems.add("Choose the channel for \"Now playing\", or pick another place for it.", node_id, "announce_channel")
+    if node_type == "music_play":
+        if options.get("source") == "playlist" and not options.get("playlist") and "playlist" not in wired:
+            problems.add("Name the playlist to play.", node_id, "playlist")
+        elif options.get("source") != "playlist" and not options.get("query") and "query" not in wired:
+            problems.add("Write what to search for, or paste a link.", node_id, "query")
     if options.get("scope") == "member" and "member" not in have:
         problems.add("This trigger has no member to keep a value for.", node_id, "scope")
     if node_type in ("send_message", "reply", "dm_member") and not (

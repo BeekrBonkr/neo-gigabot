@@ -25,6 +25,7 @@ PERMISSION_LABELS = {
     "kick_members": "Kick Members", "ban_members": "Ban Members", "mention_everyone": "Mention @everyone",
     "view_channel": "View Channel", "connect": "Connect", "move_members": "Move Members", "mute_members": "Mute Members",
     "deafen_members": "Deafen Members", "create_public_threads": "Create Public Threads", "embed_links": "Embed Links",
+    "speak": "Speak",
 }
 
 # What the person saving needs in a channel a step names (besides seeing it), by step and option (audit F-74).
@@ -35,6 +36,7 @@ CHANNEL_NEEDS: dict[str, dict[str, tuple[str, ...]]] = {
     "purge": {"channel": ("manage_messages", "read_message_history")},
     "run_command": {"channel": ("send_messages",), "reply_channel": ("send_messages",)},
     "move_voice": {"channel": ("view_channel", "connect")}, "set_topic": {"channel": ("manage_channels",)},
+    "music_join": {"channel": ("connect",), "announce_channel": ("send_messages",)},
 }
 
 

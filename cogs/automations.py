@@ -517,6 +517,8 @@ class DiscordExecutor:
             return f"Would clear the last {options['count']} messages in {channel_name()}"
         if kind in ("lock", "unlock"):
             return f"Would {kind} {channel_name()}"
+        if kind in model.MUSIC_STEPS:
+            return self._describe_music(kind, options, text)
         if kind == "run_command":
             typed = " ".join(f"{name}:{text(value)}" for name, value in step.get("args", {}).items())
             where = {"here": "the channel it happened in", "channel": "#" + (getattr(guild.get_channel(int(options["reply_channel"])), "name", "?")
@@ -525,6 +527,28 @@ class DiscordExecutor:
             run_in = f" in {channel_name()}" if options.get("channel") else ""
             return f"Would run /{options['command']} {typed}".rstrip()[:200] + f"{run_in}, its reply going to {where}"
         return f"Would {model.STEPS.get(kind, {}).get('label', kind).lower()}"
+
+    @staticmethod
+    def _describe_music(kind: str, options: dict[str, Any], text: Any) -> str:
+        if kind == "music_join":
+            stays = [] if options.get("leave_when_empty", True) else ["when everyone leaves"]
+            stays += [] if options.get("leave_when_idle", True) else ["when the queue runs out"]
+            where = f"channel {options['channel']}" if options.get("channel") else "the member's voice channel"
+            return f"Would join {where}" + (f", staying {' and '.join(stays)}" if stays else "")
+        if kind == "music_play":
+            what = (f"the playlist {options.get('playlist')}" if options.get("source") == "playlist"
+                    else str(text(options.get("query") or ""))[:200])
+            return f"Would play {what} ({dict(queue='at the end of the queue', next='next', now='now', idle='if nothing is playing').get(options.get('when'), 'at the end of the queue')})"
+        if kind == "music_control":
+            return {"skip": "Would skip the song", "pause": "Would pause the music", "resume": "Would resume the music",
+                    "stop": "Would stop the music and clear the queue", "shuffle": "Would shuffle the queue"}.get(options.get("action"), "Would skip the song")
+        if kind == "music_volume":
+            return f"Would set the music volume to {options.get('percent')}%"
+        if kind == "music_loop":
+            return f"Would set music looping to {options.get('mode')}"
+        if kind == "music_autoplay":
+            return f"Would set autoplay to {options.get('mode')} for this session"
+        return "Would leave the voice channel"
 
     def _reply_to(self, options: dict[str, Any], event: Event) -> Any:
         """Where a command's reply goes, as a coroutine taking the message's parts (None: nowhere)."""
@@ -648,6 +672,73 @@ class DiscordExecutor:
             await moderation._log_mod_action(guild, event="kick", title="👢 Automation Kick", color=embeds.warning_color,
                                              target=member, moderator=moderator, reason=reason)
         return f"Kicked {member.display_name}"
+
+    def _voice_channel(self, step: dict[str, Any], event: Event) -> Any:
+        """The voice channel a Join block names, else the one the event happened
+        in, else the one the member is in."""
+        guild, raw = event.objects["guild"], step["options"].get("channel")
+        if raw:
+            channel = guild.get_channel(int(raw))
+            if channel is None:
+                raise StepError("The voice channel doesn't exist any more.")
+        else:
+            channel = event.objects.get("channel")
+            if not hasattr(channel, "bitrate"):
+                member = event.objects.get("member")
+                channel = getattr(getattr(member, "voice", None), "channel", None)
+                if channel is None:
+                    raise StepError("No voice channel was chosen, and the member isn't in one.")
+        if not hasattr(channel, "bitrate"):
+            raise StepError(f"#{getattr(channel, 'name', channel)} isn't a voice channel.")
+        return channel
+
+    async def _music(self, step: dict[str, Any], event: Event, automation: dict[str, Any], text: Any) -> str:
+        """The music blocks, carried out by the Music cog (cogs/music.py automation_*)."""
+        kind, options, guild = step["type"], step["options"], event.objects["guild"]
+        music = self.bot.get_cog("Music")
+        if music is None or not hasattr(music, "automation_join"):
+            raise StepError("Music isn't available right now.")
+        if not get_guild_settings(self.bot.storage_path, guild.id).get("music_enabled", True):
+            raise StepError("Music is turned off in this server's settings.")
+        try:
+            if kind == "music_join":
+                from cogs.music import AutomationSession
+
+                channel = self._voice_channel(step, event)
+                announce = options.get("announce") or "voice_chat"
+                announce_id = channel.id if announce == "voice_chat" else None
+                if announce == "channel":
+                    target = guild.get_channel(int(options["announce_channel"])) if options.get("announce_channel") else None
+                    if target is None:
+                        raise StepError("The channel for \"Now playing\" doesn't exist any more.")
+                    announce_id = target.id
+                session = AutomationSession(automation_id=int(automation.get("id") or 0), automation_name=str(automation.get("name") or "an automation"),
+                                            leave_when_empty=bool(options.get("leave_when_empty", True)),
+                                            leave_when_idle=bool(options.get("leave_when_idle", True)),
+                                            control=options.get("control") if options.get("control") in model.MUSIC_CONTROL else "everyone")
+                return await music.automation_join(guild, channel, session=session, when_busy=options.get("when_busy") or "idle",
+                                                   announce_channel_id=announce_id)
+            if kind == "music_play":
+                playlist = str(options.get("playlist") or "") if options.get("source") == "playlist" else ""
+                query = "" if playlist else text(options.get("query") or "").strip()
+                if not playlist and not query:
+                    raise StepError("There was nothing to search for: the search came out empty.")
+                state = music.get_state(guild.id)
+                room = max(1, music.effective_queue_limit(guild.id) - len(state.queue))
+                tracks, _ = await music.automation_tracks(guild, int(automation["updated_by"]), query=query, playlist=playlist, room=room)
+                return await music.automation_play(guild, tracks, when=options.get("when") or "queue", shuffle=bool(options.get("shuffle")),
+                                                   requester=f"Automation: {automation.get('name') or ''}"[:100])
+            if kind == "music_control":
+                return await music.automation_control(guild, options.get("action") or "skip")
+            if kind == "music_volume":
+                return await music.automation_control(guild, "volume", int(options.get("percent") or 0))
+            if kind == "music_loop":
+                return await music.automation_control(guild, "loop", options.get("mode") or "off")
+            if kind == "music_autoplay":
+                return await music.automation_control(guild, "autoplay", options.get("mode") or "server")
+            return await music.automation_control(guild, "leave")
+        except RuntimeError as exc:
+            raise StepError(str(exc)[:300]) from exc
 
     async def perform(self, step: dict[str, Any], event: Event, automation: dict[str, Any], text: Any) -> str:
         kind, options = step["type"], step["options"]
@@ -818,6 +909,8 @@ class DiscordExecutor:
                 channel = self._channel(step, event)
                 removed = await channel.purge(limit=int(options["count"]), check=lambda m: not m.pinned, reason=reason)
                 return f"Cleared {len(removed)} messages in #{channel.name}"
+            if kind in model.MUSIC_STEPS:
+                return await self._music(step, event, automation, text)
         except discord.Forbidden as exc:
             # Some refusals are about the member, not the bot: no permission would help,
             # so the mod log isn't told to give one (audit 3 UX-58).

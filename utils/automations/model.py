@@ -58,6 +58,12 @@ COOLDOWN_SCOPES = ("none", "member", "channel", "server")
 # (Global: one value per server, shared by its automations) and member
 # (Per-member: one value per member, shared by the server's automations).
 VARIABLE_SCOPES = ("local", "server", "member")
+# Music blocks (cogs/music.py automation_join and automation_play).
+MUSIC_WHEN_BUSY = ("never", "idle", "empty", "always")
+MUSIC_CONTROL = ("everyone", "queue", "staff")
+MUSIC_ANNOUNCE = ("voice_chat", "channel", "none")
+MUSIC_WHEN = ("queue", "next", "now", "idle")
+MUSIC_STEPS = ("music_join", "music_play", "music_control", "music_volume", "music_loop", "music_autoplay", "music_leave")
 VARIABLE_KINDS = ("number", "text", "boolean")
 MAX_COOLDOWN_SECONDS = 7 * 24 * 3600
 TEXT_MATCHES = ("contains", "word", "exact", "starts", "regex")
@@ -363,6 +369,60 @@ STEPS: dict[str, dict[str, Any]] = {
                                      help="A private reply (one only whoever runs the command would see) never goes to the channel it happened in: "
                                           "it goes by DM to the member or to a channel you choose."),
                                field("reply_channel", "Reply channel", "channel", help="Only for \"A channel I choose\".")]},
+    # Music (owner decisions 2026-12-03): blocks to build a music bot from, such as
+    # "follow members into voice" or a 24/7 radio. Saving one needs Manage Server.
+    "music_join": {
+        "label": "Join a voice channel", "group": "Music", "bot": ["connect", "speak"], "editor": ["manage_guild"],
+        "help": "The bot joins (or moves to) a voice channel and remembers how this session behaves. Put it before Play.",
+        "fields": [field("channel", "Voice channel", "channel", channel_types=["voice"],
+                         help="Leave empty for the voice channel the event happened in, or else the one the member is in."),
+                   field("when_busy", "If the bot is in another voice channel", "choice", default="idle", choices=list(MUSIC_WHEN_BUSY),
+                         choice_labels={"never": "Stay there (this block fails)", "idle": "Move if nothing is playing there",
+                                        "empty": "Move if nobody is listening there", "always": "Always move"}),
+                   field("leave_when_empty", "Leave when everyone leaves", "bool", default=True,
+                         help="Off: it stays even when nobody is listening. Turning either switch off makes this an always-on session, "
+                              "and the bot allows only so many of those at once across all its servers."),
+                   field("leave_when_idle", "Leave when the queue runs out", "bool", default=True,
+                         help="On: it leaves 3 minutes after the last song. Off: it stays in the channel."),
+                   field("control", "Who can change the music", "choice", default="everyone", choices=list(MUSIC_CONTROL),
+                         choice_labels={"everyone": "Everyone (the usual music rules)", "queue": "People can only add songs",
+                                        "staff": "Only Manage Server and the DJ admin role"},
+                         help="Manage Server and the DJ admin role can always change it, and /music clear always works for them."),
+                   field("announce", "Post \"Now playing\" in", "choice", default="voice_chat", choices=list(MUSIC_ANNOUNCE),
+                         choice_labels={"voice_chat": "The voice channel's own chat", "channel": "A channel I choose", "none": "Nowhere"}),
+                   field("announce_channel", "Channel for \"Now playing\"", "channel", help="Only for \"A channel I choose\".")],
+    },
+    "music_play": {
+        "label": "Play a song, stream or playlist", "group": "Music", "bot": [], "editor": ["manage_guild"],
+        "help": "Needs the bot in a voice channel (a Join block first). Livestreams play until something skips them.",
+        "fields": [field("source", "Play", "choice", default="search", choices=["search", "playlist"],
+                         choice_labels={"search": "A search or link", "playlist": "A saved playlist"}),
+                   field("query", "Search or link", "template", max=300,
+                         help="A song name, or a YouTube, SoundCloud, Bandcamp or Vimeo link: a video, a livestream or a whole playlist."),
+                   field("playlist", "Playlist", "text", max=300,
+                         help="The name of a playlist of whoever saved this automation, or the website link of anyone's public playlist."),
+                   field("when", "When", "choice", default="queue", choices=list(MUSIC_WHEN),
+                         choice_labels={"queue": "Add to the end of the queue", "next": "Play next", "now": "Play now (skip what's playing)",
+                                        "idle": "Only if nothing is playing"}),
+                   field("shuffle", "Shuffle", "bool", default=False, help="For playlists: queue the songs in a random order.")],
+    },
+    "music_control": {
+        "label": "Control the music", "group": "Music", "bot": [], "editor": ["manage_guild"],
+        "fields": [field("action", "Do", "choice", default="skip", choices=["skip", "pause", "resume", "stop", "shuffle"],
+                         choice_labels={"skip": "Skip the song", "pause": "Pause", "resume": "Resume",
+                                        "stop": "Stop and clear the queue", "shuffle": "Shuffle the queue"})],
+    },
+    "music_volume": {"label": "Set the music volume", "group": "Music", "bot": [], "editor": ["manage_guild"],
+                     "fields": [field("percent", "Volume (%)", "number", required=True, default=50, min=0, max=100)]},
+    "music_loop": {"label": "Set music looping", "group": "Music", "bot": [], "editor": ["manage_guild"],
+                   "fields": [field("mode", "Loop", "choice", default="queue", choices=["off", "track", "queue"],
+                                    choice_labels={"off": "Off", "track": "The current song", "queue": "The whole queue"})]},
+    "music_autoplay": {"label": "Set music autoplay", "group": "Music", "bot": [], "editor": ["manage_guild"],
+                       "help": "Autoplay keeps similar songs coming when the queue runs out. This changes it for this session only.",
+                       "fields": [field("mode", "Autoplay", "choice", default="on", choices=["on", "off", "server"],
+                                        choice_labels={"on": "On", "off": "Off", "server": "As the server's music settings say"})]},
+    "music_leave": {"label": "Leave the voice channel", "group": "Music", "bot": [], "editor": ["manage_guild"],
+                    "help": "Stops the music, clears the queue and leaves.", "fields": []},
     "block_command": {"label": "Block the command", "group": "Commands", "needs": "block", "bot": [], "editor": [],
                       "fields": [field("message", "What the person sees (only them)", "template", max=500, default="You can't use this command right now.",
                                        help="Leave empty to block without a message. The rest of this automation stops here.")]},
@@ -734,6 +794,8 @@ SCRATCH_LABELS: dict[str, str] = {
     "if": "If then / else", "wait": "Wait", "wait_until": "Wait until", "run_automation": "Call automation", "fire_signal": "Broadcast",
     "set_variable": "Set variable to", "change_variable": "Change variable by", "stop": "Stop", "run_command": "Run command",
     "block_command": "Block the command",
+    "music_join": "Join voice channel", "music_play": "Play music", "music_control": "Control music", "music_volume": "Set music volume to",
+    "music_loop": "Set music loop to", "music_autoplay": "Set music autoplay to", "music_leave": "Leave voice channel",
 }
 # Choice values the editor shows with other words.
 CHOICE_LABELS: dict[str, dict[str, str]] = {
