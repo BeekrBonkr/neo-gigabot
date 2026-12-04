@@ -458,3 +458,18 @@ def test_the_music_templates_and_a_join_block_naming_a_text_channel(storage):
     assert access.voice_problems(guild, radio) == []
     text_join = model.validate_rule({"trigger": {"type": "bot_online"}, "steps": [{"type": "music_join", "options": {"channel": str(channel.id)}}]})
     assert "isn't a voice channel" in access.voice_problems(guild, text_join)[0]
+
+
+def test_the_bridge_reports_and_sets_the_cap(storage):
+    from cogs.panel_bridge import PanelBridge
+
+    guild, channel = guild_with_voice()
+    guild.name = "Guild"
+    guild.voice_client = VoiceClient(channel)
+    cog = music_cog(storage, {guild.id: guild})
+    cog.guild_states[guild.id] = GuildMusicState(guild_id=guild.id, session=session(leave_when_idle=False))
+    bridge = PanelBridge.__new__(PanelBridge)
+    bridge.bot = NS(storage_path=storage, get_cog=lambda name: cog if name == "Music" else None, get_guild=lambda gid: guild if gid == guild.id else None)
+    found = bridge._bot_settings()
+    assert found["settings"][0]["key"] == "music_stay_sessions" and found["settings"][0]["value"] == 10
+    assert found["stay_sessions"] == [{"guild_id": str(guild.id), "guild_name": "Guild", "channel": channel.name, "automation": "Radio"}]

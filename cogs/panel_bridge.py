@@ -37,6 +37,7 @@ from aiohttp import web
 from discord import app_commands
 from discord.ext import commands
 
+from utils import bot_settings
 from utils import site_access
 from utils.bridge_automations import AutomationRoutes
 from utils.bridge_forms import FormsRoutes
@@ -357,6 +358,8 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         r.add_post("/v1/guilds/{guild_id}/leave", self.h_guild_leave)
         r.add_post("/v1/guilds/{guild_id}/invite", self.h_guild_invite)
         r.add_get("/v1/defaults", self.h_defaults_get)
+        r.add_get("/v1/bot-settings", self.h_bot_settings_get)
+        r.add_put("/v1/bot-settings", self.h_bot_settings_put)
         r.add_put("/v1/defaults", self.h_defaults_put)
         r.add_get("/v1/music", self.h_music)
         r.add_get("/v1/users/{user_id}/guilds", self.h_user_guilds)
@@ -765,6 +768,35 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         clear_settings_caches()
         log.info("Panel updated the default settings template")
         return web.json_response({"before": before, "settings": get_default_settings(self.storage)})
+
+    def _bot_settings(self) -> dict[str, Any]:
+        """Settings for the whole bot (utils/bot_settings.py), with the music
+        sessions that stay in voice right now, which the first of them caps."""
+        music = self.bot.get_cog("Music")
+        staying = []
+        for guild_id, state in (getattr(music, "guild_states", {}) or {}).items():
+            session = getattr(state, "session", None)
+            guild = self.bot.get_guild(guild_id)
+            voice_client = getattr(guild, "voice_client", None)
+            if session is None or not session.stays or voice_client is None or not voice_client.is_connected():
+                continue
+            staying.append({"guild_id": str(guild_id), "guild_name": guild.name, "channel": getattr(voice_client.channel, "name", None),
+                            "automation": session.automation_name})
+        return {"settings": bot_settings.all_settings(self.storage), "stay_sessions": staying}
+
+    async def h_bot_settings_get(self, request: web.Request) -> web.Response:
+        return web.json_response(self._bot_settings())
+
+    async def h_bot_settings_put(self, request: web.Request) -> web.Response:
+        body = await self._json(request)
+        key, value = str(body.get("key", "")), body.get("value")
+        before = {s["key"]: s["value"] for s in bot_settings.all_settings(self.storage)}.get(key)
+        try:
+            bot_settings.set_value(self.storage, key, value)
+        except ValueError as exc:
+            raise BridgeError(400, str(exc)) from exc
+        log.info("Panel set the bot setting %s to %s", key, value)
+        return web.json_response({"before": before, **self._bot_settings()})
 
     def _music_session(self, guild: discord.Guild) -> dict[str, Any] | None:
         """The guild's live voice session as plain data, or None if the bot
