@@ -1478,7 +1478,8 @@ class Automations(commands.Cog):
         role="The role the template asks for.", text="The word or phrase the template looks for.", message="What the bot should say.",
     )
     @app_commands.checks.has_permissions(manage_guild=True)
-    async def new(self, interaction: discord.Interaction, template: str, name: str | None = None, channel: discord.TextChannel | None = None,
+    async def new(self, interaction: discord.Interaction, template: str, name: str | None = None,
+                  channel: discord.TextChannel | discord.VoiceChannel | discord.StageChannel | None = None,
                   role: discord.Role | None = None, text: app_commands.Range[str, 1, 500] | None = None,
                   message: app_commands.Range[str, 1, 2000] | None = None) -> None:
         guild, member = interaction.guild, interaction.user

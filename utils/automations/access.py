@@ -94,6 +94,21 @@ def editor_problems(guild: Any, member: Any, rule: dict[str, Any]) -> list[str]:
         elif not is_owner and role >= member.top_role:
             problems.append(f"{role.name} is at or above your own highest role.")
     problems += elevated_problems(guild, rule)
+    problems += voice_problems(guild, rule)
+    return problems
+
+
+def voice_problems(guild: Any, rule: dict[str, Any]) -> list[str]:
+    """A music Join block names a channel that isn't a voice channel (for anyone saving it)."""
+    problems: list[str] = []
+    for step in model.blocks(rule):
+        if step["type"] != "music_join":
+            continue
+        channel = _find_channel(guild, step.get("options", {}).get("channel"))
+        if channel is not None and not hasattr(channel, "bitrate"):
+            problem = f"#{getattr(channel, 'name', channel.id)} isn't a voice channel: the bot can only play music in one."
+            if problem not in problems:
+                problems.append(problem)
     return problems
 
 

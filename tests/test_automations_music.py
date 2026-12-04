@@ -442,3 +442,19 @@ def test_the_player_says_when_a_song_starts_and_when_the_queue_runs_out(monkeypa
     monkeypatch.setattr(music_module.hooks, "music_queue_ended", lambda bot, guild, channel: events.append(("end",)))
     _run([0, 0], [_track("a"), _track("b")])
     assert events == [("start", "a"), ("start", "b"), ("end",)]
+
+
+def test_the_music_templates_and_a_join_block_naming_a_text_channel(storage):
+    from utils.automations import templates
+
+    music = {t["key"] for t in templates.TEMPLATES if t["category"] == "Music"}
+    assert music == {"follow-into-voice", "radio-24-7", "rejoin-voice"}
+    radio = model.validate_rule(templates.fill("radio-24-7", {"channel": "300", "text": "https://www.youtube.com/@LofiGirl/live"}))
+    join = next(step for step in model.blocks(radio) if step["type"] == "music_join")
+    assert join["options"]["leave_when_empty"] is False and join["options"]["control"] == "staff"
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    voice = VoiceChannel(300, [], guild)
+    guild.get_channel = lambda cid: {channel.id: channel, voice.id: voice}.get(cid)
+    assert access.voice_problems(guild, radio) == []
+    text_join = model.validate_rule({"trigger": {"type": "bot_online"}, "steps": [{"type": "music_join", "options": {"channel": str(channel.id)}}]})
+    assert "isn't a voice channel" in access.voice_problems(guild, text_join)[0]

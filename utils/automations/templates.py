@@ -11,7 +11,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-CATEGORIES = ("Welcome", "Roles", "Moderation", "Engagement", "Utility", "Commands", "Fun")
+CATEGORIES = ("Welcome", "Roles", "Moderation", "Engagement", "Utility", "Commands", "Music", "Fun")
 SLOTS = ("channel", "role", "text", "message")
 
 
@@ -249,7 +249,43 @@ TEMPLATES: list[dict[str, Any]] = [
         "ask": [],
     },
 ]
-_BY_KEY ={template["key"]: template for template in TEMPLATES}
+# Music (owner decision 2026-12-03): building blocks for a music bot, not a feature of its own.
+_ALWAYS_ON = {"leave_when_empty": False, "leave_when_idle": False, "control": "staff", "announce": "none"}
+TEMPLATES += [
+    {
+        "key": "follow-into-voice", "name": "Play music when someone joins voice", "category": "Music",
+        "description": "When a member joins a voice channel, the bot follows them in and plays what you choose. "
+                       "It leaves when everyone has gone, and picks people up again after it restarts.",
+        "rule": {"trigger": {"type": "voice_join", "options": {"channel": "", "startup": True}},
+                 "steps": [{"type": "music_join", "options": {"when_busy": "idle"}},
+                           {"type": "music_play", "options": {"query": "", "when": "idle"}}]},
+        "ask": [{"slot": "text", "label": "What to play (a search, a link or a livestream)", "path": ["steps", 1, "options", "query"]},
+                {"slot": "channel", "label": "Only this voice channel", "path": ["trigger", "options", "channel"], "optional": True}],
+    },
+    {
+        "key": "radio-24-7", "name": "24/7 radio in a voice channel", "category": "Music",
+        "description": "Whenever the bot comes online it joins your voice channel and plays a livestream or a looping playlist, "
+                       "and never leaves on its own. Only staff can change it. Add \"Rejoin voice when disconnected\" to bring it back after a kick.",
+        "rule": {"trigger": {"type": "bot_online"},
+                 "steps": [{"type": "music_join", "options": {"channel": "", "when_busy": "always", **_ALWAYS_ON}},
+                           {"type": "music_loop", "options": {"mode": "queue"}},
+                           {"type": "music_play", "options": {"query": "", "when": "idle"}}]},
+        "ask": [{"slot": "channel", "label": "Voice channel for the radio", "path": ["steps", 0, "options", "channel"]},
+                {"slot": "text", "label": "What to play (a livestream or playlist link works best)", "path": ["steps", 2, "options", "query"]}],
+    },
+    {
+        "key": "rejoin-voice", "name": "Rejoin voice when disconnected", "category": "Music",
+        "description": "If someone disconnects the bot from voice, it comes back after 30 seconds and starts playing again. "
+                       "Pairs with the 24/7 radio.",
+        "rule": {"trigger": {"type": "music_left", "options": {"reason": "disconnected"}},
+                 "steps": [{"type": "wait", "options": {"seconds": 30}},
+                           {"type": "music_join", "options": {"channel": "", "when_busy": "never", **_ALWAYS_ON}},
+                           {"type": "music_loop", "options": {"mode": "queue"}},
+                           {"type": "music_play", "options": {"query": "", "when": "idle"}}]},
+        "ask": [{"slot": "text", "label": "What to play once it's back", "path": ["steps", 3, "options", "query"]}],
+    },
+]
+_BY_KEY = {template["key"]: template for template in TEMPLATES}
 
 
 class TemplateError(ValueError):
