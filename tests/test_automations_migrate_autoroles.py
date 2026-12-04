@@ -72,7 +72,7 @@ def test_more_roles_than_steps_are_split_and_names_never_clash(storage):
     result = mig.migrate_guild(storage, server())
     names = [store.get(storage, GUILD, i)["name"] for i in result["created_ids"]]
     sizes = [len(graph.flow_order(store.get(storage, GUILD, i)["rule"])) for i in result["created_ids"]]
-    assert names == ["Auto roles (from /autorole) 2", "Auto roles (from /autorole) 3"] and sizes == [25, 7]
+    assert names == ["Auto roles (from /autorole) 2", "Auto roles (from /autorole) 3"] and sizes == [16, 16]
 
 
 def test_roles_an_existing_join_automation_already_gives_are_not_doubled(storage):

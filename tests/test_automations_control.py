@@ -57,7 +57,7 @@ def test_a_comment_is_kept_and_never_runs(storage):
     cleaned, problems = graph.check(rule)
     assert problems == [] and cleaned["nodes"][0] == {"id": "n", "type": "comment", "options": {
         "text": "Greets people; ask Sam before changing", "color": "yellow", "w": 280, "h": 200}}
-    assert graph.weight(cleaned) == 3 and graph.category_of("comment") == "Control"
+    assert graph.weight(cleaned) == 6 and graph.category_of("comment") == "Control"
     store.save(storage, 1, "Noted", rule, 5)
     asyncio.run(engine.process(event()))
     assert executor.done == [("send_message", "hi")]

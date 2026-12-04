@@ -30,18 +30,18 @@ def test_a_server_keeps_up_to_five_automations_drafts_included(storage):
 
 def test_nodes_have_weights_and_publishing_is_refused_over_the_cap(storage):
     nodes = model.catalog()["nodes"]
-    assert nodes["member_join"]["weight"] == 0 and nodes["has_role"]["weight"] == 1 and nodes["and"]["weight"] == 1
-    assert nodes["send_message"]["weight"] == 3 and nodes["wait"]["weight"] == 2 and nodes["run_command"]["weight"] == 5
-    assert nodes["rename_channel"]["weight"] == 8 and nodes["purge"]["weight"] == 15
-    heavy = rule(steps=[{"type": "purge", "options": {"count": 5}}] * 7)
-    assert graph.weight(heavy) == 105
+    assert nodes["member_join"]["weight"] == 0 and nodes["has_role"]["weight"] == 2 and nodes["and"]["weight"] == 2
+    assert nodes["send_message"]["weight"] == 6 and nodes["wait"]["weight"] == 4 and nodes["run_command"]["weight"] == 10
+    assert nodes["rename_channel"]["weight"] == 16 and nodes["purge"]["weight"] == 30
+    heavy = rule(steps=[{"type": "purge", "options": {"count": 5}}] * 4)
+    assert graph.weight(heavy) == 120
     _cleaned, problems = graph.check(heavy)
-    assert any(p["field"] == "weight" and p["level"] == "error" and "105" in p["message"] for p in problems)
+    assert any(p["field"] == "weight" and p["level"] == "error" and "120" in p["message"] for p in problems)
     with pytest.raises(model.RuleError) as caught:
         model.validate_rule(heavy)
     assert caught.value.where == "weight"
     draft = store.save_draft(storage, 1, "Heavy", heavy, 5)  # a draft may go over
-    assert graph.weight(draft["draft"]) == 105
+    assert graph.weight(draft["draft"]) == 120
 
 
 def test_a_run_over_its_evaluations_pauses_the_automation(storage, monkeypatch):

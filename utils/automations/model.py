@@ -43,7 +43,7 @@ LIMITS: dict[str, int] = {
     "evaluations_per_minute_guild": 1500,  # all automations of one server together; going over fails the run
     "condition_evaluations_per_minute_guild": 6000,  # "Only if" work that didn't pass, on its own count (audit 3 F-124)
     "guild_busy_ms_per_minute": 500,  # bot-wide guard: a server over this share of the bot's time has its runs skipped
-    "steps_per_automation": 25,     # only for splitting migrated /autorole automations
+    "steps_per_automation": 16,     # only for splitting migrated /autorole automations: 16 Give a role blocks (6 each) stay under the weight cap
     "chain_depth": 5,
     "runs_per_minute": 30,          # per automation, for runs the bot caused; going over pauses it (a loop)
     "runs_per_member_minute": 5,    # per automation and member, for runs a member caused; more are dropped quietly

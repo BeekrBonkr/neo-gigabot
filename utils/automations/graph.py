@@ -317,18 +317,19 @@ def category_of(node_type: str) -> str:
     return CATEGORY_OF_GROUP.get(group, "Sensing" if kind == "reporter" else "Actions")
 
 
-# How heavy each node is (the plan's numbers): an automation's nodes may weigh
-# up to LIMITS["weight_per_automation"] together. Not listed: 1 for values and
-# conditions, 3 for a block that acts on Discord.
+# How heavy each node is: an automation's nodes may weigh up to
+# LIMITS["weight_per_automation"] together. Not listed: 2 for values and
+# conditions, 6 for a block that acts on Discord. (Owner decision 2026-12-03:
+# every weight doubled from the plan's numbers, the cap stayed at 100.)
 WEIGHTS: dict[str, int] = {
-    "if": 1, "block_command": 1,
-    "wait": 2, "wait_until": 2, "fire_signal": 2, "stop": 2, "set_variable": 2, "change_variable": 2,
-    "run_automation": 5, "run_command": 5, "lock": 5, "unlock": 5, "slowmode": 5, "create_thread": 5,
-    "move_voice": 5, "disconnect_voice": 5, "set_topic": 5,
-    "find_member": 5, "find_channel": 5, "find_role": 5,  # each may read the whole member list (audit 3 F-128)
-    "music_join": 5, "music_play": 5,  # a voice connection; a lookup on YouTube and the like
-    "rename_channel": 8,
-    "purge": 15,
+    "if": 2, "block_command": 2,
+    "wait": 4, "wait_until": 4, "fire_signal": 4, "stop": 4, "set_variable": 4, "change_variable": 4,
+    "run_automation": 10, "run_command": 10, "lock": 10, "unlock": 10, "slowmode": 10, "create_thread": 10,
+    "move_voice": 10, "disconnect_voice": 10, "set_topic": 10,
+    "find_member": 10, "find_channel": 10, "find_role": 10,  # each may read the whole member list (audit 3 F-128)
+    "music_join": 10, "music_play": 10,  # a voice connection; a lookup on YouTube and the like
+    "rename_channel": 16,
+    "purge": 30,
 }
 
 
@@ -337,7 +338,7 @@ def weight_of(node_type: str) -> int:
         return 0
     if node_type in WEIGHTS:
         return WEIGHTS[node_type]
-    return 3 if kind_of(node_type) == "block" else 1
+    return 6 if kind_of(node_type) == "block" else 2
 
 
 def weight(rule: Any) -> int:

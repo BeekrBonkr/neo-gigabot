@@ -113,7 +113,7 @@ def test_the_music_blocks_need_manage_server_to_save(storage):
     mod.roles[-1].permissions = discord.Permissions(manage_roles=True)
     assert "Manage Server" in access.editor_problems(guild, mod, rule)[0]
     assert set(model.MUSIC_STEPS) <= set(model.STEPS) and all(model.STEPS[k]["editor"] == ["manage_guild"] for k in model.MUSIC_STEPS)
-    assert graph.weight_of("music_join") == 5 and graph.weight_of("music_play") == 5 and graph.weight_of("music_volume") == 3
+    assert graph.weight_of("music_join") == 10 and graph.weight_of("music_play") == 10 and graph.weight_of("music_volume") == 6
 
 
 def _problems(trigger, steps):

@@ -128,7 +128,7 @@ def test_publishing_checks_the_graph_itself(storage):
         if status == 200:  # the bad wire is dropped, never kept
             saved = store.get(w.storage, GUILD, reply["id"])
             assert all(link["toPort"] != "role" for link in saved["rule"]["links"]) and "weight" not in saved["rule"]
-        # too heavy: 34 blocks of weight 3
+        # too heavy: 34 blocks of weight 6
         heavy = {"v": 2, "trigger": {"type": "member_join", "options": {}},
                  "nodes": [{"id": f"n{i}", "type": "add_role", "options": {"role": "2"}} for i in range(34)],
                  "links": [{"from": "trigger" if i == 0 else f"n{i - 1}", "port": "next", "to": f"n{i}", "toPort": "in"} for i in range(34)], "weight": 1}
