@@ -110,6 +110,35 @@ def command_used(bot: Any, interaction: Any, command: Any, error: str | None = N
         dispatch("automation_command", interaction, command, error, error_text)
 
 
+def _music(bot: Any, kind: str, guild: Any, **kwargs: Any) -> None:
+    """The music player can be running inside the task of the automation step
+    that started it, so RUNNING can't say whose these are. They never count as
+    the bot's own (automations see them without "bot actions"), but always one
+    level deep, so an automation that keeps refilling its own queue counts as a
+    loop and is paused instead of spinning."""
+    dispatch = getattr(bot, "dispatch", None)
+    if dispatch is not None and guild is not None:
+        dispatch("automation_hook", kind, guild, by_bot=False, depth=1, **kwargs)
+
+
+def music_track_started(bot: Any, guild: Any, channel: Any, track: Any) -> None:
+    requester_id = getattr(track, "requested_by_id", None)
+    member = guild.get_member(int(requester_id)) if requester_id and hasattr(guild, "get_member") else None
+    _music(bot, "music_track_started", guild, member=member, channel=channel,
+           values={"track.title": _plain(getattr(track, "title", "")), "track.link": str(getattr(track, "webpage_url", "") or ""),
+                   "track.requester": _plain(getattr(track, "requested_by_name", "") or ""),
+                   "track.live": "yes" if getattr(track, "is_live", False) else "no"},
+           facts={"track_live": bool(getattr(track, "is_live", False))})
+
+
+def music_queue_ended(bot: Any, guild: Any, channel: Any) -> None:
+    _music(bot, "music_queue_ended", guild, channel=channel)
+
+
+def music_left(bot: Any, guild: Any, channel: Any, reason: str) -> None:
+    _music(bot, "music_left", guild, channel=channel, values={"music.reason": reason}, facts={"music_reason": reason})
+
+
 def suggestion_posted(bot: Any, guild: Any, member: Any, channel: Any, suggestion: dict[str, Any], link: str) -> None:
     _send(bot, "suggestion_posted", guild, member=member, channel=channel,
           values={"suggestion.text": _plain(suggestion.get("text")), "suggestion.number": str(suggestion.get("number")), "suggestion.link": link})

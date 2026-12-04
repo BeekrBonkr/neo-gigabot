@@ -74,6 +74,13 @@ CATALOG: dict[str, list[tuple[str, str, str]]] = {
         ("suggestion.link", "Link to the posted suggestion", "https://discord.com/channels/1/2/3"),
     ],
     "voice": [("voice.before", "The voice channel they left", "Lounge")],
+    "track": [
+        ("track.title", "The song's title", "lofi hip hop radio"),
+        ("track.link", "Link to the song", "https://www.youtube.com/watch?v=jfKfPfyJRdk"),
+        ("track.requester", "Who asked for it (a member's name, an automation or Autoplay)", "Sam"),
+        ("track.live", "yes for a livestream, no otherwise", "no"),
+    ],
+    "music": [("music.reason", "Why the bot left: disconnected, empty, idle or told", "disconnected")],
     "signal": [
         ("signal.name", "The signal's name", "raid-suspected"),
         ("signal.value", "The value sent with the signal", "3"),

@@ -81,7 +81,20 @@ def role(value: Any, now: datetime) -> dict[str, Any]:
     }
 
 
-READERS = {"member": member, "channel": channel, "message": message, "server": server, "role": role}
+def music(value: Any, now: datetime) -> dict[str, Any]:
+    """The server's voice connection as Discord knows it; the bot adds what is
+    playing and queued from the music cog (cogs/automations.py DiscordExecutor.info)."""
+    voice = getattr(value, "voice_client", None)
+    connected = voice is not None and bool(getattr(voice, "is_connected", lambda: False)())
+    where = getattr(voice, "channel", None) if connected else None
+    return {
+        "in_voice": connected, "playing": connected and bool(voice.is_playing()), "paused": connected and bool(voice.is_paused()),
+        "title": "", "link": "", "live": False, "requested_by": "", "queue_length": 0.0, "voice_channel": where,
+        "listeners": float(sum(1 for m in getattr(where, "members", []) or [] if not getattr(m, "bot", False))), "by_automation": False,
+    }
+
+
+READERS = {"member": member, "channel": channel, "message": message, "server": server, "role": role, "music": music}
 
 
 def info(kind: str, value: Any, now: datetime) -> dict[str, Any]:

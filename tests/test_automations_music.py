@@ -357,3 +357,88 @@ def test_a_dry_run_describes_the_music_blocks(storage):
     assert describe({"type": "music_play", "options": {"query": "lofi", "when": "next"}}) == "Would play lofi (next)"
     assert describe({"type": "music_control", "options": {"action": "stop"}}) == "Would stop the music and clear the queue"
     assert describe({"type": "music_leave", "options": {}}) == "Would leave the voice channel"
+
+
+# ---------- events ----------
+
+def test_music_events_are_never_the_bots_own_but_count_one_level_deep():
+    sent = []
+    bot = NS(dispatch=lambda *args, **kwargs: sent.append((args, kwargs)))
+    guild = NS(id=1, get_member=lambda mid: NS(id=mid, roles=[]) if mid == 5 else None)
+    from utils.automations import hooks
+
+    hooks.music_track_started(bot, guild, "vc", Track(title="Song *x*", webpage_url="https://youtu.be/s", requested_by_id=5, requested_by_name="Sam"))
+    hooks.music_queue_ended(bot, guild, "vc")
+    hooks.music_left(bot, guild, "vc", "idle")
+    kinds = [args[1] for args, _ in sent]
+    assert kinds == ["music_track_started", "music_queue_ended", "music_left"]
+    assert all(kwargs["by_bot"] is False and kwargs["depth"] == 1 for _, kwargs in sent)
+    started = sent[0][1]
+    assert started["member"].id == 5 and started["values"]["track.title"] == "Song \\*x\\*" and started["values"]["track.live"] == "no"
+    assert sent[2][1]["facts"] == {"music_reason": "idle"}
+
+
+def test_the_leave_reason_and_startup_filters():
+    from utils.automations.engine import Event, trigger_matches
+
+    def event(kind, **facts):
+        return Event(guild_id=1, type=kind, facts=facts, values={}, objects={}, by_bot=False, summary="")
+
+    left = {"trigger": {"type": "music_left", "options": {"reason": "disconnected"}}}
+    assert trigger_matches(left, event("music_left", music_reason="disconnected"))
+    assert not trigger_matches(left, event("music_left", music_reason="idle"))
+    assert trigger_matches({"trigger": {"type": "music_left", "options": {"reason": "any"}}}, event("music_left", music_reason="idle"))
+    joins = {"trigger": {"type": "voice_join", "options": {}}}
+    assert trigger_matches(joins, event("voice_join")) and not trigger_matches(joins, event("voice_join", startup=True))
+    assert trigger_matches({"trigger": {"type": "voice_join", "options": {"startup": True}}}, event("voice_join", startup=True))
+
+
+def test_coming_online_tells_the_servers_that_listen(storage, monkeypatch):
+    from utils.automations import store
+
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    voice = VoiceChannel(300, [sam, NS(id=998, bot=True)], guild)
+    guild.voice_channels, guild.stage_channels = [voice], []
+    bot.guilds = [guild]
+    sam.voice = NS(channel=voice)
+    cog = Automations(bot)
+    sent = []
+    monkeypatch.setattr(cog.engine, "dispatch", lambda event: sent.append(event))
+    store.save(storage, guild.id, "Radio", {"trigger": {"type": "bot_online"}, "steps": [{"type": "music_join", "options": {"channel": "300"}}]}, mod.id)
+    assert asyncio.run(cog.came_online(delay=0)) == 1 and [e.type for e in sent] == ["bot_online"]  # no voice-join automation asked
+    store.save(storage, guild.id, "Follow", {"trigger": {"type": "voice_join", "options": {"startup": True}}, "steps": [{"type": "music_join"}]}, mod.id)
+    assert asyncio.run(cog.came_online(delay=0)) == 0  # not twice within five minutes
+    cog._online_at = -1e9
+    sent.clear()
+    assert asyncio.run(cog.came_online(delay=0)) == 2
+    assert [e.type for e in sent] == ["bot_online", "voice_join"] and sent[1].facts["startup"] and sent[1].objects["member"] is sam
+
+
+def test_the_music_info_block_reads_the_voice_connection_and_the_queue(storage):
+    from utils.automations import sensing
+
+    guild, channel = guild_with_voice(members=(human(1), human(2), NS(id=999, bot=True)))
+    assert sensing.music(guild, None)["in_voice"] is False
+    guild.voice_client = VoiceClient(channel)
+    guild.voice_client.playing = True
+    seen = sensing.music(guild, None)
+    assert seen["in_voice"] and seen["playing"] and seen["voice_channel"] is channel and seen["listeners"] == 2.0
+    cog = music_cog(storage, {guild.id: guild})
+    state = cog.guild_states.setdefault(guild.id, GuildMusicState(guild_id=guild.id))
+    state.current = Track(title="Radio", webpage_url="https://youtu.be/r", is_live=True, requested_by_name="Automation: Radio")
+    state.queue.append(Track(title="next", webpage_url="https://youtu.be/n"))
+    state.session = session()
+    assert cog.automation_info(guild) == {"title": "Radio", "link": "https://youtu.be/r", "live": True, "queue_length": 1.0,
+                                          "by_automation": True, "requested_by": "Automation: Radio"}
+    assert "music_info" in graph.INFO and graph.category_of("music_info") == "Sensing"
+
+
+def test_the_player_says_when_a_song_starts_and_when_the_queue_runs_out(monkeypatch):
+    from tests.test_music_player import _run, _track
+    import cogs.music as music_module
+
+    events = []
+    monkeypatch.setattr(music_module.hooks, "music_track_started", lambda bot, guild, channel, track: events.append(("start", track.title)))
+    monkeypatch.setattr(music_module.hooks, "music_queue_ended", lambda bot, guild, channel: events.append(("end",)))
+    _run([0, 0], [_track("a"), _track("b")])
+    assert events == [("start", "a"), ("start", "b"), ("end",)]

@@ -17,6 +17,7 @@ from discord.ext import commands
 
 from utils.numbers import is_digits
 from utils import bot_settings
+from utils.automations import hooks
 from utils import playlists as playlist_store
 from utils.playlists import PlaylistError
 from utils.user_app import home_guild
@@ -246,6 +247,8 @@ class Track:
     # A livestream: no length, can't be seeked, and plays until someone skips
     # it (the player picks it up again with a fresh link when YouTube's runs out).
     is_live: bool = False
+    # Set when the player picks a livestream up again: not announced as a new song.
+    picked_up: bool = False
 
     @property
     def duration_label(self) -> str:
@@ -1541,6 +1544,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
                     if state.queue:
                         continue  # someone queued a song while autoplay was looking
                     if related is None:
+                        hooks.music_queue_ended(self.bot, guild, getattr(voice_client, "channel", None))
                         await self.schedule_idle_disconnect(guild_id)
                         return
                     state.queue.append(related)
@@ -1551,9 +1555,10 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
 
                 track = state.queue.popleft()
                 state.current = track
-                # A seek replays the same track from a new position.
+                # A seek replays the same track from a new position; a livestream picked up again carries on.
                 start_at, track.start_at = track.start_at, 0.0
-                resumed = start_at > 0
+                resumed = start_at > 0 or track.picked_up
+                track.picked_up = False
 
                 text_channel = self.bot.get_channel(state.text_channel_id) if state.text_channel_id else None
 
@@ -1623,6 +1628,9 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
                             exc,
                         )
 
+                if not resumed:
+                    hooks.music_track_started(self.bot, guild, getattr(voice_client, "channel", None), track)
+
                 await finished.wait()
 
                 finished_track = state.current
@@ -1678,6 +1686,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
                     finished_track.stream_url = None
                     finished_track.stream_url_fetched_at = None
                     finished_track.playback_attempts = 0
+                    finished_track.picked_up = True
                     state.queue.appendleft(finished_track)
                     state.skip_requested = False
                     if guild.voice_client is None or not guild.voice_client.is_connected():
@@ -1804,11 +1813,13 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
         any) is over. Returns why it left (LEAVE_REASONS)."""
         state = self.guild_states.get(guild.id)
         if state is None:
+            hooks.music_left(self.bot, guild, channel, "disconnected")
             return "disconnected"
         reason = state.leave_reason or "disconnected"
         state.leave_reason = None
         state.session = None
         state.autoplay = None
+        hooks.music_left(self.bot, guild, channel, reason)
         return reason
 
     def stop_playback_task(self, guild_id: int) -> None:

@@ -44,7 +44,7 @@ def test_a_livestream_that_stops_after_playing_a_while_is_picked_up_again(monkey
     h = _run([0, 0], [_live()], setup)
     # played, its link ran out, played again with a fresh link, then the stream was over
     assert h.create_source_calls == ["https://cdn/x", None, "ended"]
-    assert len(h.voice.played) == 2 and h.embeds.sent == ["Now Playing", "Now Playing"]
+    assert len(h.voice.played) == 2 and h.embeds.sent == ["Now Playing"]  # picked up again, not announced as a new song
     assert not h.state.queue
 
 

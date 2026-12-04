@@ -181,6 +181,12 @@ INFO: dict[str, dict[str, Any]] = {
         ("name", "text", "Name"), ("id", "text", "ID"), ("mention", "text", "Mention"), ("member_count", "number", "Members"),
         ("color", "text", "Color")]),
     "find_member": _find("member"), "find_channel": _find("channel"), "find_role": _find("role"),
+    # Reads the music cog's state too (cogs/automations.py DiscordExecutor.info).
+    "music_info": {**_info("music", "Music", None, "What the bot is playing in this server's voice right now.", [
+        ("in_voice", "boolean", "Is in voice"), ("playing", "boolean", "Is playing"), ("paused", "boolean", "Is paused"),
+        ("title", "text", "Song title"), ("link", "text", "Song link"), ("live", "boolean", "Is a livestream"),
+        ("requested_by", "text", "Asked for by"), ("queue_length", "number", "Songs queued"), ("voice_channel", "channel", "Voice channel"),
+        ("listeners", "number", "People listening"), ("by_automation", "boolean", "Started by an automation")]), "reads": "music"},
 }
 OPERATORS.update(INFO)
 

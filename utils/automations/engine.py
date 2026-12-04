@@ -122,6 +122,10 @@ def trigger_matches(rule: dict[str, Any], event: Event) -> bool:
         return False
     if event.type.startswith("voice_") and options.get("channel") and str(options["channel"]) != str(facts.get("channel_id")):
         return False
+    if facts.get("startup") and not options.get("startup"):
+        return False  # a member already in voice when the bot came online: only for automations that asked
+    if event.type == "music_left" and options.get("reason") not in (None, "", "any") and options["reason"] != facts.get("music_reason"):
+        return False
     if event.type.startswith("command_"):
         if options.get("command") and not command_matches(options["command"], str(facts.get("command_name", ""))):
             return False

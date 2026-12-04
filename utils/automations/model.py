@@ -63,6 +63,7 @@ MUSIC_WHEN_BUSY = ("never", "idle", "empty", "always")
 MUSIC_CONTROL = ("everyone", "queue", "staff")
 MUSIC_ANNOUNCE = ("voice_chat", "channel", "none")
 MUSIC_WHEN = ("queue", "next", "now", "idle")
+MUSIC_LEAVE_REASONS = ("disconnected", "empty", "idle", "told")
 MUSIC_STEPS = ("music_join", "music_play", "music_control", "music_volume", "music_loop", "music_autoplay", "music_leave")
 VARIABLE_KINDS = ("number", "text", "boolean")
 MAX_COOLDOWN_SECONDS = 7 * 24 * 3600
@@ -137,7 +138,10 @@ TRIGGERS: dict[str, dict[str, Any]] = {
     "boost_stop": {"label": "A member stops boosting", "group": "Members", "provides": ["member"], "fields": []},
     "nickname_changed": {"label": "A member changes nickname", "group": "Members", "provides": ["member", "nickname"], "fields": []},
     "voice_join": {"label": "A member joins a voice channel", "group": "Voice", "provides": ["member", "channel"],
-                   "fields": [field("channel", "Only this voice channel (optional)", "channel")]},
+                   "fields": [field("channel", "Only this voice channel (optional)", "channel", channel_types=["voice"]),
+                              field("startup", "Also run for people already in voice when the bot comes online", "bool", default=False,
+                                    help="After the bot restarts, it runs once for each member already in a voice channel (up to 50 per server), "
+                                         "so a \"follow members into voice\" automation picks them up again.")]},
     "voice_leave": {"label": "A member leaves a voice channel", "group": "Voice", "provides": ["member", "channel"],
                     "fields": [field("channel", "Only this voice channel (optional)", "channel")]},
     "voice_move": {"label": "A member moves to another voice channel", "group": "Voice", "provides": ["member", "channel", "voice"],
@@ -189,6 +193,21 @@ TRIGGERS: dict[str, dict[str, Any]] = {
     "channel_created": {"label": "A channel is created", "group": "Channels", "provides": ["channel"], "fields": []},
     "channel_deleted": {"label": "A channel is deleted", "group": "Channels", "provides": ["channel"], "fields": [],
                         "help": "The channel is gone: steps can read its name, but can't post in it."},
+    # Music and the bot itself (owner decisions 2026-12-03). The player sets these off,
+    # so they run without "bot actions"; they count one level deep, so an automation
+    # that keeps refilling its own queue can't spin (utils/automations/hooks.py music).
+    "music_track_started": {"label": "A song starts playing", "group": "Music", "provides": ["member", "channel", "track"], "fields": [],
+                            "help": "The channel is the voice channel; the member is whoever asked for the song, if a person did."},
+    "music_queue_ended": {"label": "The music queue runs out", "group": "Music", "provides": ["channel"], "fields": [],
+                          "help": "The last song finished and nothing (not even autoplay) came next. The channel is the voice channel."},
+    "music_left": {"label": "The bot leaves voice", "group": "Music", "provides": ["channel", "music"],
+                   "fields": [field("reason", "Only when", "choice", default="any", choices=["any", *MUSIC_LEAVE_REASONS],
+                                    choice_labels={"any": "Any reason", "disconnected": "Someone disconnected it (or Discord dropped it)",
+                                                   "empty": "Everyone left", "idle": "The queue stayed empty",
+                                                   "told": "It was told to leave (a command, the website or an automation)"})],
+                   "help": "The channel is the voice channel it left."},
+    "bot_online": {"label": "The bot comes online", "group": "Bot features", "provides": [], "fields": [],
+                   "help": "Once after the bot starts or reconnects to Discord (at most every 5 minutes)."},
     # Replaces /schedule (owner decision 2026-12-03); run times: utils/automations/schedule.py.
     "schedule": {
         "label": "On a schedule", "group": "Time", "provides": [],
@@ -778,6 +797,8 @@ SCRATCH_LABELS: dict[str, str] = {
     "timeout_started": "When a member is timed out", "timeout_ended": "When a member's timeout is lifted",
     "thread_created": "When a thread is created", "channel_created": "When a channel is created", "channel_deleted": "When a channel is deleted",
     "schedule": "When the schedule fires",
+    "music_track_started": "When a song starts", "music_queue_ended": "When the music queue runs out", "music_left": "When the bot leaves voice",
+    "bot_online": "When the bot comes online",
     # conditions (yes/no Sensing blocks)
     "has_role": "member has role?", "lacks_role": "member doesn't have role?", "account_age": "account age?", "member_age": "time in server?",
     "is_bot": "member is bot?", "is_boosting": "member is boosting?", "in_channel": "in channel?", "not_in_channel": "not in channel?",

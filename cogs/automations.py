@@ -357,7 +357,12 @@ class DiscordExecutor:
         return problems[0] if problems else None
 
     def info(self, kind: str, value: Any, event: Event) -> dict[str, Any]:
-        """What an info node needs from storage: a member's warning count."""
+        """What an info node needs from storage or the bot: a member's warning
+        count, what the music cog is playing."""
+        if kind == "music":
+            music = self.bot.get_cog("Music")
+            reader = getattr(music, "automation_info", None)
+            return reader(value) if reader is not None else {}
         if kind != "member":
             return {}
         from utils.warnings import count_warnings
@@ -936,6 +941,14 @@ class DiscordExecutor:
 
 
 
+# "The bot comes online" (owner decision 2026-12-03): sent a few seconds after the
+# ready, so the voice states are in; not again within ONLINE_EVERY seconds. At most
+# STARTUP_VOICE_JOINS members already in voice count as joining again, per server.
+ONLINE_DELAY_SECONDS = 5
+ONLINE_EVERY = 300
+STARTUP_VOICE_JOINS = 50
+
+
 class Automations(commands.Cog):
     """When something happens in the server, check some conditions and do some steps."""
 
@@ -951,6 +964,8 @@ class Automations(commands.Cog):
         self.engine.on_wait = self._wake_at
         self._wakeups: set[asyncio.Task] = set()
         self._schedule_runs: dict[int, asyncio.Task] = {}  # a server's scheduled runs still going
+        self._online_task: asyncio.Task | None = None
+        self._online_at = -1e9  # when "The bot comes online" last went out (monotonic)
         access.LOG_CHANNEL_OF = self._log_channel
 
     async def cog_load(self) -> None:
@@ -963,6 +978,8 @@ class Automations(commands.Cog):
         self.bot.remove_dynamic_items(AutomationButton)
         self._waits.cancel()
         self._schedules.cancel()
+        if self._online_task is not None:
+            self._online_task.cancel()
         self.engine.stop()
 
     async def pressed(self, interaction: discord.Interaction, automation_id: int) -> None:
@@ -1276,13 +1293,57 @@ class Automations(commands.Cog):
 
     @commands.Cog.listener()
     async def on_ready(self) -> None:
-        """Move each server's /autorole roles into an automation, once (utils/automations/migrate_autoroles.py)."""
+        """Move each server's /autorole roles into an automation, once (utils/automations/migrate_autoroles.py),
+        then tell automations the bot came online."""
         from utils.automations.migrate_autoroles import migrate_bot
 
         try:
             migrate_bot(self.bot)
         except Exception:  # noqa: BLE001 - startup must go on
             LOGGER.exception("Moving /autorole roles to automations failed")
+        if self._online_task is None or self._online_task.done():
+            self._online_task = asyncio.create_task(self.came_online(), name="automations-online")
+
+    async def came_online(self, *, delay: float = ONLINE_DELAY_SECONDS) -> int:
+        """"The bot comes online" for every server listening, and "A member joins
+        a voice channel" again for members already in voice, for the automations
+        that asked (their startup switch). At most every ONLINE_EVERY seconds:
+        Discord can send several readies when the connection is shaky.
+        Returns how many events were sent."""
+        await asyncio.sleep(delay)
+        now = time.monotonic()
+        if now - self._online_at < ONLINE_EVERY:
+            return 0
+        self._online_at = now
+        sent = 0
+        index = store.index(self.bot.storage_path)
+        for guild in list(getattr(self.bot, "guilds", [])):
+            if guild.id not in index:
+                continue
+            try:
+                if self._listening(guild, "bot_online"):
+                    self.engine.dispatch(build_event("bot_online", guild))
+                    sent += 1
+                if self._listening(guild, "voice_join") and any(
+                        (a["rule"].get("trigger", {}).get("options") or {}).get("startup")
+                        for a in store.listening(self.bot.storage_path, guild.id, "voice_join")):
+                    sent += self._startup_voice_joins(guild)
+            except Exception:  # noqa: BLE001 - one server must not stop the rest
+                LOGGER.exception("Could not tell automations in guild %s that the bot came online", guild.id)
+        return sent
+
+    def _startup_voice_joins(self, guild: Any) -> int:
+        count = 0
+        for channel in [*getattr(guild, "voice_channels", []), *getattr(guild, "stage_channels", [])]:
+            for member in channel.members:
+                if member.bot or count >= STARTUP_VOICE_JOINS:
+                    continue
+                event = build_event("voice_join", guild, member=member, channel=channel)
+                event.facts["startup"] = True
+                event.summary = f"{getattr(member, 'display_name', member)} was already in #{channel.name} when the bot came online"[:300]
+                self.engine.dispatch(event)
+                count += 1
+        return count
 
     @commands.Cog.listener()
     async def on_automation_hook(self, kind: str, guild: Any, member: Any = None, channel: Any = None,
