@@ -51,6 +51,7 @@ DEFAULT_GUILD_SETTINGS: dict[str, Any] = {
     "music_max_queue_length": 0,
     "music_max_track_minutes": 0,
     "music_autoplay": False,
+    "music_allow_live": True,   # livestreams (they have no length, so the track-length caps never apply)
     "web_player_enabled": True,
     "web_join_enabled": True,
     "web_discovery_enabled": True,
@@ -848,6 +849,14 @@ def get_music_max_track_seconds(storage_path: Path, guild_id: int | str) -> int:
         return max(0, int(settings.get("music_max_track_minutes", 0) or 0)) * 60
     except (TypeError, ValueError):
         return 0
+
+
+def music_allows_live(storage_path: Path, guild_id: int | str) -> bool:
+    """Whether this server lets music play livestreams (on unless it was turned off)."""
+    try:
+        return bool(get_guild_settings(storage_path, guild_id).get("music_allow_live", True))
+    except Exception:  # noqa: BLE001 - a settings read must not stop the music
+        return True
 
 
 def get_music_djadmin_role_id(storage_path: Path, guild_id: int | str) -> int | None:

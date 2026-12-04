@@ -822,6 +822,15 @@ class SettingsDashboardView(discord.ui.View):
         autoplay_btn.callback = self._on_toggle_autoplay
         self.add_item(autoplay_btn)
 
+        live = bool(settings.get("music_allow_live", True))
+        live_btn = discord.ui.Button(
+            label=f"Livestreams: {'Allowed' if live else 'Off'}",
+            emoji="📡",
+            style=discord.ButtonStyle.success if live else discord.ButtonStyle.secondary,
+        )
+        live_btn.callback = self._on_toggle_live
+        self.add_item(live_btn)
+
     def _build_modules_items(self, settings: dict) -> None:
         switches = discord.ui.Select(
             placeholder="Modules that are on (deselect to turn one off)",
@@ -929,6 +938,11 @@ class SettingsDashboardView(discord.ui.View):
     async def _on_toggle_dj_mode(self, interaction: discord.Interaction) -> None:
         settings = get_guild_settings(self.bot.storage_path, self.guild_id)
         update_guild_settings(self.bot.storage_path, self.guild_id, {"music_dj_enabled": not settings.get("music_dj_enabled", False)})
+        await self.refresh(interaction)
+
+    async def _on_toggle_live(self, interaction: discord.Interaction) -> None:
+        settings = get_guild_settings(self.bot.storage_path, self.guild_id)
+        update_guild_settings(self.bot.storage_path, self.guild_id, {"music_allow_live": not settings.get("music_allow_live", True)})
         await self.refresh(interaction)
 
     async def _on_toggle_autoplay(self, interaction: discord.Interaction) -> None:
@@ -1265,6 +1279,11 @@ class SettingsDashboardView(discord.ui.View):
             embed.add_field(
                 name="Autoplay",
                 value="On: similar tracks keep playing when the queue runs out" if settings.get("music_autoplay") else "Off",
+                inline=True,
+            )
+            embed.add_field(
+                name="Livestreams",
+                value="Allowed: they play until someone skips them" if settings.get("music_allow_live", True) else "Not allowed",
                 inline=True,
             )
         elif self.category == "modules":

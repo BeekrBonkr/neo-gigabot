@@ -25,6 +25,7 @@ from utils.settings import (
     get_music_max_queue_length,
     get_music_max_track_seconds,
     is_bot_channel,
+    music_allows_live,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -74,6 +75,10 @@ STREAM_URL_TTL_SECONDS = 30 * 60
 # and the user hears silence). Such a track gets one retry with a freshly
 # extracted URL before it's reported as failed.
 PLAYBACK_FAST_FAIL_SECONDS = 2.0
+# A livestream that stops after playing at least this long is picked up again
+# (its link ran out); one that stops sooner is treated as over, so a stream that
+# keeps dropping can't spin the player.
+LIVE_REPLAY_MIN_SECONDS = 60
 MAX_PLAYBACK_ATTEMPTS = 2
 
 # Direct-URL playback is restricted to these hosts (and their subdomains). Anything
@@ -219,10 +224,13 @@ class Track:
     # Where the next playback of this track starts, in seconds. Set by a seek
     # and consumed by the player loop.
     start_at: float = 0.0
+    # A livestream: no length, can't be seeked, and plays until someone skips
+    # it (the player picks it up again with a fresh link when YouTube's runs out).
+    is_live: bool = False
 
     @property
     def duration_label(self) -> str:
-        return format_duration(self.duration)
+        return "LIVE" if self.is_live else format_duration(self.duration)
 
     @classmethod
     def from_extracted_info(
@@ -241,6 +249,7 @@ class Track:
             stream_url_fetched_at=time.monotonic() if info.get("url") else None,
             requested_by_id=requester.id if requester else None,
             requested_by_name=str(requester) if requester else None,
+            is_live=bool(info.get("is_live")),
         )
 
     def to_storage_dict(self) -> dict[str, Any]:
@@ -966,6 +975,10 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
         guild_cap = get_music_max_track_seconds(self.bot.storage_path, guild_id)
         return min(MAX_TRACK_LENGTH_SECONDS, guild_cap) if guild_cap else MAX_TRACK_LENGTH_SECONDS
 
+    def _check_live_allowed(self, track: Track, guild_id: int | None) -> None:
+        if track.is_live and guild_id is not None and not music_allows_live(self.bot.storage_path, guild_id):
+            raise RuntimeError("That's a livestream, and this server doesn't allow livestreams.")
+
     def _check_track_length(self, track: Track, guild_id: int | None) -> None:
         max_seconds = self.effective_max_track_seconds(guild_id)
         if track.duration and track.duration > max_seconds:
@@ -1015,6 +1028,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
         info = await self._run_extraction(loop, _extract)
         track = Track.from_extracted_info(info, requester=requester)
 
+        self._check_live_allowed(track, guild_id)
         self._check_track_length(track, guild_id)
 
         if not track.webpage_url:
@@ -1065,12 +1079,15 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
                     raise RuntimeError("Could not refresh the track URL.")
                 info = entries[0]
 
+            if track.is_live and not info.get("is_live"):
+                # the stream is over: don't fall back on playing its recording from the start
+                raise RuntimeError("The livestream has ended.")
             stream_url = info.get("url")
             if not stream_url:
                 raise RuntimeError("Could not get a stream URL.")
-            return str(stream_url)
+            return str(stream_url), bool(info.get("is_live"))
 
-        stream_url = await self._run_extraction(loop, _refresh)
+        stream_url, track.is_live = await self._run_extraction(loop, _refresh)
         track.stream_url = stream_url
         track.stream_url_fetched_at = time.monotonic()
         return stream_url
@@ -1137,6 +1154,8 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
         if voice_client is None or state.current is None or not (voice_client.is_playing() or voice_client.is_paused()):
             raise RuntimeError("Nothing is playing.")
         track = state.current
+        if track.is_live:
+            raise RuntimeError("This is a livestream, so it can't be seeked.")
         if not track.duration:
             raise RuntimeError("This track has no known length, so it can't be seeked.")
         if not 0 <= seconds < track.duration:
@@ -1296,6 +1315,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
                 raise RuntimeError("You need to join a voice channel first.")
 
             await self.ensure_voice_client(interaction, channel)
+            self._check_live_allowed(track, interaction.guild_id)
             self._check_track_length(track, interaction.guild_id)
             track.requested_by_id = interaction.user.id
             track.requested_by_name = str(interaction.user)
@@ -1544,6 +1564,26 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
                                 )
                             except discord.HTTPException:
                                 pass
+                    state.skip_requested = False
+                    if guild.voice_client is None or not guild.voice_client.is_connected():
+                        state.clear_queue()
+                        return
+                    continue
+
+                if (
+                    finished_track is not None
+                    and finished_track.is_live
+                    and not state.skip_requested
+                    and time.monotonic() - started_at >= LIVE_REPLAY_MIN_SECONDS
+                ):
+                    # A livestream doesn't end: ffmpeg stops when YouTube's link
+                    # runs out (after a few hours). Play it again with a fresh
+                    # link; if the stream really is over, that refresh says so
+                    # and the track is skipped.
+                    finished_track.stream_url = None
+                    finished_track.stream_url_fetched_at = None
+                    finished_track.playback_attempts = 0
+                    state.queue.appendleft(finished_track)
                     state.skip_requested = False
                     if guild.voice_client is None or not guild.voice_client.is_connected():
                         state.clear_queue()
