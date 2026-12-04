@@ -25,6 +25,7 @@ from discord import app_commands
 from discord.ext import commands
 from PIL import Image, ImageEnhance, ImageFont, ImageSequence
 
+from utils import content_filter
 from utils.discord_links import fetch_message_from_link
 from utils.richtext import PLACEHOLDER_BASE, RichText
 from utils.user_app import home_guild
@@ -768,6 +769,8 @@ class ImageToolkit:
             if before is not None:
                 await before()
             image_bytes, filename = await (source() if source else self.get_source_image(interaction, attachment, message_link))
+            if source is not None:  # get_source_image checks its own pictures
+                await self.screen(interaction, image_bytes)
             extras = [(await self.get_source_image(interaction, extra, link))[0] for extra, link in extra_sources or []]
             result = await self.run_cpu_bound(lambda: work(image_bytes, filename, *extras))
             data, out_name = result[0], result[1]
@@ -777,6 +780,25 @@ class ImageToolkit:
             )
         except Exception as exc:
             await self.send_error(interaction, f"{title} Failed", self.user_error_message(exc))
+
+    async def screen(self, interaction: discord.Interaction, data: bytes) -> None:
+        """Refuse a sexual picture outside an NSFW place, and anything minors-related
+        anywhere (utils/content_filter.py). Raises ContentRefused."""
+        from utils.settings import content_filter_images_on
+
+        if not content_filter.models_ready():
+            return  # logged once by models_ready: pictures pass until the models are downloaded
+        guild_id = getattr(interaction, "guild_id", None) or getattr(getattr(interaction, "guild", None), "id", None)
+        channel = getattr(interaction, "channel", None)
+        adult_allowed = content_filter.channel_allows_adult(channel)
+        classifier_on = guild_id is None or content_filter_images_on(self.bot.storage_path, guild_id)
+        verdict = await self.run_cpu_bound(
+            lambda: content_filter.check_picture(data, adult_allowed=adult_allowed, classifier_on=classifier_on))
+        if verdict.refused:
+            command = getattr(getattr(interaction, "command", None), "qualified_name", None) or "an image command"
+            await content_filter.handle_refusal(self.bot, verdict, guild_id=guild_id, channel_id=getattr(channel, "id", None),
+                                                user=interaction.user, command=command)
+            raise content_filter.ContentRefused(verdict=verdict)
 
     # ---------- access / response helpers ----------
 
@@ -1102,6 +1124,7 @@ class ImageToolkit:
             job = None
         data, filename = await self._find_source_image(interaction, attachment, message_link)
         if video_container(data) is None:
+            await self.screen(interaction, data)
             return data, filename
 
         def read() -> tuple[bytes, int, float | None]:
@@ -1109,6 +1132,7 @@ class ImageToolkit:
             return animation, animation_ms(animation), video_seconds(data)
 
         animation, covered, seconds = await self.run_cpu_bound(read)
+        await self.screen(interaction, animation)
         if job is None:  # with several videos in one command, the first one's sound is used
             cut_at = covered / 1000.0 if seconds and seconds * 1000 > covered + 1000 else None
             _video_job.set(VideoJob(source=data, source_ms=covered, interaction=interaction, cut_at=cut_at))

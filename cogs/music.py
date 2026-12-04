@@ -15,6 +15,7 @@ import yt_dlp
 from discord import app_commands
 from discord.ext import commands
 
+from utils import content_filter
 from utils.numbers import is_digits
 from utils import bot_settings
 from utils.automations import hooks
@@ -249,6 +250,12 @@ class Track:
     is_live: bool = False
     # Set when the player picks a livestream up again: not announced as a new song.
     picked_up: bool = False
+    # Age-restricted where it comes from (yt-dlp's age_limit 18). Plays only where
+    # both the place it was asked for in and the voice channel are NSFW
+    # (utils/content_filter.py). requested_in_nsfw None means it came from no
+    # channel at all (the website, an automation), which counts as allowed.
+    adult: bool = False
+    requested_in_nsfw: bool | None = None
 
     @property
     def duration_label(self) -> str:
@@ -272,6 +279,7 @@ class Track:
             requested_by_id=requester.id if requester else None,
             requested_by_name=str(requester) if requester else None,
             is_live=bool(info.get("is_live")),
+            adult=int(info.get("age_limit") or 0) >= 18,
         )
 
     def to_storage_dict(self) -> dict[str, Any]:
@@ -1066,6 +1074,27 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
         if track.is_live and guild_id is not None and not music_allows_live(self.bot.storage_path, guild_id):
             raise RuntimeError("That's a livestream, and this server doesn't allow livestreams.")
 
+    @staticmethod
+    def adult_refusal(track: Track, voice_channel: Any) -> str | None:
+        """Why an age-restricted track can't play here, or None (utils/content_filter.py)."""
+        if not track.adult:
+            return None
+        if track.requested_in_nsfw is not False and content_filter.channel_allows_adult(voice_channel):
+            return None
+        return (f"`{track.title}` is age-restricted. It only plays when both the channel it was asked for in "
+                "and the voice channel are marked age-restricted.")
+
+    def _note_where_asked(self, interaction: discord.Interaction, tracks: list[Track], voice_channel: Any) -> None:
+        """Remember whether each track was asked for in an NSFW place, and refuse
+        a track already known to be age-restricted that can't play here."""
+        allowed = content_filter.channel_allows_adult(interaction.channel)
+        for track in tracks:
+            track.requested_in_nsfw = allowed
+        for track in tracks:
+            refusal = self.adult_refusal(track, voice_channel)
+            if refusal:
+                raise RuntimeError(refusal)
+
     def _check_track_length(self, track: Track, guild_id: int | None) -> None:
         max_seconds = self.effective_max_track_seconds(guild_id)
         if track.duration and track.duration > max_seconds:
@@ -1172,9 +1201,9 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
             stream_url = info.get("url")
             if not stream_url:
                 raise RuntimeError("Could not get a stream URL.")
-            return str(stream_url), bool(info.get("is_live"))
+            return str(stream_url), bool(info.get("is_live")), int(info.get("age_limit") or 0) >= 18
 
-        stream_url, track.is_live = await self._run_extraction(loop, _refresh)
+        stream_url, track.is_live, track.adult = await self._run_extraction(loop, _refresh)
         track.stream_url = stream_url
         track.stream_url_fetched_at = time.monotonic()
         return stream_url
@@ -1345,6 +1374,9 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
             raise RuntimeError("You need to join a voice channel first.")
 
         await self.ensure_voice_client(interaction, channel)
+        allowed = content_filter.channel_allows_adult(interaction.channel)
+        for track in tracks:  # saved tracks aren't known to be age-restricted until they play
+            track.requested_in_nsfw = allowed
         state, added = await self.enqueue_tracks(interaction.guild_id, tracks)
         self.remember_text_channel(state, interaction.channel_id)
 
@@ -1375,6 +1407,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
 
         await self.ensure_voice_client(interaction, channel)
         track = await self.extract_track(query, requester=requester, guild_id=interaction.guild_id)
+        self._note_where_asked(interaction, [track], channel)
 
         state, added = await self.enqueue_tracks(interaction.guild_id, [track])
         if added == 0:
@@ -1409,6 +1442,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
             await self.ensure_voice_client(interaction, channel)
             self._check_live_allowed(track, interaction.guild_id)
             self._check_track_length(track, interaction.guild_id)
+            self._note_where_asked(interaction, [track], channel)
             track.requested_by_id = interaction.user.id
             track.requested_by_name = str(interaction.user)
             state, added = await self.enqueue_tracks(interaction.guild_id, [track])
@@ -1547,6 +1581,8 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
                         hooks.music_queue_ended(self.bot, guild, getattr(voice_client, "channel", None))
                         await self.schedule_idle_disconnect(guild_id)
                         return
+                    if state.last_track is not None:  # asked for where the song it follows was
+                        related.requested_in_nsfw = state.last_track.requested_in_nsfw
                     state.queue.append(related)
                     continue
 
@@ -1572,6 +1608,14 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
                             "Playback Error",
                             f"Could not play `{track.title}`. Skipping it.",
                         )
+                    state.current = None
+                    continue
+
+                refusal = self.adult_refusal(track, getattr(voice_client, "channel", None))
+                if refusal:  # learned when its link was fetched just now (a saved playlist, autoplay)
+                    source.cleanup()
+                    if isinstance(text_channel, discord.abc.Messageable):
+                        await self.bot.embeds.warning(text_channel, "Skipped", refusal)
                     state.current = None
                     continue
 

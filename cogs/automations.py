@@ -18,6 +18,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+from utils import content_filter
 from utils.automations import access, model, store, templates
 from utils.automations import commands as command_catalog
 from utils.automations import hooks
@@ -440,6 +441,17 @@ class DiscordExecutor:
                                   color=discord.Color(int(color.lstrip("#"), 16)) if color else None)
         return {"content": content[:2000] or None, "embed": embed}
 
+    @staticmethod
+    def _no_adult_links(channel: Any, *texts: Any) -> None:
+        """Refuse to post a link to an adult site outside an NSFW channel (utils/content_filter.py)."""
+        if content_filter.channel_allows_adult(channel):
+            return
+        for value in texts:
+            if isinstance(value, discord.Embed):
+                value = f"{value.title or ''} {value.description or ''}"
+            if value and content_filter.adult_domain(str(value)):
+                raise StepError("The message links to an adult site, which the bot only posts in age-restricted channels.")
+
     def _channel(self, step: dict[str, Any], event: Event) -> Any:
         guild = event.objects["guild"]
         raw = step["options"].get("channel")
@@ -577,6 +589,7 @@ class DiscordExecutor:
                 raise StepError("This event happened outside a channel; choose where the reply goes.")
 
         async def send(payload: dict[str, Any]) -> Any:
+            self._no_adult_links(target, payload.get("content"), payload.get("embed"))
             return await target.send(**payload)
         return send
 
@@ -753,12 +766,16 @@ class DiscordExecutor:
         try:
             if kind == "send_message":
                 channel = self._channel(step, event)
-                sent = await channel.send(**self._message_parts(step, text), allowed_mentions=self._mentions(step, event))
+                parts = self._message_parts(step, text)
+                self._no_adult_links(channel, parts["content"], parts["embed"])
+                sent = await channel.send(**parts, allowed_mentions=self._mentions(step, event))
                 event.objects["sent"] = sent
                 return f"Posted in #{getattr(channel, 'name', channel.id)}"
             if kind == "reply":
                 message = await self._message(event)
-                event.objects["sent"] = await message.reply(**self._message_parts(step, text), allowed_mentions=self._mentions(step, event))
+                parts = self._message_parts(step, text)
+                self._no_adult_links(getattr(message, "channel", None) or event.objects.get("channel"), parts["content"], parts["embed"])
+                event.objects["sent"] = await message.reply(**parts, allowed_mentions=self._mentions(step, event))
                 return "Replied"
             if kind == "dm_member":
                 if member is None or getattr(member, "bot", False):
@@ -799,6 +816,7 @@ class DiscordExecutor:
                 content = text(options["content"])[:2000]
                 if not content.strip():
                     raise StepError("The new text came out empty.")
+                self._no_adult_links(getattr(message, "channel", None) or event.objects.get("channel"), content)
                 await message.edit(content=content, allowed_mentions=discord.AllowedMentions.none())
                 return "Edited the message"
             if kind == "remove_reactions":
@@ -857,7 +875,9 @@ class DiscordExecutor:
                 channel = guild.get_channel(channel_id) if channel_id else None
                 if channel is None:
                     raise StepError("This server has no logging channel set.")
-                sent = await channel.send(text(options["content"])[:2000], allowed_mentions=discord.AllowedMentions.none())
+                content = text(options["content"])[:2000]
+                self._no_adult_links(channel, content)
+                sent = await channel.send(content, allowed_mentions=discord.AllowedMentions.none())
                 event.objects["sent"] = sent
                 return f"Posted in #{channel.name}"
             if kind in ("add_role", "remove_role"):

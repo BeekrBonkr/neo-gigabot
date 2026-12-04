@@ -52,6 +52,7 @@ DEFAULT_GUILD_SETTINGS: dict[str, Any] = {
     "music_max_track_minutes": 0,
     "music_autoplay": False,
     "music_allow_live": True,   # livestreams (they have no length, so the track-length caps never apply)
+    "content_filter_images": True,  # refuse sexual pictures outside NSFW channels (the minors check can't be switched off)
     "web_player_enabled": True,
     "web_join_enabled": True,
     "web_discovery_enabled": True,
@@ -881,3 +882,8 @@ def get_mod_log_channel_id(storage_path: Path, guild_id: int | str) -> int | Non
         return int(channel_id)
     except (TypeError, ValueError):
         return None
+
+
+def content_filter_images_on(storage_path: Path, guild_id: int) -> bool:
+    """Whether image commands refuse sexual pictures outside NSFW channels here (utils/content_filter.py)."""
+    return bool(get_guild_settings(storage_path, guild_id).get("content_filter_images", True))

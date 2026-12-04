@@ -30,3 +30,17 @@ def storage(tmp_path: Path) -> Path:
     yield storage_path
     clear_settings_caches()
     clear_reaction_role_cache()
+
+
+@pytest.fixture(autouse=True)
+def _no_content_filter_models(request, monkeypatch):
+    """Image tests don't run the content filter's models (slow); a test marked
+    real_models does, when they are downloaded."""
+    if request.node.get_closest_marker("real_models") is None:
+        from utils import content_filter
+
+        monkeypatch.setattr(content_filter, "models_ready", lambda: False)
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "real_models: run the content filter's real models (skipped when not downloaded)")

@@ -174,6 +174,7 @@ bot to their own account and use part of it in servers that never added it, in D
 | --- | --- |
 | `system` | Host/process CPU, RAM, disk, uptime, latency |
 | `servers list/info/channels/invite/leave` | Multi-server inspection and management |
+| `bans server/user/lift/list` | Ban a server or a person from the bot: it leaves their servers (and leaves again if re-added), keeps their data, and ignores them everywhere |
 | `commandlog [day]` | Download the raw command log for a date |
 | `commandstats [day]` | Usage summary: totals, statuses, top commands/users/servers |
 | `errors [day]` | Failed commands for a date, with exception types |
@@ -199,7 +200,8 @@ Every command execution (with options, status, and errors) is logged to a daily 
 - A Discord application with a bot token, **Message Content** and **Server Members**
   privileged intents enabled (Developer Portal → Bot → Privileged Gateway Intents)
 
-The face-detection model files are bundled in `assets/models/` — nothing to download.
+The face-detection model files are bundled in `assets/models/`. The content filter's two larger
+models are downloaded once after installing (next section).
 
 ### Install
 
@@ -210,7 +212,12 @@ python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 cp .env.example .env   # then edit it
 chmod 600 .env
+.venv/bin/python scripts/fetch_safety_models.py   # the content filter's models, into storage/models/
 ```
+
+Without those models the bot still runs, but pictures sent to image commands aren't checked
+(an error is logged at start). The content filter refuses sexual pictures outside age-restricted
+channels and anything that looks minors-related everywhere; see `utils/content_filter.py`.
 
 ### Configure `.env`
 
@@ -278,6 +285,7 @@ Everything lives under `storage/` (gitignored except the settings schema):
 | `settings/default.yml` | The default per-guild settings schema; guild rows are synced to it on read |
 | `logs/commands-YYYY-MM-DD.log` | Daily command usage logs (30-day retention) |
 | `backups/` | Rotated `settings.db` snapshots from `/owner backup` |
+| `models/` | The content filter's models, from `scripts/fetch_safety_models.py` |
 
 Treat `settings.db` as live production data. Prefer `/owner backup` and `/owner settings`
 over opening it with the sqlite3 CLI while the bot is running.

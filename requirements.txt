@@ -23,6 +23,10 @@ psutil>=6.0.0
 # numpy, used directly by the seam-carving implementation.
 opencv-python-headless>=4.9.0,<5.0
 numpy>=1.26.0
+# The content filter's models (utils/content_filter.py) run on onnxruntime. onnx is
+# only needed once, by scripts/fetch_safety_models.py, to shrink the age model.
+onnxruntime>=1.20
+onnx>=1.17
 # Reads which characters each bundled font can draw, so text on images can fall
 # back to another font (or the emoji font) instead of showing empty boxes.
 fonttools>=4.50

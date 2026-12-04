@@ -42,3 +42,4 @@ storage/scam.db-shm
 
 # IDE project files (untracked since audit F-61; history not rewritten)
 .idea/
+storage/models/

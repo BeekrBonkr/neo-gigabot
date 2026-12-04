@@ -38,6 +38,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from utils import bans as bot_bans
+from utils import content_filter
 from utils import bot_settings
 from utils import site_access
 from utils.bridge_automations import AutomationRoutes
@@ -360,6 +361,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         r.add_post("/v1/guilds/{guild_id}/invite", self.h_guild_invite)
         r.add_get("/v1/defaults", self.h_defaults_get)
         r.add_get("/v1/bans", self.h_bans_get)
+        r.add_get("/v1/content-filter", self.h_content_filter_get)
         r.add_post("/v1/bans", self.h_bans_post)
         r.add_get("/v1/bot-settings", self.h_bot_settings_get)
         r.add_put("/v1/bot-settings", self.h_bot_settings_put)
@@ -479,6 +481,16 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             else:
                 row["owns"] = [{"id": str(g.id), "name": g.name} for g in self.bot.guilds if g.owner_id == int(row["target_id"])]
         return web.json_response({"bans": rows, "banned_user_ids": bot_bans.banned_user_ids(self.storage)})
+
+    async def h_content_filter_get(self, request: web.Request) -> web.Response:
+        """The content filter's refusals for the owner panel: who, where, which check, never the material."""
+        rows = content_filter.recent(self.storage, 200)
+        for row in rows:
+            for key in ("guild_id", "channel_id", "user_id"):
+                row[key] = str(row[key]) if row.get(key) else None
+            guild = self.bot.get_guild(int(row["guild_id"])) if row["guild_id"] else None
+            row["guild_name"] = guild.name if guild else None
+        return web.json_response({"refusals": rows, "models_ready": content_filter.models_ready()})
 
     async def h_bans_post(self, request: web.Request) -> web.Response:
         body = await self._json(request)
