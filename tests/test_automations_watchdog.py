@@ -1,5 +1,5 @@
 """Limits (owner decision 2026-12-03, numbers from the node editor v2 plan):
-5 automations per server, node weights with a cap, and the runtime watchdog
+10 automations per server, node weights with a cap, and the runtime watchdog
 (per-run budgets pause an automation; per-server budgets only refuse)."""
 
 from __future__ import annotations
@@ -17,15 +17,15 @@ def send(text):
     return {"type": "send_message", "options": {"content": text}}
 
 
-def test_a_server_keeps_up_to_five_automations_drafts_included(storage):
-    assert model.LIMITS["automations_per_guild"] == 5
-    for n in range(4):
+def test_a_server_keeps_up_to_ten_automations_drafts_included(storage):
+    assert model.LIMITS["automations_per_guild"] == 10
+    for n in range(9):
         store.save(storage, 1, f"A{n}", rule(steps=[send("x")]), 5)
     store.save_draft(storage, 1, "Draft", rule(), 5)
-    with pytest.raises(store.AutomationError, match="already has 5"):
-        store.save(storage, 1, "Sixth", rule(steps=[send("x")]), 5)
-    with pytest.raises(store.AutomationError, match="already has 5"):
-        store.save_draft(storage, 1, "Sixth", rule(), 5)
+    with pytest.raises(store.AutomationError, match="already has 10"):
+        store.save(storage, 1, "Eleventh", rule(steps=[send("x")]), 5)
+    with pytest.raises(store.AutomationError, match="already has 10"):
+        store.save_draft(storage, 1, "Eleventh", rule(), 5)
 
 
 def test_nodes_have_weights_and_publishing_is_refused_over_the_cap(storage):

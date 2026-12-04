@@ -34,7 +34,7 @@ SCHEMA_VERSION = 2
 # Limits, in one place so the owner can change them. The per-server count is
 # the owner's (2026-12-03); weights and budgets are the plan's proposed numbers.
 LIMITS: dict[str, int] = {
-    "automations_per_guild": 5,
+    "automations_per_guild": 10,  # owner decision 2026-12-03 (was 5)
     "nodes_per_automation": 60,
     "weight_per_automation": 100,   # node weights (graph.WEIGHTS) added up; publishing is refused over it, drafts may go over
     "evaluations_per_run": 300,     # blocks run and values worked out in one run; going over pauses the automation
