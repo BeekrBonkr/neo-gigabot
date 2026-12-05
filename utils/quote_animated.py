@@ -12,8 +12,10 @@ import functools
 import io
 import json
 
+import math
+
 import numpy as np
-from PIL import Image, ImageFilter, ImageOps, ImageSequence
+from PIL import Image, ImageDraw, ImageFilter, ImageOps, ImageSequence
 
 from utils import quote_styles as qs
 from utils import richtext
@@ -189,7 +191,86 @@ def newspaper(quote: qs.Quote) -> tuple[bytes, str]:
     return write_animation(frames, durations, 0, keep_gif=True), "quote.gif"
 
 
+BANNER_INK = (150, 34, 42, 240)  # the dark red of the real banner's letters
+BANNER_GAP = 0.24  # how far down the tow line the new banner starts (the old one hung much further back)
+
+
+def _banner_strip(text: str, size: int, room: int) -> tuple[richtext.Layout, Image.Image]:
+    arranged = richtext.fit_line(text, qs.OSWALD_BOLD, size, room, min_size=11)
+    pad = 6
+    strip = Image.new("RGBA", (arranged.width + pad * 2, arranged.height + pad * 2), (0, 0, 0, 0))
+    arranged.draw(strip, pad, pad, align="left", fill=BANNER_INK)
+    return arranged, strip
+
+
+def _ripple(strip: Image.Image, phase: float, amplitude: float) -> Image.Image:
+    """Fabric in the wind: each column of letters nudged up or down a little."""
+    pixels = np.asarray(strip)
+    out = np.zeros_like(pixels)
+    height = pixels.shape[0]
+    for x in range(pixels.shape[1]):
+        shift = int(round(amplitude * math.sin(x / 38.0 - phase)))
+        if shift >= 0:
+            out[shift:, x] = pixels[:height - shift, x]
+        else:
+            out[:shift, x] = pixels[-shift:, x]
+    return Image.fromarray(out, "RGBA")
+
+
+def _smoothed(values: list[list[float]], window: int = 3) -> list[np.ndarray]:
+    array = np.array(values, dtype=np.float64)
+    return [array[max(0, i - window):i + window + 1].mean(axis=0) for i in range(len(array))]
+
+
+def banner(quote: qs.Quote) -> tuple[bytes, str]:
+    """Real footage of a small plane towing a letter banner, with the quote on the banner."""
+    data = _tracking("banner")
+    footage = _footage("banner")
+    records = data["frames"]
+    width, height = footage[0].size
+    tails = _smoothed([record["tail"] for record in records])
+    anchors = _smoothed([record["banner"] for record in records])
+    angle = float(np.mean([record["angle"] for record in records]))
+
+    text = f"“{quote.text.text.upper()}” - {quote.display_name.upper()}"
+    # the banner's length is fixed by where it starts: the same for every frame
+    start0 = tails[0] + (anchors[0] - tails[0]) * BANNER_GAP
+    room = int((width - 18 - start0[0]) / math.cos(angle))
+    arranged, strip = _banner_strip(text, 30, room)
+    baseline = 6 + arranged.ascent  # in the strip
+    pole_height = arranged.size * 1.25
+    byline = qs.line(quote.byline, qs.INTER_SEMI, 15, width - 40)
+
+    frames = []
+    cos, sin = math.cos(angle), math.sin(angle)
+    for step, frame in enumerate(footage):
+        frame = frame.copy()
+        tail, anchor = tails[step], anchors[step]
+        start = tail + (anchor - tail) * BANNER_GAP
+        waved = _ripple(strip, step * 0.9, max(1.0, arranged.size * 0.07))
+        sx, sy = start
+        layer = waved.transform((width, height), Image.AFFINE,
+                                (cos, sin, -cos * sx - sin * sy + 6, -sin, cos, sin * sx - cos * sy + baseline),
+                                Image.BICUBIC)
+        draw = ImageDraw.Draw(frame)
+        draw.line([tuple(tail), (sx, sy - pole_height * 0.4)], fill=(80, 80, 92, 110), width=1)  # the tow line
+        top = (sx + sin * pole_height * 0.9, sy - cos * pole_height * 0.9)
+        bottom = (sx - sin * pole_height * 0.15, sy + cos * pole_height * 0.15)
+        draw.line([top, bottom], fill=(70, 66, 72, 230), width=2)  # the lead pole
+        frame.alpha_composite(layer.filter(ImageFilter.GaussianBlur(0.4)))  # a touch of haze, like the rest of the shot
+        qs.fill_shape(frame, (12, height - 22 - byline.height, 12 + byline.width + 20, height - 12), (0, 0, 0, 90), (byline.height + 10) // 2)
+        qs.draw_text(frame, byline, 22, height - 17 - byline.height, align="left", fill=(255, 255, 255, 235))
+        # dithered here: a smooth sky in a GIF's 256 colors otherwise breaks into blotches
+        frames.append(frame.convert("RGB").quantize(256, method=Image.Quantize.MAXCOVERAGE, dither=Image.Dither.FLOYDSTEINBERG))
+    # saved as they are: write_animation would convert them again and lose the dithering
+    output = io.BytesIO()
+    frames[0].save(output, format="GIF", save_all=True, append_images=frames[1:], loop=0,
+                   duration=round(1000 / data["fps"]), disposal=2)
+    return output.getvalue(), "quote.gif"
+
+
 for _style in (
+    qs.Style("banner", "Airplane Banner", "A real plane towing your quote across the sky (GIF)", banner, animated=True),
     qs.Style("newspaper", "Newspaper", "1950s footage of the quote on a front page (GIF)", newspaper, animated=True),
     qs.Style("stagetalk", "Stage Talk", "A speaker on stage wearing your avatar, with subtitles (GIF)", stage_talk, animated=True),
 ):
