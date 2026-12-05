@@ -39,8 +39,16 @@ def _dithered_gif(frames: list[Image.Image], durations: list[int]) -> bytes:
     """A GIF whose frames are dithered to their 256 colors, for smooth skies and
     paper that would otherwise break into blotches. Saved directly:
     write_animation would convert the frames again and lose the dithering."""
-    paletted = [frame.convert("RGB").quantize(256, method=Image.Quantize.MAXCOVERAGE, dither=Image.Dither.FLOYDSTEINBERG)
-                for frame in frames]
+    frames = [frame.convert("RGB") for frame in frames]
+    # one palette for the whole GIF, chosen from a sheet of sample frames
+    # (choosing one per frame takes seconds; mapping to a palette is quick)
+    samples = frames[::max(1, len(frames) // 12)]
+    tile = (frames[0].width // 2, frames[0].height // 2)
+    sheet = Image.new("RGB", (tile[0] * 4, tile[1] * ((len(samples) + 3) // 4)))
+    for index, sample in enumerate(samples):
+        sheet.paste(sample.resize(tile, Image.BILINEAR), ((index % 4) * tile[0], (index // 4) * tile[1]))
+    palette = sheet.quantize(256, method=Image.Quantize.MAXCOVERAGE)
+    paletted = [frame.quantize(palette=palette, dither=Image.Dither.FLOYDSTEINBERG) for frame in frames]
     output = io.BytesIO()
     paletted[0].save(output, format="GIF", save_all=True, append_images=paletted[1:], loop=0, duration=durations, disposal=2)
     return output.getvalue()
@@ -297,9 +305,9 @@ def fortune_cookie(quote: qs.Quote) -> tuple[bytes, str]:
 
     frames = [frame.convert("RGB") for frame in crack]
     full = (0.0, 0.0, float(card.width), float(card.height))
-    push, hold = 18, 12
-    for step in range(push + hold):
-        t = min(1.0, step / push)
+    push = 18
+    for step in range(push + 1):
+        t = step / push
         t = t * t * (3 - 2 * t)
         box = tuple(round(a + (b - a) * t) for a, b in zip(full, COOKIE_ZOOM))
         frames.append(card.crop(box).convert("RGB").resize(COOKIE_OUT, Image.LANCZOS))
