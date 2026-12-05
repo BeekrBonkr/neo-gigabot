@@ -357,6 +357,8 @@ def node_catalog() -> dict[str, dict[str, Any]]:
             "inputs": inputs_of(node_type, {"inputs": GATE_INPUTS}), "outputs": outputs_of(node_type),
             "variadic": bool(spec.get("variadic")),
             "weight": weight_of(node_type),
+            # a module spot: never in the event list; "gate" or "after" (utils/automations/builtins.py)
+            "hidden": bool(spec.get("hidden")), "socket_kind": spec.get("socket_kind"),
         }
     return out
 
