@@ -221,6 +221,18 @@ BUILTINS: dict[str, dict[str, Any]] = {
                      "help": "When these conditions say yes, the deleted message isn't kept for /snipe, like in a private channel."},
         },
     },
+    "music": {
+        "name": "Music", "module": "music", "settings": "music", "chain": ["play", "after"],
+        "summary": "Plays songs in voice channels from /music and the website's player.",
+        "events": ["A song starts playing"],
+        "blocks": [{"id": "play", "label": "Play the queue", "about": "Plays the queue in the voice channel, with the server's limits and DJ role.",
+                    "knobs": ["music_dj_enabled", "music_dj_role_name", "music_default_volume", "music_max_queue_length", "music_max_track_minutes",
+                              "music_autoplay", "music_allow_live"]}],
+        "sockets": {
+            "after": {"kind": "after", "label": "After a song starts", "provides": ["member", "channel", "track"],
+                      "help": "Runs when each song starts. The channel is the voice channel; the member is whoever asked for the song, if a person did."},
+        },
+    },
     "starboard": {
         "name": "Starboard", "module": "starboard", "settings": "starboard", "chain": ["gate", "sync", "after"],
         "summary": "Reposts messages that get enough stars to the starboard channel, and keeps their star count up to date.",

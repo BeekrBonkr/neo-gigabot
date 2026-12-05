@@ -121,14 +121,19 @@ def _music(bot: Any, kind: str, guild: Any, **kwargs: Any) -> None:
         dispatch("automation_hook", kind, guild, by_bot=False, depth=1, **kwargs)
 
 
-def music_track_started(bot: Any, guild: Any, channel: Any, track: Any) -> None:
+def track_details(guild: Any, track: Any) -> dict[str, Any]:
+    """Who asked for a song and its variables, for "A song starts playing" and the Music module's After spot."""
     requester_id = getattr(track, "requested_by_id", None)
     member = guild.get_member(int(requester_id)) if requester_id and hasattr(guild, "get_member") else None
-    _music(bot, "music_track_started", guild, member=member, channel=channel,
-           values={"track.title": _plain(getattr(track, "title", "")), "track.link": str(getattr(track, "webpage_url", "") or ""),
-                   "track.requester": _plain(getattr(track, "requested_by_name", "") or ""),
-                   "track.live": "yes" if getattr(track, "is_live", False) else "no"},
-           facts={"track_live": bool(getattr(track, "is_live", False))})
+    return {"member": member,
+            "values": {"track.title": _plain(getattr(track, "title", "")), "track.link": str(getattr(track, "webpage_url", "") or ""),
+                       "track.requester": _plain(getattr(track, "requested_by_name", "") or ""),
+                       "track.live": "yes" if getattr(track, "is_live", False) else "no"},
+            "facts": {"track_live": bool(getattr(track, "is_live", False))}}
+
+
+def music_track_started(bot: Any, guild: Any, channel: Any, track: Any) -> None:
+    _music(bot, "music_track_started", guild, channel=channel, **track_details(guild, track))
 
 
 def music_queue_ended(bot: Any, guild: Any, channel: Any) -> None:
@@ -167,11 +172,13 @@ async def gate(bot: Any, guild: Any, builtin: str, *, member: Any = None, channe
 
 
 def after(bot: Any, guild: Any, builtin: str, socket: str = "after", *, member: Any = None, channel: Any = None, message: Any = None,
-          values: dict[str, Any] | None = None, facts: dict[str, Any] | None = None) -> None:
-    """A module has acted: run what the server put in that After spot."""
+          values: dict[str, Any] | None = None, facts: dict[str, Any] | None = None, music: bool = False) -> None:
+    """A module has acted: run what the server put in that After spot. `music`:
+    counted like the music player's own events (see _music), so a customization
+    that keeps refilling the queue is paused as a loop."""
     from utils.automations import builtins
 
     kwargs: dict[str, Any] = {"member": member, "channel": channel, "values": values or {}, "facts": facts or {}}
     if message is not None:
         kwargs["message"] = message
-    _send(bot, builtins.socket_trigger(builtin, socket), guild, **kwargs)
+    (_music if music else _send)(bot, builtins.socket_trigger(builtin, socket), guild, **kwargs)

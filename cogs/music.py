@@ -1680,6 +1680,8 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
 
                 if not resumed:
                     hooks.music_track_started(self.bot, guild, getattr(voice_client, "channel", None), track)
+                    hooks.after(self.bot, guild, "music", channel=getattr(voice_client, "channel", None), music=True,
+                                **hooks.track_details(guild, track))
 
                 await finished.wait()
 
