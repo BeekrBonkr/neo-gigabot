@@ -69,8 +69,11 @@ def test_every_spot_has_a_hidden_trigger_named_after_its_module_never_an_automat
             trigger = model.TRIGGERS[builtins.socket_trigger(key, socket_id)]
             assert trigger["hidden"] and trigger["group"] == "Modules"
             assert "module" in trigger["label"] and "automation" not in trigger["label"].lower()
+    from utils.modules import MODULES
+
     entries = model.catalog()["builtins"]
-    assert {b["key"] for b in entries} == {"welcome", "starboard", "tempvoice"}
+    assert {"welcome", "starboard", "tempvoice"} <= {b["key"] for b in entries}
+    assert all(b["module"] in MODULES for b in entries)  # every layout is a real module, switched by its switch
     assert builtins.parse_trigger("builtin:welcome:nope") is None and builtins.parse_trigger("message_sent") is None
 
 
@@ -176,3 +179,21 @@ def test_the_hooks_fail_open_without_the_automations_cog():
     bot = SimpleNamespace(dispatch=lambda *a, **k: sent.append((a, k)))
     hooks.after(bot, SimpleNamespace(id=1), "tempvoice", "removed", channel="room")
     assert sent[0][0][:2] == ("automation_hook", builtins.socket_trigger("tempvoice", "removed"))
+
+
+def test_every_layout_is_whole_and_its_spots_are_wired_into_the_module():
+    """Each module's order names its blocks and spots once, and its code asks
+    the gate and runs every After spot (a spot nothing calls would never run)."""
+    import re
+    from pathlib import Path
+
+    code = "\n".join(p.read_text() for p in Path("cogs").glob("*.py"))
+    for key, spec in builtins.BUILTINS.items():
+        names = [b["id"] for b in spec["blocks"]] + list(spec["sockets"])
+        assert sorted(spec["chain"]) == sorted(names), key
+        if "gate" in spec["sockets"]:
+            assert re.search(rf'hooks\.gate\([^\n]*?"{key}"', code), f"{key}: nothing asks its gate"
+        for socket_id, socket in spec["sockets"].items():
+            if socket["kind"] == "after":
+                pattern = rf'hooks\.after\([^\n]*?"{key}"' + ("" if socket_id == "after" else rf', "{socket_id}"')
+                assert re.search(pattern, code), f"{key}: nothing runs {socket_id}"

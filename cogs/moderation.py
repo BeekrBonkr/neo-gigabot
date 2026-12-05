@@ -1337,11 +1337,15 @@ class Moderation(commands.Cog):
 
         if not roles_to_add:
             return
+        if not await hooks.gate(self.bot, member.guild, "member_roles", member=member):  # the server's own conditions (module nodes)
+            save_sticky_roles(self.bot.storage_path, member.guild.id, member.id, [role.id for role in roles_to_add])  # kept for next time
+            return
 
         try:
             await member.add_roles(*roles_to_add, reason="Sticky roles on join")
         except discord.HTTPException:
-            pass
+            return
+        hooks.after(self.bot, member.guild, "member_roles", member=member)
 
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member) -> None:

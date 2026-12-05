@@ -181,7 +181,12 @@ class Welcome(commands.Cog):
         message = settings.get("leave_message") or ""
         if not channel_ids or not message:
             return
-        await self._send_to_configured_channels(member.guild, channel_ids, _substitute(message, member))
+        if not await hooks.gate(self.bot, member.guild, "leave", member=member):  # the server's own conditions (module nodes)
+            return
+        sent = await self._send_to_configured_channels(member.guild, channel_ids, _substitute(message, member))
+        if sent:
+            first = sent[0]
+            hooks.after(self.bot, member.guild, "leave", member=member, channel=getattr(first, "channel", None), message=first)
 
 
 async def setup(bot: commands.Bot) -> None:

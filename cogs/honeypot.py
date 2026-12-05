@@ -79,6 +79,8 @@ class Honeypot(commands.Cog):
         settings = get_guild_settings(self.bot.storage_path, message.guild.id)
         if not self._trapped(message, settings):
             return
+        if not await hooks.gate(self.bot, message.guild, "honeypot", member=message.author, channel=message.channel, message=message):
+            return  # the server's "leave them alone if" said so (module nodes)
         try:
             await self.spring(message, str(settings.get("honeypot_action", "ban")))
         except Exception:  # noqa: BLE001 - never let one message stop the listener
@@ -111,6 +113,7 @@ class Honeypot(commands.Cog):
             return
         LOGGER.info("Honeypot: %s was %s in guild %s", member.id, outcome, guild.id)
         store.record_catch(self.bot.storage_path, guild.id)
+        hooks.after(self.bot, guild, "honeypot", member=member, channel=message.channel)
         try:
             await self.refresh_notice(guild, action)
         except discord.HTTPException as exc:

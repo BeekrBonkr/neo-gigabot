@@ -96,6 +96,9 @@ class Suggestions(commands.Cog):
                 interaction, "Suggestions Are Off", "This server hasn't set a suggestions channel. An admin can pick one with `/suggestion channel`.", ephemeral=True
             )
             return
+        if not await hooks.gate(self.bot, interaction.guild, "suggestions", member=interaction.user, channel=getattr(interaction, "channel", None)):
+            await self.bot.embeds.error_interaction(interaction, "Not Now", "You can't make a suggestion here right now.", ephemeral=True)
+            return
         suggestion = store.create(self.bot.storage_path, interaction.guild.id, interaction.user.id, idea)
         try:
             view = SuggestionView(self)
@@ -107,6 +110,8 @@ class Suggestions(commands.Cog):
             return
         store.set_message(self.bot.storage_path, suggestion["id"], channel.id, message.id)
         hooks.suggestion_posted(self.bot, interaction.guild, interaction.user, channel, suggestion, message.jump_url)
+        hooks.after(self.bot, interaction.guild, "suggestions", member=interaction.user, channel=channel, message=message,
+                    values={"suggestion.text": hooks._plain(suggestion.get("text")), "suggestion.number": str(suggestion.get("number")), "suggestion.link": message.jump_url})
         await self.bot.embeds.success_interaction(interaction, "Suggestion Posted", f"Suggestion #{suggestion['number']} is up in {channel.mention}: {message.jump_url}", ephemeral=True)
 
     @suggestion.command(name="channel", description="Choose the channel suggestions are posted in, or turn them off.")

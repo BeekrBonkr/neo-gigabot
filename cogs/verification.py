@@ -7,6 +7,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from utils.automations import hooks
 from utils.numbers import is_digits
 from utils.modules import enabled_in
 from utils.settings import get_guild_settings, update_guild_settings
@@ -105,12 +106,16 @@ class Verification(commands.Cog):
         if role in member.roles:
             await interaction.response.send_message("You're already verified.", ephemeral=True)
             return
+        if not await hooks.gate(self.bot, guild, "verification", member=member, channel=getattr(interaction, "channel", None)):  # the server's own conditions
+            await interaction.response.send_message("You can't be verified right now. Please ask a moderator.", ephemeral=True)
+            return
         try:
             await member.add_roles(role, reason="Passed the verification button")
         except discord.HTTPException:
             await interaction.response.send_message("I couldn't give you the role. Please tell a moderator.", ephemeral=True)
             return
         await interaction.response.send_message(f"You're verified. Welcome to **{guild.name}**!", ephemeral=True)
+        hooks.after(self.bot, guild, "verification", member=member, channel=getattr(interaction, "channel", None))
 
     @verification.command(name="role", description="Choose the role members get when they verify.")
     @app_commands.describe(role="The role to grant.", min_account_age_days="Refuse accounts younger than this many days (0 for no limit).")
