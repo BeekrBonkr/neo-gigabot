@@ -618,6 +618,63 @@ def cake(quote: Quote) -> tuple[bytes, str]:
     return to_png(canvas, "quote")
 
 
+PLAQUE_TEXT = (330, 318, 860, 776)  # the blank tablet between its carved rosettes, in assets/quotes/plaque.jpg
+
+
+def _carve(canvas: Image.Image, mask: Image.Image, depth: int = 2) -> None:
+    """Cut the shapes in `mask` into the stone of `canvas`: the letters are
+    darker inside, the light from the top left leaves their upper walls in
+    shadow and catches their lower walls."""
+    stone = canvas.convert("RGB")
+    inside = ImageEnhance.Brightness(stone).enhance(0.52)
+    shadowed = ImageEnhance.Brightness(stone).enhance(0.38)
+    lit = ImageEnhance.Brightness(stone).enhance(1.22)
+    upper = ImageChops.subtract(mask, ImageChops.offset(mask, depth, depth))
+    lower = ImageChops.subtract(mask, ImageChops.offset(mask, -depth, -depth))
+    out = Image.composite(inside, stone, mask)
+    out = Image.composite(shadowed, out, upper.filter(ImageFilter.GaussianBlur(0.6)))
+    out = Image.composite(lit, out, lower.point(lambda v: v * 3 // 4).filter(ImageFilter.GaussianBlur(0.6)))
+    canvas.paste(out.convert("RGBA"))
+
+
+def plaque(quote: Quote) -> tuple[bytes, str]:
+    """A real carved stone memorial, never inscribed until now: the quote engraved in it."""
+    with Image.open(ASSETS_DIR / "plaque.jpg") as source:
+        canvas = source.convert("RGBA")
+    left, top, right, bottom = PLAQUE_TEXT
+    scale = 3  # cut at three times the size, for crisp letter edges
+    width, height = (right - left) * scale, (bottom - top) * scale
+    layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    room = width - 60
+    heading = Tracked("In memory of", PLAYFAIR_SEMI, 54)
+    name = line(f"@{quote.username}", PLAYFAIR_HEAVY, 120, room, min_size=60)
+    footer = Tracked(f"{quote.server} · {quote.year}", PLAYFAIR_SEMI, 48)
+    if footer.width > room:
+        footer = line(f"{quote.server} · {quote.year}", PLAYFAIR_SEMI, 50, room, min_size=30)
+    rule = 6
+    above = heading.height + 16 + name.height + 46 + rule + 46
+    below = 46 + rule + 46 + footer.height
+    body = fit_quote(quoted(quote.text), PLAYFAIR_ITALIC, room, height - above - below, max_size=104, min_size=40, gap=8)
+    y = (height - above - below - body.height) // 2
+    white = (255, 255, 255, 255)
+    for item in (heading, name):
+        draw_text(layer, item, (width - item.width) // 2, y, align="left", fill=white)
+        y += item.height + 16
+    y += 30
+    draw = ImageDraw.Draw(layer)
+    draw.rectangle((width // 2 - 140, y, width // 2 + 140, y + rule), fill=white)
+    y += rule + 46
+    draw_text(layer, body, 30, y, room, fill=white)
+    y += body.height + 46
+    draw.rectangle((width // 2 - 140, y, width // 2 + 140, y + rule), fill=white)
+    y += rule + 46
+    draw_text(layer, footer, (width - footer.width) // 2, y, align="left", fill=white)
+    mask = Image.new("L", canvas.size, 0)
+    mask.paste(layer.getchannel("A").resize((right - left, bottom - top), Image.LANCZOS), (left, top))
+    _carve(canvas, mask)
+    return to_png(canvas, "quote")
+
+
 STYLES: dict[str, Style] = {}
 
 
@@ -634,6 +691,7 @@ for _style in (
     Style("cinematic", "Cinematic", "A film still with yellow subtitles", cinematic),
     Style("polaroid", "Polaroid", "An instant photo with the quote handwritten under it", polaroid),
     Style("cake", "Cake", "The quote piped in icing on a real cake for your server's day", cake),
+    Style("plaque", "Memorial", "The quote engraved in a real stone memorial", plaque),
     Style("minimal", "Minimal (light)", "A clean white card with a highlighter", minimal_light),
     Style("minimal_dark", "Minimal (dark)", "The clean card in dark colors", minimal_dark),
 ):
