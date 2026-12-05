@@ -153,7 +153,7 @@ class Harness:
             raise AssertionError("the clicked message should have been used")
 
         async def send_file(interaction, *, data, filename, title, description=None):
-            self.sent.append({"data": data, "filename": filename, "title": title})
+            self.sent.append({"data": data, "filename": filename, "title": title, "description": description})
 
         async def send_error(interaction, title, description):
             self.errors.append((title, description))
@@ -360,10 +360,18 @@ def test_quote_menu_quotes_the_clicked_message(storage):
 
     async def body(harness):
         assert harness.bot.tree.get_command("Quote Message", type=discord.AppCommandType.message) is not None
-        await harness.cog.quote_message(FakeInteraction(), types.SimpleNamespace(content="tests are **worth** it", author=author, guild=None))
-        assert harness.errors == [] and harness.sent[0]["filename"] == "quote.png"
-        await harness.cog.quote_message(FakeInteraction(), types.SimpleNamespace(content="", author=author, guild=None))
-        assert harness.errors == [("Quote Failed", "That message does not have any text to quote.")]
+        message = types.SimpleNamespace(content="tests are **worth** it", author=author, guild=None)
+        interaction = FakeInteraction()
+        await harness.cog.quote_message(interaction, message)  # a private list of styles first
+        picker = interaction.response.sent[0]["view"]
+        assert isinstance(picker, image_menu.QuoteStylePicker) and interaction.response.sent[0]["ephemeral"]
+        values = [option.value for option in picker.children[0].options]
+        assert values[0] == "random" and "portrait" in values and "stagetalk" in values
+        await harness.cog.run_quote(FakeInteraction(), message, "portrait")
+        assert harness.errors == [] and harness.sent[0]["filename"] == "quote.png" and "Portrait" in harness.sent[0]["description"]
+        empty = FakeInteraction()
+        await harness.cog.quote_message(empty, types.SimpleNamespace(content="", author=author, guild=None))
+        assert "Nothing To Quote" in empty.response.sent[0]["embed"].title and harness.sent[1:] == []
 
     run(storage, body)
     update_guild_settings(storage, GUILD_ID, {"blocked_commands": ["image text quote"]})
@@ -384,7 +392,7 @@ def test_quote_menu_counts_as_one_of_the_members_image_jobs(storage):
 
     async def body(harness):
         harness.bot.image_tools._user_jobs[1] = MAX_JOBS_PER_USER  # user 1 (FakeInteraction) is busy
-        await harness.cog.quote_message(FakeInteraction(), types.SimpleNamespace(content="hello", author=author, guild=None))
+        await harness.cog.run_quote(FakeInteraction(), types.SimpleNamespace(content="hello", author=author, guild=None), "portrait")
         assert harness.sent == [] and harness.errors == [("Quote Failed", USER_BUSY_MESSAGE)]
 
     run(storage, body)

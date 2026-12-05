@@ -213,7 +213,7 @@ MAX_CUSTOM_EMOJI = 20  # distinct ones fetched for one piece of text
 # channel) so the snark below is aimed at whoever's actually causing the pile-up.
 HEAVY_COMMANDS = frozenset(
     {"contentaware", "facebox", "blurfaces", "facecrop", "faceswap", "googlyeyes", "deepfry", "swirl", "shake",
-     "removebg", "wave", "rainbow", "spin", "pet", "bonk"}
+     "removebg", "wave", "rainbow", "spin", "pet", "bonk", "quote_gif"}
 )
 HEAVY_COMMAND_WINDOW_SECONDS = 30.0
 HEAVY_COMMAND_SNARK_THRESHOLD = 3

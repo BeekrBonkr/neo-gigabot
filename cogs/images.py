@@ -14,7 +14,7 @@ from discord import app_commands
 from discord.ext import commands
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps, ImageSequence
 
-from utils import image_carve, image_faces, richtext
+from utils import image_carve, image_faces, quote_styles, richtext
 from utils.imaging import (
     CPU_BOUND_TIMEOUT_SECONDS, MAX_GIF_FRAMES, MIN_GIF_FRAME_MS, current_video_source, encode_frames, frames_to_video, gif_durations,
     load_frames, thin_frames,
@@ -104,7 +104,13 @@ MOTIVATE_SUBTITLE_MIN_SIZE = 14
 # 2000/4000-char message limit will ever usefully fit - capping the input up front
 # keeps the fit-to-11-lines loop below fast and bounded no matter what gets quoted.
 QUOTE_MAX_INPUT_LENGTH = 400
-QUOTE_MAX_SHRINK_ATTEMPTS = 30
+QUOTE_RANDOM = "random"
+# Every style /image text quote can draw, after "Random" (the default). They are
+# offered by autocomplete: as fixed choices they would push /image past the
+# 8000 characters Discord allows one command group.
+QUOTE_STYLE_CHOICES = [app_commands.Choice(name="Random", value=QUOTE_RANDOM)] + [
+    app_commands.Choice(name=f"{style.label}: {style.description}"[:100], value=style.key) for style in quote_styles.STYLES.values()
+]
 
 
 class NotEnoughFacesError(Exception):
@@ -547,7 +553,13 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
             raise FileNotFoundError(f"Missing asset: {filename}. Put the legacy overlay PNGs in `assets/images/`.")
         return path
 
-    async def build_quote_image(self, message: discord.Message) -> tuple[bytes, str]:
+    @staticmethod
+    def quote_style(key: str | None) -> quote_styles.Style:
+        """The style called `key`, or a random one for None, "random" or a name not known."""
+        return quote_styles.STYLES.get(key or "") or random.choice(list(quote_styles.STYLES.values()))
+
+    async def build_quote_image(self, message: discord.Message, style: quote_styles.Style | str | None = None) -> tuple[bytes, str]:
+        """The quote image (or GIF) of a message, in `style` (a random one when not given)."""
         raw = (message.content or "").strip()
         if not raw:
             raise ValueError("That message does not have any text to quote.")
@@ -563,61 +575,47 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
         if len(pieces) > QUOTE_MAX_INPUT_LENGTH:
             content = richtext.RichText("".join(pieces[:QUOTE_MAX_INPUT_LENGTH]).rstrip() + "...", content.images)
 
-        avatar = message.author.display_avatar.replace(size=512)
-        avatar_bytes = await avatar.read()
+        author = message.author
+        avatar_bytes = await author.display_avatar.replace(size=1024).read()
+        color = getattr(author, "color", None)  # a member's top colored role; plain users have none
+        guild = message.guild
+        quote = quote_styles.Quote(
+            text=content,
+            display_name=author.display_name,
+            username=getattr(author, "name", None) or author.display_name,
+            server=getattr(guild, "name", None) or "Direct Messages",
+            channel=getattr(getattr(message, "channel", None), "name", None) if guild is not None else None,
+            when=getattr(message, "created_at", None) or discord.utils.utcnow(),
+            avatar=avatar_bytes,
+            color=color.to_rgb() if color is not None and getattr(color, "value", 0) else None,
+        )
+        chosen = style if isinstance(style, quote_styles.Style) else self.quote_style(style)
+        # all the Pillow work, in a worker thread: it takes long enough to stall the bot
+        return await self.bot.image_tools.run_cpu_bound(lambda: chosen.render(quote))
 
-        author = message.author.display_name
-
-        def draw() -> tuple[bytes, str]:
-            # all the Pillow work, in a worker thread: it takes long enough to stall the bot
-            with Image.open(io.BytesIO(avatar_bytes)) as avatar_image:
-                profile_pic = avatar_image.convert("RGBA").resize((400, 400), Image.LANCZOS)
-
-            vig = None
-            vig_path = self.assets_dir / "vig.png"
-            if vig_path.exists():
-                with Image.open(vig_path) as vig_image:
-                    vig = vig_image.convert("RGBA").resize((400, 400), Image.LANCZOS)
-
-            if vig is not None:
-                img = Image.alpha_composite(profile_pic, vig)
-            else:
-                img = profile_pic
-
-            img = img.convert("RGB").filter(ImageFilter.GaussianBlur(radius=5)).convert("RGBA")
-
-            overlay = Image.new("RGBA", img.size, (0, 0, 0, 110))
-            img = Image.alpha_composite(img, overlay)
-
-            max_width = int(img.width * 0.9)
-
-            def arrange(quoted: str) -> richtext.Layout:
-                body = richtext.RichText(f'"{quoted}"\n\n- {author}', content.images)
-                return richtext.layout(body, self.QUOTE_FONT, 23, max_width, gap=6)
-
-            # Shrink toward a shorter quote until it fits in 11 lines. Cuts by whichever
-            # is bigger of 10 chars or 10% of what's left, so this converges quickly even
-            # from the full QUOTE_MAX_INPUT_LENGTH, and is capped to guarantee it always
-            # terminates rather than looping on a string that can't shrink further.
-            pieces = richtext.clusters(content.text)
-            arranged = arrange(content.text)
-            keep = len(pieces)
-            attempts = 0
-            while len(arranged.lines) > 11 and keep > 20 and attempts < QUOTE_MAX_SHRINK_ATTEMPTS:
-                attempts += 1
-                keep = max(20, keep - max(10, keep // 10))
-                arranged = arrange("".join(pieces[:keep]).rstrip() + "...")
-
-            arranged.draw(
-                img, (img.width - max_width) // 2, img.height // 2 - arranged.height // 2, max_width,
-                fill=(255, 255, 255, 255), shadow=(2, (0, 0, 0, 255)),
+    async def send_quote(self, interaction: discord.Interaction, message: discord.Message | str, style_key: str | None) -> None:
+        """Make the quote and post it: the slash command and the Quote Message
+        menu both end here. `message` is the message, or a link to it. The
+        interaction must not have been answered yet."""
+        tools = self.bot.image_tools
+        await tools.defer(interaction)
+        style = self.quote_style(style_key)
+        try:
+            tools.claim_user_job(interaction)  # counts as one of their image jobs until this command ends
+            if isinstance(message, str):
+                message = await tools.fetch_message_from_link(interaction, message)
+            if style.animated:
+                await tools.note_heavy_command(interaction, "quote_gif")
+            data, filename = await self.build_quote_image(message, style)
+            await tools.send_processed_file(
+                interaction,
+                data=data,
+                filename=filename,
+                title="Quote",
+                description=f"Quoted message from {message.author.mention}. Style: {style.label}.",
             )
-
-            output = io.BytesIO()
-            img.save(output, "PNG")
-            return output.getvalue(), "quote.png"
-
-        return await self.bot.image_tools.run_cpu_bound(draw)
+        except Exception as exc:
+            await tools.send_error(interaction, "Quote Failed", tools.user_error_message(exc))
 
     # ---------- slash commands ----------
 
@@ -652,8 +650,8 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
             ),
             self.bot.embeds.field(
                 "Quote",
-                "`/image text quote <message_link>` only uses a Discord message link. "
-                "Or right-click the message, then Apps → Quote Message.",
+                "`/image text quote <message_link> [style]` only uses a Discord message link. Pick one of "
+                f"{len(quote_styles.STYLES)} styles or leave it random. Or right-click the message, then Apps → Quote Message.",
             ),
             self.bot.embeds.field("Other", "`/image effects deepfry` `/image misc pfp` `/image misc clearimagesource`"),
             self.bot.embeds.field("Color Filters", "`/filter invert/grayscale/sepia/hue/adjust/posterize/edges/emboss/vaporwave`"),
@@ -674,26 +672,17 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
         await self.bot.embeds.respond(interaction, title="Image Commands", fields=fields)
 
     @text.command(name="quote", description="Create a quote image from a Discord message link.")
-    @app_commands.describe(message_link="Paste a Discord message link.")
+    @app_commands.describe(message_link="Paste a Discord message link.", style="How the quote looks. Random if left out.")
     @app_commands.checks.cooldown(1, 5.0)
-    async def quote(self, interaction: discord.Interaction, message_link: str) -> None:
+    async def quote(self, interaction: discord.Interaction, message_link: str, style: str | None = None) -> None:
         if not await self.bot.image_tools.ensure_command_allowed(interaction, "quote"):
             return
+        await self.send_quote(interaction, message_link, style)  # a style name not on the list means random
 
-        await self.bot.image_tools.defer(interaction)
-        try:
-            self.bot.image_tools.claim_user_job(interaction)  # counts as one of their image jobs until this command ends
-            message = await self.bot.image_tools.fetch_message_from_link(interaction, message_link)
-            data, filename = await self.build_quote_image(message)
-            await self.bot.image_tools.send_processed_file(
-                interaction,
-                data=data,
-                filename=filename,
-                title="Quote",
-                description=f"Quoted message from {message.author.mention}.",
-            )
-        except Exception as exc:
-            await self.bot.image_tools.send_error(interaction, "Quote Failed", self.bot.image_tools.user_error_message(exc))
+    @quote.autocomplete("style")
+    async def quote_style_autocomplete(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+        typed = current.casefold().strip()
+        return [choice for choice in QUOTE_STYLE_CHOICES if typed in choice.name.casefold() or typed in choice.value][:25]
 
     @effects.command(name="extract", description="Re-upload the selected image or GIF.")
     @app_commands.describe(

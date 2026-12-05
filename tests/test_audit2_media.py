@@ -383,7 +383,7 @@ def test_quote_image_is_drawn_off_the_event_loop():
         content="hello there", guild=None,
         author=SimpleNamespace(display_name="A", display_avatar=SimpleNamespace(replace=lambda size: SimpleNamespace(read=read))),
     )
-    data, name = asyncio.run(images.build_quote_image(message))
+    data, name = asyncio.run(images.build_quote_image(message, "minimal"))
     assert name == "quote.png" and data
     assert calls
 
