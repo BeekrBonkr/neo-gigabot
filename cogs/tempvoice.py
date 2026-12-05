@@ -58,6 +58,7 @@ class TempVoice(commands.Cog):
             LOGGER.warning("Could not delete temporary voice channel %s: %s", channel.id, exc)
             return  # keep the record so it is tried again
         store.remove(self.bot.storage_path, channel.id)
+        hooks.after(self.bot, getattr(channel, "guild", None), "tempvoice", "removed", channel=channel)
 
     @commands.Cog.listener()
     async def on_voice_state_update(self, member: discord.Member, before: discord.VoiceState, after: discord.VoiceState) -> None:
@@ -81,6 +82,8 @@ class TempVoice(commands.Cog):
                 await self._move(member, existing)
                 return
             store.remove(self.bot.storage_path, channel_id)
+        if not await hooks.gate(self.bot, guild, "tempvoice", member=member, channel=hub):
+            return  # the server's "Only make a room if" said no; they stay in the hub
         settings = get_guild_settings(self.bot.storage_path, guild.id)
         # Start from the hub's own permissions. A channel created with overwrites of its own does
         # not take its category's, so without this a channel made under a staff-only or
@@ -101,6 +104,8 @@ class TempVoice(commands.Cog):
         store.add(self.bot.storage_path, channel.id, guild.id, member.id)
         if not await self._move(member, channel):
             await self._delete(channel)  # they left before they could be moved
+            return
+        hooks.after(self.bot, guild, "tempvoice", member=member, channel=channel, values={"room.owner": discord.utils.escape_mentions(member.display_name)})
 
     async def _move(self, member: discord.Member, channel: discord.abc.GuildChannel) -> bool:
         try:
