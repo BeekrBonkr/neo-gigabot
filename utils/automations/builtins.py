@@ -46,10 +46,11 @@ VARIABLES: dict[str, list[tuple[str, str, str]]] = {
 
 # key -> the built-in. module: the key in utils/modules.py MODULES (its switch).
 # blocks: the sealed blocks, each with the settings keys it reads (its knobs).
+# chain: the order the module editor draws them in (spots and blocks, top to bottom).
 # sockets: id -> what a server can plug in there.
 BUILTINS: dict[str, dict[str, Any]] = {
     "welcome": {
-        "name": "Welcome", "module": "welcome", "settings": "welcome",
+        "name": "Welcome", "module": "welcome", "settings": "welcome", "chain": ["gate", "greet", "after"],
         "summary": "Greets each new member in your welcome channels (text, embed and the welcome card) and can DM them.",
         "events": ["A member joins"],
         "blocks": [{"id": "greet", "label": "Greet the member", "about": "Posts the greeting in the welcome channels and sends the welcome DM.",
@@ -64,7 +65,7 @@ BUILTINS: dict[str, dict[str, Any]] = {
         },
     },
     "starboard": {
-        "name": "Starboard", "module": "starboard", "settings": "starboard",
+        "name": "Starboard", "module": "starboard", "settings": "starboard", "chain": ["gate", "sync", "after"],
         "summary": "Reposts messages that get enough stars to the starboard channel, and keeps their star count up to date.",
         "events": ["A reaction is added", "A reaction is removed", "A message is deleted"],
         "blocks": [{"id": "sync", "label": "Update the starboard", "about": "Counts the stars, posts the message once it has enough and updates the count after that.",
@@ -78,7 +79,7 @@ BUILTINS: dict[str, dict[str, Any]] = {
         },
     },
     "tempvoice": {
-        "name": "Temporary voice", "module": "tempvoice", "settings": "tempvoice",
+        "name": "Temporary voice", "module": "tempvoice", "settings": "tempvoice", "chain": ["gate", "make", "after", "remove", "removed"],
         "summary": "Makes a voice room for each member who joins the hub channel, and removes the room once it is empty.",
         "events": ["A member joins the hub voice channel", "A member leaves a voice channel"],
         "blocks": [{"id": "make", "label": "Make a room", "about": "Makes a voice channel next to the hub (same permissions), gives the member Manage Channel on it and moves them in.",

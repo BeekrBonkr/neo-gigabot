@@ -14,7 +14,7 @@ from typing import Any
 import discord
 from aiohttp import web
 
-from utils.automations import access, builtins, graph, model, store, templates
+from utils.automations import access, builtins, graph, model, module_graph, store, templates
 from utils.automations import commands as command_catalog
 from utils.automations.engine import Engine
 from utils.automations.variables import available
@@ -33,6 +33,7 @@ class AutomationRoutes:
         router.add_post("/v1/guilds/{guild_id}/automations", self.h_automations_action)
         router.add_get("/v1/guilds/{guild_id}/automation-variables", self.h_automation_variables)
         router.add_get("/v1/guilds/{guild_id}/module-nodes/{key}", self.h_module_nodes)
+        router.add_post("/v1/guilds/{guild_id}/module-nodes/{key}", self.h_module_nodes_action)
         router.add_post("/v1/guilds/{guild_id}/automation-variables", self.h_automation_variables_action)
 
     def _builder(self, guild: discord.Guild, user_id: int) -> discord.Member:
@@ -106,8 +107,87 @@ class AutomationRoutes:
         stats = store.run_stats(self.storage, guild.id)
         found = store.customizations(self.storage, guild.id)
         spots = {s["id"]: (self._automation_view(guild, found[s["trigger"]], stats, names) if s["trigger"] in found else None) for s in spec["sockets"]}
+        # the whole module on one canvas, for the module editor (what each spot opens: its draft if it has one)
+        canvas = module_graph.compose(key, {spot: (view["draft"] or view["rule"]) if view else None for spot, view in spots.items()})
+        for spot, view in spots.items():
+            canvas["spots"][spot]["version"] = view["version"] if view else None
+            try:
+                canvas["spots"][spot]["problems"] = (graph.check(view["draft"] or view["rule"])[1] + access.bot_problems(guild, view["draft"] or view["rule"])) if view else []
+            except model.RuleError as exc:
+                canvas["spots"][spot]["problems"] = [{"level": "error", "message": str(exc), "node": None, "field": None}]
         return web.json_response({"module": spec, "module_on": module_enabled(self.storage, guild.id, spec["module"]), "knobs": knobs,
-                                  "customizations": spots, "names": names})
+                                  "customizations": spots, "names": names, "canvas": canvas})
+
+    async def h_module_nodes_action(self, request: web.Request) -> web.Response:
+        """Save the module editor: every spot that came (spot id -> {rule, version},
+        an empty rule clearing the spot). Publish checks every spot before it
+        stores any, so a refusal changes nothing."""
+        guild = self._guild(request)
+        body = await self._json(request)
+        member = self._builder(guild, self._user_id(request, str(body.get("user_id", ""))))
+        key = request.match_info["key"]
+        if key not in builtins.BUILTINS:
+            raise self.Error(404, "That module has no node view yet.")
+        action = str(body.get("action", ""))
+        if action not in ("draft", "publish"):
+            raise self.Error(400, "Unknown action.")
+        spec = builtins.BUILTINS[key]
+        sent = body.get("spots") if isinstance(body.get("spots"), dict) else {}
+        found = store.customizations(self.storage, guild.id)
+        plan = []
+        for spot, socket in spec["sockets"].items():
+            if spot not in sent:
+                continue
+            item = sent[spot] if isinstance(sent[spot], dict) else {}
+            rule = item.get("rule")
+            empty = not isinstance(rule, dict) or not [n for n in rule.get("nodes") or [] if isinstance(n, dict)]
+            if not empty and (rule.get("trigger") or {}).get("type") != builtins.socket_trigger(key, spot):
+                raise self.Error(400, f"{socket['label']}: a customization stays in its spot.")
+            plan.append((spot, socket, found.get(builtins.socket_trigger(key, spot)), None if empty else rule, item.get("version")))
+        if action == "publish":
+            checked = []
+            for spot, socket, existing, rule, version in plan:
+                if rule is not None:
+                    try:
+                        rule = model.validate_rule(rule)
+                    except model.RuleError as exc:
+                        raise self.Error(400, f"{socket['label']}: {exc}", field=f"{spot}|{exc.where or ''}") from None
+                    problems = access.editor_problems(guild, member, rule)
+                    if problems:
+                        raise self.Error(403, f"{socket['label']}: {problems[0]}")
+                    unconfirmed = [warning for warning in model.dangers(rule) if not body.get("confirmed")]
+                    if unconfirmed:
+                        raise self.Error(409, f"Confirm this first: {unconfirmed[0]}", field="confirm")
+                checked.append((spot, socket, existing, rule, version))
+            plan = checked
+        done, out = [], {}
+        for spot, socket, existing, rule, version in plan:
+            name = builtins.addon_name(key, spot)
+            try:
+                if rule is None:
+                    # an emptied spot: publishing clears it; a draft only clears one that never ran
+                    if existing and (action == "publish" or not existing["published"]):
+                        store.delete(self.storage, guild.id, existing["id"])
+                        done.append(f"cleared {socket['label'].lower()}")
+                    out[spot] = {"version": None, "problems": []}
+                    continue
+                if action == "publish":
+                    saved = store.save(self.storage, guild.id, name, rule, member.id, existing["id"] if existing else None, enabled=True)
+                else:
+                    saved = store.save_draft(self.storage, guild.id, name, rule, member.id, existing["id"] if existing else None,
+                                             expected_version=str(version) if existing and version else None)
+            except store.AutomationConflict as exc:
+                raise self.Error(409, f"{socket['label']}: {exc}") from None
+            except model.RuleError as exc:
+                raise self.Error(400, f"{socket['label']}: {exc}", field=f"{spot}|{exc.where or ''}") from None
+            except store.AutomationError as exc:
+                raise self.Error(400, f"{socket['label']}: {exc}") from None
+            current = saved["draft"] or saved["rule"]
+            out[spot] = {"version": saved["version"], "problems": graph.check(current)[1] + access.bot_problems(guild, current)}
+            done.append(socket["label"].lower())
+        verb = "Published" if action == "publish" else "Saved a draft of"
+        detail = f"{verb} the {spec['name']} module's nodes" if done else f"Nothing changed in the {spec['name']} module's nodes"
+        return web.json_response({"ok": True, "detail": detail, "spots": out})
 
     async def h_automation(self, request: web.Request) -> web.Response:
         guild = self._guild(request)

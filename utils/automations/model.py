@@ -473,13 +473,17 @@ def catalog() -> dict[str, Any]:
     """Everything the builder offers, for the website."""
     from utils.automations import variables  # here, so the two modules don't import each other at load
 
-    from utils.automations import graph
+    from utils.automations import graph, module_graph
 
+    nodes = graph.node_catalog()
+    nodes.update(module_graph.node_types())  # the module editor's locked nodes
+    triggers = {key: {k: v for k, v in spec.items()} for key, spec in TRIGGERS.items()}
+    triggers.update(module_graph.triggers())  # shown only: never valid in a saved rule
     return {
         "version": SCHEMA_VERSION, "limits": dict(LIMITS), "cooldown_scopes": list(COOLDOWN_SCOPES),
-        "triggers": {key: {k: v for k, v in spec.items()} for key, spec in TRIGGERS.items()},
+        "triggers": triggers,
         "conditions": CONDITIONS, "steps": STEPS, "operators": graph.OPERATORS, "variables": variables.CATALOG,
-        "nodes": graph.node_catalog(), "socket_types": list(graph.TYPES),
+        "nodes": nodes, "socket_types": list(graph.TYPES),
         "builtins": builtins.catalog(),
     }
 

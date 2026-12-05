@@ -1,0 +1,132 @@
+"""The module editor (owner decision 2026-12-05): the whole module on one
+canvas for the website, and saving every spot at once through the bridge."""
+
+from __future__ import annotations
+
+import asyncio
+
+from aiohttp.test_utils import TestClient, TestServer
+
+from test_automations_bridge import ADMIN, AUTH, GUILD, SAM, world
+from utils.automations import builtins, graph, model, module_graph, store
+
+AFTER = builtins.socket_trigger("welcome", "after")
+GATE = builtins.socket_trigger("welcome", "gate")
+
+
+def after_rule(text="Hi {member.name}"):
+    return {"v": 2, "trigger": {"type": AFTER, "options": {}},
+            "nodes": [{"id": "s1", "type": "send_message", "options": {"content": text}}],
+            "links": [{"from": "trigger", "port": "next", "to": "s1", "toPort": "in"}],
+            "layout": {"trigger": [5, 5], "s1": [405, 5]}}
+
+
+def gate_rule():
+    return {"v": 2, "trigger": {"type": GATE, "options": {}},
+            "nodes": [{"id": "c1", "type": "is_bot", "options": {"value": False}}],
+            "links": [{"from": "c1", "port": "out", "to": "trigger", "toPort": "only_if"}]}
+
+
+# ---------- the canvas ----------
+
+def test_the_canvas_holds_the_module_locked_and_each_spot_at_its_place():
+    canvas = module_graph.compose("tempvoice", {"after": {**after_rule(), "trigger": {"type": builtins.socket_trigger("tempvoice", "after"), "options": {}}}})
+    rule = canvas["rule"]
+    assert rule["trigger"]["type"] == "module:tempvoice"
+    order = [b for _, b in canvas["chain"]]
+    assert order == ["zpgate", "zmmake", "zpafter", "zmremove", "zpremoved"]  # each After spot right after the block it follows
+    ys = [rule["layout"][node][1] for node in ["trigger", *order]]
+    assert ys == sorted(ys) and len(set(rule["layout"][node][0] for node in ["trigger", *order])) == 1  # top to bottom
+    # the customization sits where its spot is, kept relative to it, wired to the spot's node
+    spot = rule["layout"]["zpafter"]
+    assert rule["layout"]["s1"] == [spot[0] + 400, spot[1]]
+    assert {"from": "zpafter", "port": "next", "to": "s1", "toPort": "in"} in rule["links"]
+    assert canvas["spots"]["after"]["node"] == "zpafter" and canvas["spots"]["gate"]["node"] == "zpgate"
+
+
+def test_clashing_ids_are_renamed_and_no_module_node_is_a_valid_rule():
+    clash = {**after_rule(), "nodes": [{"id": "zmgreet", "type": "send_message", "options": {"content": "x"}}],
+             "links": [{"from": "trigger", "port": "next", "to": "zmgreet", "toPort": "in"}]}
+    rule = module_graph.compose("welcome", {"after": clash})["rule"]
+    ids = [n["id"] for n in rule["nodes"]]
+    assert len(ids) == len(set(ids)) and "zmgreet1" in ids
+    assert {"from": "zpafter", "port": "next", "to": "zmgreet1", "toPort": "in"} in rule["links"]
+    catalog = model.catalog()
+    assert catalog["nodes"]["module:welcome:greet"]["locked"] and catalog["triggers"]["module:welcome"]["hidden"]
+    assert "module:welcome" not in model.TRIGGERS  # shown only: nothing can be saved with it
+    assert graph.check({"v": 2, "trigger": {"type": "module:welcome", "options": {}}, "nodes": [], "links": []})[1]
+
+
+# ---------- saving every spot ----------
+
+def run(storage, scenario):
+    w = world(storage)
+
+    async def go():
+        async with TestClient(TestServer(w.cog.build_app())) as client:
+            async def save(key="welcome", **body):
+                response = await client.post(f"/v1/guilds/{GUILD}/module-nodes/{key}", headers=AUTH, json={"user_id": str(ADMIN), **body})
+                return response.status, await response.json()
+
+            async def get(key="welcome", user=ADMIN):
+                response = await client.get(f"/v1/guilds/{GUILD}/module-nodes/{key}", headers=AUTH, params={"user_id": str(user)})
+                return response.status, await response.json()
+
+            await scenario(w, save, get)
+
+    asyncio.run(go())
+
+
+def test_a_draft_keeps_the_spots_and_publishing_makes_them_run(storage):
+    async def scenario(w, save, get):
+        status, reply = await save(action="draft", spots={"after": {"rule": after_rule()}})
+        assert status == 200 and reply["spots"]["after"]["version"]
+        entry = store.customizations(storage, GUILD)[AFTER]
+        assert not entry["published"] and entry["name"] == builtins.addon_name("welcome", "after")
+        status, reply = await save(action="publish", spots={"after": {"rule": after_rule(), "version": reply["spots"]["after"]["version"]},
+                                                            "gate": {"rule": gate_rule()}})
+        assert status == 200, reply
+        found = store.customizations(storage, GUILD)
+        assert found[AFTER]["published"] and found[AFTER]["enabled"] and found[GATE]["published"]
+        status, page = await get()
+        assert page["canvas"]["spots"]["after"]["version"] and any(n["type"] == "send_message" for n in page["canvas"]["rule"]["nodes"])
+        assert store.list_for_guild(storage, GUILD) and not [e for e in store.list_for_guild(storage, GUILD) if not e["builtin"]]  # no automations made
+
+    run(storage, scenario)
+
+
+def test_publishing_checks_every_spot_before_storing_any(storage):
+    async def scenario(w, save, get):
+        broken = {"v": 2, "trigger": {"type": GATE, "options": {}}, "nodes": [{"id": "s1", "type": "send_message", "options": {"content": "x"}}],
+                  "links": [{"from": "trigger", "port": "next", "to": "s1", "toPort": "in"}]}
+        status, reply = await save(action="publish", spots={"after": {"rule": after_rule()}, "gate": {"rule": broken}})
+        assert status == 400 and reply["error"].startswith("Only greet if") and reply["field"].startswith("gate|")
+        assert store.customizations(storage, GUILD) == {}  # the good spot wasn't stored either
+        wrong = {**after_rule(), "trigger": {"type": "member_join", "options": {}}}
+        status, reply = await save(action="publish", spots={"after": {"rule": wrong}})
+        assert status == 400 and "stays in its spot" in reply["error"]
+
+    run(storage, scenario)
+
+
+def test_an_emptied_spot_is_cleared_on_publish_but_a_draft_keeps_what_runs(storage):
+    async def scenario(w, save, get):
+        await save(action="publish", spots={"after": {"rule": after_rule()}})
+        status, reply = await save(action="draft", spots={"after": {"rule": None}})
+        assert status == 200 and AFTER in store.customizations(storage, GUILD)  # a draft never removes what runs
+        status, reply = await save(action="publish", spots={"after": {"rule": None}})
+        assert status == 200 and store.customizations(storage, GUILD) == {}
+
+    run(storage, scenario)
+
+
+def test_only_builders_may_save_and_unknown_modules_are_refused(storage):
+    async def scenario(w, save, get):
+        status, _ = await save(action="draft", spots={}, user_id=str(SAM))
+        assert status == 403
+        status, _ = await save(key="nope", action="draft", spots={})
+        assert status == 404
+        status, _ = await save(action="dance", spots={})
+        assert status == 400
+
+    run(storage, scenario)
