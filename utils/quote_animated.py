@@ -15,7 +15,7 @@ import json
 import math
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter, ImageOps, ImageSequence
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps, ImageSequence
 
 from utils import quote_styles as qs
 from utils import richtext
@@ -371,9 +371,62 @@ def billboard(quote: qs.Quote) -> tuple[bytes, str]:
     return write_animation(frames, durations, 0, keep_gif=True), "quote.gif"
 
 
+BOTTLE_NOTE_FLAT = (780, 1000)  # the note as written, before it is laid onto the card in the photo
+BOTTLE_ZOOM = (110, 36, 1520, 829)  # the push-in ends on the card (on bottle.jpg)
+
+
+def _bottle_note(quote: qs.Quote) -> Image.Image:
+    """The card, aged and written on by hand: transparent where the photo's own
+    card shows through."""
+    width, height = BOTTLE_NOTE_FLAT
+    note = Image.new("RGBA", (width, height), (214, 178, 118, 70))  # the sea has yellowed it
+    edges = Image.new("L", (width, height), 0)
+    ImageDraw.Draw(edges).rectangle((0, 0, width - 1, height - 1), outline=255, width=46)
+    edges = edges.filter(ImageFilter.GaussianBlur(40))
+    note.alpha_composite(Image.merge("RGBA", (*Image.new("RGB", (width, height), (150, 104, 52)).split(), edges.point(lambda v: v * 3 // 4))))
+    ink = (66, 42, 26, 230)
+    margin = 70
+    sign = qs.line(f"- {quote.display_name} (@{quote.username})", qs.CAVEAT, 54, width - margin * 2, min_size=28)
+    where = qs.line(f"{quote.server}, {quote.year}", qs.CAVEAT, 48, width - margin * 2, min_size=26)
+    room = height - margin * 2 - sign.height - where.height - 40
+    body = qs.fit_quote(quote.text, qs.CAVEAT, width - margin * 2, room, max_size=96, min_size=34, gap=0)
+    qs.draw_text(note, body, margin, margin + (room - body.height) // 3, width - margin * 2, align="left", fill=ink)
+    bottom = height - margin
+    qs.draw_text(note, where, width - margin - where.width, bottom - where.height, align="left", fill=ink)
+    qs.draw_text(note, sign, width - margin - sign.width, bottom - where.height - 8 - sign.height, align="left", fill=ink)
+    return note.filter(ImageFilter.GaussianBlur(0.8))
+
+
+def message_in_a_bottle(quote: qs.Quote) -> tuple[bytes, str]:
+    """A real bottle washes up and is picked up, then the note from it lies on the sand."""
+    data = _tracking("bottle")
+    frames = [frame.convert("RGB") for frame in _footage("bottle")]
+    with Image.open(qs.ASSETS_DIR / "bottle.jpg") as source:
+        photo = source.convert("RGBA")
+    original = photo.copy()
+    qs.warp_onto(photo, _bottle_note(quote), data["card"])
+    # the twig lies across the card's top corner: put it back over the note (it is far darker than the card)
+    twig = original.convert("L").point(lambda v: 255 if v < 150 else 0).filter(ImageFilter.GaussianBlur(1.5))
+    area = Image.new("L", photo.size, 0)
+    ImageDraw.Draw(area).polygon([tuple(point) for point in data["card"]], fill=255)
+    photo.paste(original, (0, 0), ImageChops.multiply(twig, area))
+    size = tuple(data["size"])
+    full = (0.0, 0.0, float(photo.width), float(photo.height))
+    push = 16
+    for step in range(push + 1):
+        t = step / push
+        t = t * t * (3 - 2 * t)
+        box = tuple(round(a + (b - a) * t) for a, b in zip(full, BOTTLE_ZOOM))
+        frames.append(photo.crop(box).convert("RGB").resize(size, Image.LANCZOS))
+    durations = [round(1000 / data["fps"])] * len(frames)
+    durations[-1] = 2500
+    return _dithered_gif(frames, durations), "quote.gif"
+
+
 for _style in (
     qs.Style("cookie", "Fortune Cookie", "Real hands crack a cookie with your quote inside (GIF)", fortune_cookie, animated=True),
     qs.Style("billboard", "Billboard", "A drone flies up to a real highway billboard with your quote (GIF)", billboard, animated=True),
+    qs.Style("bottle", "Message in a Bottle", "A bottle washes up with your quote on the note inside (GIF)", message_in_a_bottle, animated=True),
     qs.Style("banner", "Airplane Banner", "A real plane towing your quote across the sky (GIF)", banner, animated=True),
     qs.Style("newspaper", "Newspaper", "1950s footage of the quote on a front page (GIF)", newspaper, animated=True),
     qs.Style("stagetalk", "Stage Talk", "A speaker on stage wearing your avatar, with subtitles (GIF)", stage_talk, animated=True),

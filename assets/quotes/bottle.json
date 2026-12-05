@@ -1,0 +1,1 @@
+{"fps": 12, "size": [576, 324], "cuts": [30], "card": [[663.5, 62.5], [1133.1, 180.0], [977.7, 821.4], [509.2, 709.1]], "note": "cuts: frames where a new shot starts; card: the card's corners on bottle.jpg (top-left, top-right, bottom-right, bottom-left)"}
