@@ -42,6 +42,18 @@ VARIABLES: dict[str, list[tuple[str, str, str]]] = {
         ("starboard.message_link", "Link to the starred message", "https://discord.com/channels/1/2/4"),
     ],
     "room": [("room.owner", "Who the room was made for", "Sam")],
+    "automod": [
+        ("automod.rule", "Which rule the message broke", "Invite links"),
+        ("automod.action", "What automod did: delete, warn or mute", "warn"),
+    ],
+    "antiraid": [
+        ("antiraid.reason", "Why anti-raid turned them away", "Account too new"),
+    ],
+    "lockdown": [
+        ("lockdown.joins", "How many accounts joined to start it", "10"),
+        ("lockdown.minutes", "How long the lockdown lasts, in minutes", "10"),
+    ],
+    "log": [("log.title", "What happened, as the log's title says", "Message Deleted")],
 }
 
 # key -> the built-in. module: the key in utils/modules.py MODULES (its switch).
@@ -127,6 +139,48 @@ BUILTINS: dict[str, dict[str, Any]] = {
                      "help": "Conditions the member has to meet to make a suggestion. The channel is where they used /suggest."},
             "after": {"kind": "after", "label": "After a suggestion is posted", "provides": ["member", "channel", "message", "suggestion"],
                       "help": "Runs after the suggestion is posted. The channel and message are the suggestion's own."},
+        },
+    },
+    "automod": {
+        "name": "Automod", "module": "automod", "settings": "automod", "chain": ["gate", "enforce", "after"],
+        "summary": "Removes messages that break the rules you turned on (scam links, invites, banned words, mass mentions, spam) and can warn or mute.",
+        "events": ["A message breaks one of automod's rules"],
+        "blocks": [{"id": "enforce", "label": "Act on the message", "about": "Deletes the message, tells the member why, and warns or mutes them if that rule says so.",
+                    "knobs": ["automod_scam_action", "automod_invites_action", "automod_words_action", "automod_banned_words", "automod_mentions_action",
+                              "automod_mention_limit", "automod_crosspost_action", "automod_spam_action", "automod_spam_limit"]}],
+        "sockets": {
+            "gate": {"kind": "gate", "mode": "skip_when", "label": "Let it through if", "provides": ["member", "channel", "message", "automod"],
+                     "help": "When these conditions say yes, automod leaves this message alone, like for a role you trust. If it breaks, automod acts as usual."},
+            "after": {"kind": "after", "label": "After automod acts", "provides": ["member", "channel", "automod"],
+                      "help": "Runs after automod removed a message (and warned or muted, if it did). The channel is where it was posted; the message is gone."},
+        },
+    },
+    "antiraid": {
+        "name": "Anti-raid", "module": "antiraid", "settings": "antiraid", "chain": ["gate", "turnaway", "after", "lockdown", "locked"],
+        "summary": "Turns away new accounts that are too young and locks the server down when too many accounts join at once.",
+        "events": ["A member joins"],
+        "blocks": [{"id": "turnaway", "label": "Turn away a new member", "about": "Kicks an account that is too new, or anyone joining during a lockdown, and tells them why.",
+                    "knobs": ["antiraid_min_account_age_days"]},
+                   {"id": "lockdown", "label": "Lock down on a join wave", "about": "Starts a lockdown when too many accounts join too quickly.",
+                    "knobs": ["antiraid_enabled", "antiraid_join_limit", "antiraid_window_seconds", "antiraid_lockdown_minutes"]}],
+        "sockets": {
+            "gate": {"kind": "gate", "mode": "skip_when", "label": "Let them in if", "provides": ["member", "antiraid"],
+                     "help": "When these conditions say yes, anti-raid lets this member stay. The Welcome module still doesn't greet them. If it breaks, anti-raid acts as usual."},
+            "after": {"kind": "after", "label": "After someone is turned away", "provides": ["member", "antiraid"],
+                      "help": "Runs after anti-raid kicks a new member. They have already left."},
+            "locked": {"kind": "after", "label": "After a lockdown starts", "provides": ["lockdown"],
+                       "help": "Runs once when a lockdown starts. There is no member or channel: pick where to post in your blocks."},
+        },
+    },
+    "logging": {
+        "name": "Activity log", "module": "logging", "settings": "logging", "chain": ["gate", "log"],
+        "summary": "Records what happens in the server (edits, deletes, joins, role and channel changes) in a log channel and on the website.",
+        "events": ["Something happens that the log records"],
+        "blocks": [{"id": "log", "label": "Record it", "about": "Keeps an entry for the website's log and posts it in the log channel.",
+                    "knobs": ["logging_channel_id", "ignored_log_channels", "ignored_users", "logging_keep_days"]}],
+        "sockets": {
+            "gate": {"kind": "gate", "mode": "skip_when", "label": "Don't log when", "provides": ["member", "channel", "log"],
+                     "help": "When these conditions say yes, this entry isn't recorded. The member and channel are who and where, when the entry has them."},
         },
     },
     "starboard": {

@@ -8,6 +8,7 @@ import discord
 from discord.ext import commands, tasks
 
 from utils.activity_log import prune_all as prune_activity
+from utils.automations import hooks
 from utils.activity_log import record as record_activity
 from utils.settings import get_guild_settings
 
@@ -133,6 +134,13 @@ class Logging(commands.Cog):
             ignored_users = {int(u) for u in (settings.get("ignored_users") or [])}
             if int(user_id) in ignored_users:
                 return
+
+        # the server's own "don't log when" (module nodes); a dictionary lookup when it has none
+        get_member, get_channel = getattr(guild, "get_member", None), getattr(guild, "get_channel", None)
+        member = get_member(int(user_id)) if user_id is not None and get_member else None
+        where = get_channel(int(channel_id)) if channel_id is not None and get_channel else None
+        if not await hooks.gate(self.bot, guild, "logging", member=member, channel=where, values={"log.title": embed.title or "Event"}):
+            return
 
         # Keep a copy for the website's log viewer, whether or not a channel is set.
         try:

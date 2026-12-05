@@ -8,6 +8,7 @@ import aiohttp
 import discord
 from discord.ext import commands, tasks
 
+from utils.automations import hooks
 from utils.numbers import is_digits
 from utils import automod as rules
 from utils import scamflags
@@ -286,6 +287,14 @@ class Automod(commands.Cog):
     async def _enforce(self, message: discord.Message, rule: str, action: str, settings: dict) -> None:
         guild, member = message.guild, message.author
         label = rules.RULE_LABELS[rule]
+        values = {"automod.rule": label, "automod.action": action}
+        if not await hooks.gate(self.bot, guild, "automod", member=member, channel=message.channel, message=message, values=values):
+            return  # the server's "let it through if" said so (module nodes)
+        await self._act(message, rule, action, settings, label)
+        hooks.after(self.bot, guild, "automod", member=member, channel=message.channel, values=values)
+
+    async def _act(self, message: discord.Message, rule: str, action: str, settings: dict, label: str) -> None:
+        guild, member = message.guild, message.author
         try:
             await message.delete()
         except discord.HTTPException:

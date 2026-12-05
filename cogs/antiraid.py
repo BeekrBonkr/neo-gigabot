@@ -9,6 +9,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from utils.automations import hooks
 from utils.cases import add_case
 from utils.durations import format_duration, parse_duration
 from utils.modules import enabled_in
@@ -118,7 +119,7 @@ class AntiRaid(commands.Cog):
         except discord.HTTPException:
             pass
 
-    async def _turn_away(self, member: discord.Member, why: str, dm: str) -> None:
+    async def _turn_away(self, member: discord.Member, why: str, dm: str) -> bool:
         try:
             await member.send(embed=self.bot.embeds.warning_embed(f"You were removed from {member.guild.name}", dm))
         except discord.HTTPException:
@@ -127,8 +128,9 @@ class AntiRaid(commands.Cog):
             await member.kick(reason=why)
         except discord.HTTPException as exc:
             LOGGER.warning("Anti-raid could not kick %s in guild %s: %s", member.id, member.guild.id, exc)
-            return
+            return False
         add_case(self.bot.storage_path, member.guild.id, member.id, self.bot.user.id, "Anti-Raid Kick", why)
+        return True
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:
@@ -140,7 +142,11 @@ class AntiRaid(commands.Cog):
             return
         reason = turn_away_reason(self.bot.storage_path, member, self.tracker)
         if reason is not None:
-            await self._turn_away(member, *reason)
+            values = {"antiraid.reason": reason[0]}
+            if not await hooks.gate(self.bot, guild, "antiraid", member=member, values=values):
+                return  # the server's "let them in if" said so (module nodes)
+            if await self._turn_away(member, *reason):
+                hooks.after(self.bot, guild, "antiraid", member=member, values=values)
             return
         if not settings.get("antiraid_enabled"):
             return
@@ -149,6 +155,7 @@ class AntiRaid(commands.Cog):
             minutes = int(settings.get("antiraid_lockdown_minutes", 10) or 10)
             self.tracker.lock(guild.id, minutes)
             LOGGER.warning("Anti-raid lockdown started in guild %s (%s joins in %ss)", guild.id, limit, window)
+            hooks.after(self.bot, guild, "antiraid", "locked", values={"lockdown.joins": str(limit), "lockdown.minutes": str(minutes)})
             await self._alert(
                 guild, "🛡️ Lockdown Started",
                 f"{limit} accounts joined within {window} seconds. New members will be kicked for the next **{minutes} minute(s)**.\n"
