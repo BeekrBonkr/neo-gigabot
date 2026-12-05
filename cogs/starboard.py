@@ -7,6 +7,7 @@ import weakref
 import discord
 from discord.ext import commands
 
+from utils.automations import hooks
 from utils.modules import module_enabled
 from utils.settings import (
     get_starboard_channel_id,
@@ -110,6 +111,8 @@ class Starboard(commands.Cog):
 
         if star_count < get_starboard_threshold(self.bot.storage_path, guild.id):
             return
+        if not await hooks.gate(self.bot, guild, "starboard", member=message.author, channel=source_channel, message=message):
+            return  # the server's "Only post if" said no (asked again on the next star)
 
         try:
             starboard_message = await starboard_channel.send(
@@ -121,6 +124,9 @@ class Starboard(commands.Cog):
             return
 
         save_starboard_post(self.bot.storage_path, guild.id, message.id, starboard_message.id, star_count)
+        hooks.after(self.bot, guild, "starboard", member=message.author, channel=source_channel, message=message,
+                    values={"starboard.stars": str(star_count), "starboard.link": getattr(starboard_message, "jump_url", ""),
+                            "starboard.message_link": getattr(message, "jump_url", "")})
 
     @staticmethod
     def _everyone_sees(guild: discord.Guild, channel, board=None) -> bool:
