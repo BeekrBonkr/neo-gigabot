@@ -54,6 +54,10 @@ VARIABLES: dict[str, list[tuple[str, str, str]]] = {
         ("lockdown.minutes", "How long the lockdown lasts, in minutes", "10"),
     ],
     "log": [("log.title", "What happened, as the log's title says", "Message Deleted")],
+    "warning": [
+        ("warning.count", "How many warnings the member has (in the window, if one is set)", "3"),
+        ("warning.action", "What the warning limit does: mute, kick or ban", "mute"),
+    ],
 }
 
 # key -> the built-in. module: the key in utils/modules.py MODULES (its switch).
@@ -181,6 +185,40 @@ BUILTINS: dict[str, dict[str, Any]] = {
         "sockets": {
             "gate": {"kind": "gate", "mode": "skip_when", "label": "Don't log when", "provides": ["member", "channel", "log"],
                      "help": "When these conditions say yes, this entry isn't recorded. The member and channel are who and where, when the entry has them."},
+        },
+    },
+    "moderation": {
+        "name": "Moderation", "module": "moderation", "settings": "moderation", "chain": ["gate", "escalate", "after"],
+        "summary": "The moderation commands, and what happens on its own when a member reaches the warning limit.",
+        "events": ["A member reaches the warning limit"],
+        "blocks": [{"id": "escalate", "label": "Act on the warning limit", "about": "Mutes, kicks or bans a member once they have enough warnings, and DMs them if that is on.",
+                    "knobs": ["warn_threshold", "warn_action", "warn_mute_duration", "warn_window_days", "dm_on_mod_action"]}],
+        "sockets": {
+            "gate": {"kind": "gate", "mode": "skip_when", "label": "Don't act when", "provides": ["member", "warning"],
+                     "help": "When these conditions say yes, reaching the warning limit does nothing this time. If it breaks, the limit acts as usual."},
+            "after": {"kind": "after", "label": "After the warning limit acts", "provides": ["member", "warning"],
+                      "help": "Runs after the member was muted, kicked or banned for reaching the warning limit."},
+        },
+    },
+    "modlog": {
+        "name": "Mod log", "module": "modlog", "settings": "modlog", "chain": ["gate", "post"],
+        "summary": "Posts moderation actions (warns, mutes, kicks, bans) in the mod log channel.",
+        "events": ["A moderator or the bot acts on a member"],
+        "blocks": [{"id": "post", "label": "Post in the mod log", "about": "Posts who did what to whom, and why, in the mod log channel. Cases are recorded either way.",
+                    "knobs": ["mod_log_channel_id", "mod_log_events"]}],
+        "sockets": {
+            "gate": {"kind": "gate", "mode": "skip_when", "label": "Don't post when", "provides": ["member", "case"],
+                     "help": "When these conditions say yes, this action isn't posted in the mod log. It is still recorded as a case."},
+        },
+    },
+    "snipe": {
+        "name": "Snipe", "module": "snipe", "settings": "snipe", "chain": ["gate", "keep"],
+        "summary": "Keeps the last message someone deleted in each channel for a short while, for /snipe.",
+        "events": ["Someone deletes their own message"],
+        "blocks": [{"id": "keep", "label": "Keep it for /snipe", "about": "Holds the deleted message for /snipe. Messages the bot or a moderator removed are never kept.", "knobs": []}],
+        "sockets": {
+            "gate": {"kind": "gate", "mode": "skip_when", "label": "Don't keep it when", "provides": ["member", "channel", "message"],
+                     "help": "When these conditions say yes, the deleted message isn't kept for /snipe, like in a private channel."},
         },
     },
     "starboard": {

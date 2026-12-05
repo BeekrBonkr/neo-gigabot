@@ -17,6 +17,7 @@ import pyfiglet
 from discord import app_commands
 from discord.ext import commands
 
+from utils.automations import hooks
 from utils.modules import enabled_in
 from utils.settings import blocking_entry, get_guild_settings
 
@@ -1338,6 +1339,8 @@ class Fun(commands.Cog):
             return
         if await self._deleted_by_someone_else(message):
             return
+        if not await hooks.gate(self.bot, message.guild, "snipe", member=message.author, channel=message.channel, message=message):
+            return  # the server's "don't keep it when" said so (module nodes)
 
         content = (message.content or "")[:SNIPE_MAX_CONTENT_LENGTH]
         # One entry per channel that ever saw a deletion, and expired snipes are

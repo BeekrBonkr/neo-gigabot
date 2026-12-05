@@ -324,6 +324,10 @@ class Moderation(commands.Cog):
             return
         if not is_mod_log_event_enabled(self.bot.storage_path, guild.id, event):
             return
+        values = {"case.action": "unban" if title.startswith("🔓") else event, "case.reason": hooks._plain(reason or "No reason given"),
+                  "case.moderator": hooks._plain(getattr(moderator, "display_name", None) or getattr(moderator, "name", ""))}
+        if not await hooks.gate(self.bot, guild, "modlog", member=target if hasattr(target, "roles") else None, values=values):
+            return  # the server's "don't post when" said so (module nodes); the case is recorded above
         channel_id = get_mod_log_channel_id(self.bot.storage_path, guild.id)
         channel = guild.get_channel(channel_id) if channel_id else None
         if not isinstance(channel, discord.TextChannel):
@@ -374,6 +378,9 @@ class Moderation(commands.Cog):
             return
 
         reason = f"Automatic action: reached {warning_count} warning(s) (threshold {threshold})"
+        values = {"warning.count": str(warning_count), "warning.action": str(action)}
+        if not await hooks.gate(self.bot, guild, "moderation", member=user, values=values):
+            return  # the server's "don't act when" said so (module nodes)
 
         if action == "mute":
             delta = parse_duration(str(settings.get("warn_mute_duration", "1h"))) or timedelta(hours=1)
@@ -415,6 +422,9 @@ class Moderation(commands.Cog):
                 guild, event="ban", title="🔨 Auto-Banned (Warning Threshold)", color=self.bot.embeds.error_color,
                 target=user, moderator=self.bot.user, reason=reason,
             )
+        else:
+            return
+        hooks.after(self.bot, guild, "moderation", member=user, values=values)
 
     # ---------- basic member actions ----------
 
