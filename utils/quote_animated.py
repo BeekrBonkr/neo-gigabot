@@ -12,7 +12,8 @@ import functools
 import io
 import json
 
-from PIL import Image, ImageSequence
+import numpy as np
+from PIL import Image, ImageFilter, ImageOps, ImageSequence
 
 from utils import quote_styles as qs
 from utils import richtext
@@ -96,7 +97,100 @@ def stage_talk(quote: qs.Quote) -> tuple[bytes, str]:
     return write_animation(frames, [duration] * len(frames), 0, keep_gif=True), "quote.gif"
 
 
+NEWSPAPER_OUT = (560, 420)
+NEWSPAPER_ZOOM_FRAMES = 14  # how long the push-in onto the held page takes
+PAPER, INK = (224, 216, 210, 255), (38, 31, 33, 255)
+
+
+def _front_page(quote: qs.Quote) -> Image.Image:
+    """The page the paperboy delivers: above the fold of a 1950s front page,
+    with the server as the masthead and the quote as the headline."""
+    width, height = 1000, 800
+    page = Image.new("RGBA", (width, height), PAPER)
+    extra = qs.line("EXTRA!", qs.OSWALD_BOLD, 34, 200)
+    qs.draw_text(page, extra, 40, 30, align="left", fill=INK)
+    price = qs.line("5 CENTS", qs.OSWALD_BOLD, 26, 200)
+    qs.draw_text(page, price, width - 40 - price.width, 36, align="left", fill=INK)
+    mast = qs.line(f"The {quote.server} Gazette", qs.PLAYFAIR_HEAVY, 92, width - 300, min_size=40)
+    qs.draw_text(page, mast, (width - mast.width) // 2, 18 + (110 - mast.height) // 2, align="left", fill=INK)
+    qs.fill_shape(page, (30, 138, width - 30, 144), INK)
+    date = qs.line(f"{quote.long_date}  ·  Late City Edition", qs.LORA_ITALIC, 26, width - 80)
+    qs.draw_text(page, date, (width - date.width) // 2, 150, align="left", fill=INK)
+    qs.fill_shape(page, (30, 192, width - 30, 195), INK)
+    qs.fill_shape(page, (30, 199, width - 30, 201), INK)
+
+    # the byline sits high: the hands holding the paper cover its bottom-left corner
+    photo = ImageOps.grayscale(qs.cover(quote.avatar_image(), (104, 104)).convert("RGB"))
+    page.paste(ImageOps.autocontrast(photo, cutoff=2).convert("RGBA"), (40, 214))
+    name = qs.line(f"By {quote.display_name}", qs.PLAYFAIR_SEMI, 40, width - 220)
+    byline = qs.line(f"@{quote.username}  ·  {quote.server}  ·  {quote.year}", qs.INTER_SEMI, 26, width - 220)
+    qs.draw_text(page, name, 166, 220, align="left", fill=INK)
+    qs.draw_text(page, byline, 166, 228 + name.height + 8, align="left", fill=(70, 62, 62, 255))
+    qs.fill_shape(page, (30, 334, width - 30, 337), INK)
+
+    # and the headline stops above the corner the hands cover
+    headline = qs.fit_quote(qs.quoted(quote.text.upper()), qs.OSWALD_BOLD, width - 80, 290, max_size=150, min_size=32, gap=0)
+    qs.draw_text(page, headline, 40, 352 + (290 - headline.height) // 2, width - 80, fill=INK)
+    return page
+
+
+def _film_look(page: Image.Image, seed: int) -> Image.Image:
+    """Grain and softness, so the new page sits in 1950s film like the rest."""
+    rng = np.random.default_rng(seed)
+    pixels = np.asarray(page).astype(np.int16)
+    grain = rng.normal(0, 9, pixels.shape[:2])[..., None].astype(np.int16)
+    pixels[..., :3] = np.clip(pixels[..., :3] + grain, 0, 255)
+    return Image.fromarray(pixels.astype(np.uint8), "RGBA").filter(ImageFilter.GaussianBlur(1.4))
+
+
+def _zoom_box(pages: list, size: tuple[int, int]) -> tuple[float, float, float, float]:
+    """The crop the push-in ends on: the held page with a margin, at the frame's shape."""
+    points = np.array(pages).reshape(-1, 2)
+    left, top = points.min(axis=0)
+    right, bottom = points.max(axis=0)
+    width, height = (right - left) * 1.14, (bottom - top) * 1.14
+    aspect = size[0] / size[1]
+    width, height = max(width, height * aspect), max(height, width / aspect)
+    cx, cy = (left + right) / 2, (top + bottom) / 2
+    left = min(max(0, cx - width / 2), size[0] - width)
+    top = min(max(0, cy - height / 2), size[1] - height)
+    return left, top, left + width, top + height
+
+
+def newspaper(quote: qs.Quote) -> tuple[bytes, str]:
+    """Real 1950s footage: a paperboy runs up the walk, the paper lands on the
+    step, and the front page held up to the camera carries the quote."""
+    data = _tracking("newspaper")
+    footage = _footage("newspaper")
+    start, pages = data["page_from"], data["pages"]
+    with Image.open(qs.ASSETS_DIR / "newspaper_hands.png") as strip:
+        strip = strip.convert("L")
+    width, height = footage[0].size
+    page = _front_page(quote)
+    looks = [_film_look(page, seed) for seed in range(3)]  # grain that changes from frame to frame, made once
+    full = (0.0, 0.0, float(width), float(height))
+    target = _zoom_box(pages, (width, height))
+    frames = []
+    for index, frame in enumerate(footage):
+        frame = frame.copy()
+        box = full
+        if index >= start:
+            step = index - start
+            qs.warp_onto(frame, looks[step % len(looks)], pages[step])
+            hands = strip.crop((0, step * height, width, (step + 1) * height))
+            frame = Image.composite(footage[index], frame, hands)
+            t = min(1.0, step / NEWSPAPER_ZOOM_FRAMES)
+            t = t * t * (3 - 2 * t)  # ease in and out
+            box = tuple(a + (b - a) * t for a, b in zip(full, target))
+        frames.append(frame.crop(tuple(round(v) for v in box)).resize(NEWSPAPER_OUT, Image.LANCZOS))
+    duration = round(1000 / data["fps"])
+    durations = [duration] * len(frames)
+    durations[-1] = 1500  # rest on the page before the GIF starts over
+    return write_animation(frames, durations, 0, keep_gif=True), "quote.gif"
+
+
 for _style in (
+    qs.Style("newspaper", "Newspaper", "1950s footage of the quote on a front page (GIF)", newspaper, animated=True),
     qs.Style("stagetalk", "Stage Talk", "A speaker on stage wearing your avatar, with subtitles (GIF)", stage_talk, animated=True),
 ):
     qs.register(_style)
