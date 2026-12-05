@@ -8,6 +8,7 @@ import discord
 from discord.ext import commands
 
 from cogs import antiraid
+from utils.automations import hooks
 from utils.modules import enabled_in
 from utils.settings import WELCOME_STYLES, get_embed_color_value, get_guild_settings, get_welcome_delete_after, parse_hex_color
 from utils.welcome_card import card_options, card_text, render_card
@@ -56,7 +57,9 @@ class Welcome(commands.Cog):
     _ALLOWED_MENTIONS = discord.AllowedMentions(users=True, everyone=False, roles=False)
 
     async def _send_to_configured_channels(self, guild: discord.Guild, channel_ids: list, content: str | None, *,
-                                           embed: discord.Embed | None = None, image: bytes | None = None) -> None:
+                                           embed: discord.Embed | None = None, image: bytes | None = None) -> list[discord.Message]:
+        """Post in each channel; the messages that went out, in order."""
+        sent: list[discord.Message] = []
         # 0 means keep the greeting; anything else auto-deletes it after that
         # many seconds so busy servers don't accumulate join/leave noise.
         delete_after = get_welcome_delete_after(self.bot.storage_path, guild.id) or None
@@ -73,9 +76,10 @@ class Welcome(commands.Cog):
                 if image is not None:  # a File can only be sent once, so each channel gets its own
                     kwargs["file"] = discord.File(io.BytesIO(image), filename="welcome.png", description="Welcome card")
                 try:
-                    await channel.send(content, allowed_mentions=self._ALLOWED_MENTIONS, delete_after=delete_after, **kwargs)
+                    sent.append(await channel.send(content, allowed_mentions=self._ALLOWED_MENTIONS, delete_after=delete_after, **kwargs))
                 except (discord.Forbidden, discord.HTTPException):
                     pass
+        return sent
 
     def _accent(self, settings: dict, guild_id: int) -> int | None:
         return parse_hex_color(str(settings.get("welcome_embed_color") or "")) or get_embed_color_value(self.bot.storage_path, guild_id)
@@ -131,6 +135,8 @@ class Welcome(commands.Cog):
             return
         if antiraid.turned_away(self.bot, member):
             return  # being kicked by anti-raid: no greeting
+        if not await hooks.gate(self.bot, member.guild, "welcome", member=member):
+            return  # the server's "Only greet if" said no
 
         dm_text = str(settings.get("welcome_dm_message") or "")
         if dm_text:
@@ -143,6 +149,8 @@ class Welcome(commands.Cog):
         chosen = settings.get("welcome_styles") or []
         styles = [style for style in WELCOME_STYLES if style in chosen]
         if not channel_ids or not styles:
+            if dm_text:
+                hooks.after(self.bot, member.guild, "welcome", member=member)
             return
         # Every chosen form goes out as one message: the text on top, then the
         # embed, with the image inside the embed or on its own.
@@ -155,7 +163,10 @@ class Welcome(commands.Cog):
             content = member.mention  # the embed carries the message; this is the ping
         if not content and embed is None and card is None:
             return
-        await self._send_to_configured_channels(member.guild, channel_ids, content or None, embed=embed, image=card)
+        sent = await self._send_to_configured_channels(member.guild, channel_ids, content or None, embed=embed, image=card)
+        if sent or dm_text:
+            first = sent[0] if sent else None
+            hooks.after(self.bot, member.guild, "welcome", member=member, channel=getattr(first, "channel", None), message=first)
 
     @commands.Cog.listener()
     async def on_member_remove(self, member: discord.Member) -> None:
