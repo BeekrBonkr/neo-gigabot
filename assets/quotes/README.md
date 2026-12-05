@@ -5,6 +5,8 @@ Used by `utils/quote_styles.py` and `utils/quote_animated.py` (the styles of `/i
 | File | What | Source | License |
 |---|---|---|---|
 | `polaroid.jpg` | An instant photo on a wooden table, cropped and scaled down | Photo by Rirri on Unsplash: https://unsplash.com/photos/white-and-blue-picture-on-brown-wooden-surface-fdogTkCRHG4 | Unsplash License |
+| `billboard.webp` | A drone flies toward a two-panel billboard over a highway in Lagos: 3.5 s at 12 fps, 720x405, the crop following the board | Video on Pexels: https://www.pexels.com/video/27199948/ (9 s to 12.5 s) | Pexels License |
+| `billboard.json` | The billboard's corners in each frame | Made by `scripts/build_billboard_asset.py` from the video | |
 | `banner.webp` | A small plane towing a letter banner across the sky: 2.8 s at 12 fps, the crop following the plane, the original banner painted over with sky | "Marriage Proposal in the Sky" by Bethany Ferr on Pexels: https://www.pexels.com/video/marriage-proposal-in-the-sky-5183205/ (7.6 s to 10.4 s) | Pexels License |
 | `banner.json` | Where the plane's tail and the old banner were in each frame, the banner's slope and letter height | Made by `scripts/build_banner_asset.py` from the video | |
 | `cookie.webp` | Hands in a red silk sleeve crack a fortune cookie: 5 s sped up to 3.1 s, 800x450 at 12 fps | "A man breaking a fortune cookie" by RDNE Stock project on Pexels: https://www.pexels.com/video/a-man-breaking-a-fortune-cookie-6691559/ (4 s to 9 s) | Pexels License |

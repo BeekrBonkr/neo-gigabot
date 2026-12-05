@@ -309,8 +309,63 @@ def fortune_cookie(quote: qs.Quote) -> tuple[bytes, str]:
     return _dithered_gif(frames, durations), "quote.gif"
 
 
+BOARD_PANEL = (1200, 400)  # one of the billboard's two panels, as drawn before it is warped onto the footage
+
+
+def _billboard_face(quote: qs.Quote) -> Image.Image:
+    """Both panels side by side: who said it on the left, the quote on the
+    right (the panel nearer the camera, so the bigger one)."""
+    width, height = BOARD_PANEL
+    face = Image.new("RGBA", (width * 2, height), (0, 0, 0, 255))
+    # left panel: the bot's dark colors, the avatar and the byline
+    left = Image.new("RGBA", (width, height), qs.hex_color("#14162a"))
+    glow = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    ImageDraw.Draw(glow).ellipse((-200, -260, 520, 460), fill=qs.hex_color("#7d9bff", 120))
+    ImageDraw.Draw(glow).ellipse((760, 120, 1400, 760), fill=qs.hex_color("#e06fdc", 110))
+    left.alpha_composite(glow.filter(ImageFilter.GaussianBlur(90)))
+    side = 280
+    qs.fill_shape(left, (54, (height - side) // 2 - 8, 54 + side + 16, (height + side) // 2 + 8), (255, 255, 255, 255), (side + 16) // 2)
+    qs.paste(left, qs.circle_avatar(quote.avatar_image(), side), (62, (height - side) // 2))
+    room = width - 62 - side - 60 - 40
+    name = qs.line(quote.display_name, qs.OUTFIT_SEMI, 92, room, min_size=40)
+    handle = qs.line(f"@{quote.username}", qs.INTER_SEMI, 52, room, min_size=26)
+    where = qs.line(f"{quote.server} · {quote.year}", qs.INTER, 44, room, min_size=22)
+    block = name.height + 14 + handle.height + 10 + where.height
+    x, y = 62 + side + 60, (height - block) // 2
+    qs.draw_text(left, name, x, y, align="left", fill=(255, 255, 255, 255))
+    qs.draw_text(left, handle, x, y + name.height + 14, align="left", fill=qs.hex_color("#f0a6ec"))
+    qs.draw_text(left, where, x, y + name.height + 14 + handle.height + 10, align="left", fill=qs.hex_color("#c3c6e0"))
+    face.paste(left, (0, 0))
+    # right panel: the quote, big and black on bright yellow, the way billboards shout
+    right = Image.new("RGBA", (width, height), qs.hex_color("#ffd166"))
+    body = qs.fit_quote(qs.quoted(quote.text), qs.OSWALD_BOLD, width - 150, height - 70, max_size=200, min_size=34, gap=0)
+    qs.draw_text(right, body, 60, (height - body.height) // 2, width - 150, fill=qs.hex_color("#15131a"))
+    face.paste(right, (width, 0))
+    ImageDraw.Draw(face).line((width, 0, width, height), fill=(20, 20, 24, 255), width=10)  # the seam between the panels
+    return face
+
+
+def billboard(quote: qs.Quote) -> tuple[bytes, str]:
+    """A drone flies toward a real highway billboard carrying the quote."""
+    data = _tracking("billboard")
+    footage = _footage("billboard")
+    face = _billboard_face(quote)
+    # daylight on a printed vinyl: a little flatter and hazier than the screen version
+    face = qs.adjust(face, contrast=0.9, brightness=0.97).filter(ImageFilter.GaussianBlur(1.2))
+    frames = []
+    for frame, corners in zip(footage, data["boards"]):
+        frame = frame.copy()
+        qs.warp_onto(frame, face, corners)
+        frames.append(frame)
+    duration = round(1000 / data["fps"])
+    durations = [duration] * len(frames)
+    durations[-1] = 1200
+    return write_animation(frames, durations, 0, keep_gif=True), "quote.gif"
+
+
 for _style in (
     qs.Style("cookie", "Fortune Cookie", "Real hands crack a cookie with your quote inside (GIF)", fortune_cookie, animated=True),
+    qs.Style("billboard", "Billboard", "A drone flies up to a real highway billboard with your quote (GIF)", billboard, animated=True),
     qs.Style("banner", "Airplane Banner", "A real plane towing your quote across the sky (GIF)", banner, animated=True),
     qs.Style("newspaper", "Newspaper", "1950s footage of the quote on a front page (GIF)", newspaper, animated=True),
     qs.Style("stagetalk", "Stage Talk", "A speaker on stage wearing your avatar, with subtitles (GIF)", stage_talk, animated=True),
