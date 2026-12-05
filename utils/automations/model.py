@@ -26,7 +26,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from utils.automations import patterns
+from utils.automations import builtins, patterns
 from utils.numbers import is_digits
 
 SCHEMA_VERSION = 2
@@ -43,6 +43,7 @@ LIMITS: dict[str, int] = {
     "evaluations_per_minute_guild": 1500,  # all automations of one server together; going over fails the run
     "condition_evaluations_per_minute_guild": 6000,  # "Only if" work that didn't pass, on its own count (audit 3 F-124)
     "guild_busy_ms_per_minute": 500,  # bot-wide guard: a server over this share of the bot's time has its runs skipped
+    "weight_per_customization": 50,  # a module customization (one socket's blocks); owner-approved plan 2026-12-05
     "steps_per_automation": 16,     # only for splitting migrated /autorole automations: 16 Give a role blocks (6 each) stay under the weight cap
     "chain_depth": 5,
     "runs_per_minute": 30,          # per automation, for runs the bot caused; going over pauses it (a loop)
@@ -221,6 +222,10 @@ TRIGGERS: dict[str, dict[str, Any]] = {
                    field("timezone", "Time zone", "timezone", default="UTC")],
     },
 }
+
+# Module customizations: one hidden trigger per socket of a module's nodes
+# (utils/automations/builtins.py). Never offered in the builder's event list.
+TRIGGERS.update(builtins.socket_triggers(field))
 
 # ---------- conditions ----------
 # needs: what the trigger has to provide for the condition to mean anything.
@@ -475,6 +480,7 @@ def catalog() -> dict[str, Any]:
         "triggers": {key: {k: v for k, v in spec.items()} for key, spec in TRIGGERS.items()},
         "conditions": CONDITIONS, "steps": STEPS, "operators": graph.OPERATORS, "variables": variables.CATALOG,
         "nodes": graph.node_catalog(), "socket_types": list(graph.TYPES),
+        "builtins": builtins.catalog(),
     }
 
 
@@ -818,6 +824,8 @@ SCRATCH_LABELS: dict[str, str] = {
     "music_join": "Join voice channel", "music_play": "Play music", "music_control": "Control music", "music_volume": "Set music volume to",
     "music_loop": "Set music loop to", "music_autoplay": "Set music autoplay to", "music_leave": "Leave voice channel",
 }
+# A module spot keeps its own name ("Welcome module: after the greeting").
+SCRATCH_LABELS.update({key: spec["scratch"] for key, spec in TRIGGERS.items() if spec.get("builtin")})
 # Choice values the editor shows with other words.
 CHOICE_LABELS: dict[str, dict[str, str]] = {
     "scope": {"local": "Local (this run)", "server": "Global", "member": "Per-member"},

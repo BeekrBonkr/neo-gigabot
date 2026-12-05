@@ -469,6 +469,33 @@ class Engine:
             LOGGER.exception("Automations in guild %s failed to decide on /%s; it runs as usual", event.guild_id, event.facts.get("command_name"))
         return None
 
+    async def gate(self, event: Event, mode: str = "only_if", deadline: float | None = None) -> bool:
+        """Ask a module's gate (its customization's Only if) whether the module
+        may act: True to act. With "skip_when" a yes means stand down. Fails
+        open: no gate, an error or no answer within the deadline lets it act."""
+        automations = list(store.listening(self.storage_path, event.guild_id, event.type))
+        if not automations:
+            return True
+
+        async def check() -> bool:
+            automation = automations[0]  # one customization per spot
+            rule = graph.ensure_v2(automation["rule"])
+            self.load_values(automation, event)
+            run = flow.Run(self, automation, event, rule, dry=True)
+            passed, checks = _only_if(run)
+            acts = passed if mode == "only_if" else not passed
+            self._log(automation, event, "ok" if acts else "skipped",
+                      {"conditions": checks, "gate": "The module went ahead." if acts else "The module stood down."})
+            return acts
+
+        try:
+            return await asyncio.wait_for(check(), timeout=BEFORE_DEADLINE if deadline is None else deadline)
+        except asyncio.TimeoutError:
+            LOGGER.warning("A module gate in guild %s took too long; the module acts as usual", event.guild_id)
+        except Exception:  # noqa: BLE001 - failing open: a broken gate never stops a module
+            LOGGER.exception("A module gate in guild %s failed; the module acts as usual", event.guild_id)
+        return True
+
     def stop(self) -> None:
         for worker in self._workers.values():
             worker.cancel()

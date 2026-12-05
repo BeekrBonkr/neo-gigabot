@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from utils.automations import model
+from utils.automations import builtins, model
 from utils.db import connect, write_transaction
 
 LOGGER = logging.getLogger(__name__)
@@ -143,6 +143,9 @@ def ensure_tables(storage_path: Path) -> None:
                              ("published", "INTEGER NOT NULL DEFAULT 1"), ("draft_name", "TEXT NOT NULL DEFAULT ''")):
             if column not in columns:
                 connection.execute(f"ALTER TABLE automations ADD COLUMN {column} {kind}")
+        # Module customizations (2026-12-05): the socket trigger a row customizes, '' for an automation.
+        if "builtin" not in columns:
+            connection.execute("ALTER TABLE automations ADD COLUMN builtin TEXT NOT NULL DEFAULT ''")
         try:  # one name per server, also when two saves race (audit F-109)
             connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS automations_guild_name ON automations (guild_id, name COLLATE NOCASE)")
         except sqlite3.IntegrityError:
@@ -159,6 +162,7 @@ def _entry(row) -> dict[str, Any]:
     entry["enabled"] = bool(entry["enabled"])
     entry["active"] = entry["enabled"] and not entry["paused_reason"]
     entry["limit_exempt"] = bool(entry.get("limit_exempt"))
+    entry["builtin"] = entry.get("builtin") or ""  # a module customization's socket trigger, '' for an automation
     entry["published"] = bool(entry.get("published", 1))
     try:
         entry["draft"] = json.loads(entry["draft_rule"]) if entry.get("draft_rule") else None
@@ -237,6 +241,35 @@ def clean_name(name: Any) -> str:
     return text
 
 
+def socket_for(rule: Any) -> str:
+    """The socket trigger a rule customizes ('' for an automation)."""
+    trigger = (rule or {}).get("trigger", {}).get("type") if isinstance(rule, dict) else None
+    return trigger if builtins.is_socket(trigger) else ""
+
+
+def _place_checks(connection, guild_id: int, automation_id: int | None, socket: str) -> None:
+    """Automations count toward the cap; a module customization doesn't, but each
+    spot holds one, and neither can turn into the other."""
+    if automation_id is None:
+        if socket:
+            if connection.execute("SELECT id FROM automations WHERE guild_id = ? AND builtin = ?", (int(guild_id), socket)).fetchone():
+                raise AutomationError("That spot already has a customization: open it to change it.")
+            return
+        count = connection.execute("SELECT COUNT(*) FROM automations WHERE guild_id = ? AND builtin = ''", (int(guild_id),)).fetchone()[0]
+        limit = model.LIMITS["automations_per_guild"]
+        if count >= limit:
+            raise AutomationError(f"This server already has {limit} automations. Delete one first.")
+        return
+    row = connection.execute("SELECT builtin FROM automations WHERE id = ? AND guild_id = ?", (int(automation_id), int(guild_id))).fetchone()
+    if row is not None and (row["builtin"] or "") != socket:
+        raise AutomationError("A module customization stays in its spot, and an automation can't start on a module's spot.")
+
+
+def customizations(storage_path: Path, guild_id: int) -> dict[str, dict[str, Any]]:
+    """socket trigger -> that spot's customization, for one server."""
+    return {entry["builtin"]: entry for entry in list_for_guild(storage_path, guild_id) if entry["builtin"]}
+
+
 def save(storage_path: Path, guild_id: int, name: Any, rule: Any, user_id: int, automation_id: int | None = None,
          *, enabled: bool | None = None, bypass_limit: bool = False, limit_exempt: bool = False,
          expected_updated_at: str | None = None) -> dict[str, Any]:
@@ -274,16 +307,15 @@ def _save_locked(storage_path: Path, guild_id: int, name: str, cleaned: dict[str
         ).fetchone()
         if clash:
             raise AutomationError(f"There is already an automation called \"{name}\".")
+        socket = socket_for(cleaned)
+        if not (bypass_limit and automation_id is None and not socket):
+            _place_checks(connection, guild_id, automation_id, socket)
         if automation_id is None:
-            count = connection.execute("SELECT COUNT(*) FROM automations WHERE guild_id = ?", (int(guild_id),)).fetchone()[0]
-            limit = model.LIMITS["automations_per_guild"]
-            if count >= limit and not bypass_limit:
-                raise AutomationError(f"This server already has {limit} automations. Delete one first.")
             cursor = connection.execute(
-                "INSERT INTO automations (guild_id, name, enabled, rule, schema_version, created_by, updated_by, limit_exempt, created_at, updated_at, published)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)",
+                "INSERT INTO automations (guild_id, name, enabled, rule, schema_version, created_by, updated_by, limit_exempt, created_at, updated_at, published, builtin)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)",
                 (int(guild_id), name, 1 if enabled is None else int(bool(enabled)), json.dumps(cleaned), model.SCHEMA_VERSION,
-                 int(user_id), int(user_id), int(bool(limit_exempt)), now, now),
+                 int(user_id), int(user_id), int(bool(limit_exempt)), now, now, socket),
             )
             automation_id = int(cursor.lastrowid)
         else:
@@ -352,15 +384,12 @@ def save_draft(storage_path: Path, guild_id: int, name: Any, rule: Any, user_id:
                                        (int(guild_id), name, int(automation_id or 0))).fetchone()
             if clash:
                 raise AutomationError(f"There is already an automation called \"{name}\".")
+            _place_checks(connection, guild_id, automation_id, socket_for(draft))
             if automation_id is None:
-                count = connection.execute("SELECT COUNT(*) FROM automations WHERE guild_id = ?", (int(guild_id),)).fetchone()[0]
-                limit = model.LIMITS["automations_per_guild"]
-                if count >= limit:
-                    raise AutomationError(f"This server already has {limit} automations. Delete one first.")
                 cursor = connection.execute(
                     "INSERT INTO automations (guild_id, name, enabled, rule, schema_version, created_by, updated_by, created_at, updated_at,"
-                    " draft_rule, draft_updated_at, published) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
-                    (int(guild_id), name, json.dumps(cleaned), model.SCHEMA_VERSION, int(user_id), int(user_id), now, now, text, now))
+                    " draft_rule, draft_updated_at, published, builtin) VALUES (?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)",
+                    (int(guild_id), name, json.dumps(cleaned), model.SCHEMA_VERSION, int(user_id), int(user_id), now, now, text, now, socket_for(draft)))
                 automation_id = int(cursor.lastrowid)
             else:
                 row = connection.execute("SELECT updated_at, draft_updated_at, published FROM automations WHERE id = ? AND guild_id = ?",

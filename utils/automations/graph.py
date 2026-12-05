@@ -32,7 +32,7 @@ import copy
 import re
 from typing import Any
 
-from utils.automations import model
+from utils.automations import builtins, model
 from utils.automations.model import CONDITIONS, LIMITS, STEPS, TRIGGERS, RuleError, field
 
 VERSION = 2
@@ -629,12 +629,20 @@ def check(rule: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     for node in nodes:
         if kind_of(node["type"]) == "reporter" and node["id"] not in feeding:
             problems.add("Not connected: this value goes nowhere.", node["id"], level="warning")
-    if not any(n["id"] in reached for n in blocks):
+    gate = builtins.is_gate(trigger_type)
+    if gate:
+        # A gate only decides (conditions into Only if); acting is for the module's After spots.
+        for node in blocks:
+            problems.add("A gate only decides: wire conditions into Only if. Put actions in one of the module's After spots.", node["id"])
+        if not any(link["to"] == EVENT_ID and link["toPort"] == "only_if" for link in links):
+            problems.add("Wire a condition into Only if: that is what this gate checks.", EVENT_ID, "only_if")
+    elif not any(n["id"] in reached for n in blocks):
         problems.add("Add at least one block and wire it to the event.", EVENT_ID, "next")
     total = sum(weight_of(n["type"]) for n in nodes)
-    if total > LIMITS["weight_per_automation"]:
-        problems.add(f"This automation weighs {total}, and the most is {LIMITS['weight_per_automation']}. "
-                     "Take some blocks out, or split it into two automations.", None, "weight")
+    cap = LIMITS["weight_per_customization"] if builtins.is_socket(trigger_type) else LIMITS["weight_per_automation"]
+    if total > cap:
+        problems.add(f"This weighs {total}, and the most is {cap}. Take some blocks out"
+                     + (" or split it into two automations." if cap == LIMITS["weight_per_automation"] else "."), None, "weight")
 
     # cooldown and the rest, as in version 1
     cooldown = rule.get("cooldown") if isinstance(rule.get("cooldown"), dict) else {}

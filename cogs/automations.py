@@ -19,7 +19,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from utils import content_filter
-from utils.automations import access, model, store, templates
+from utils.automations import builtins, access, model, store, templates
 from utils.automations import commands as command_catalog
 from utils.automations import hooks
 from utils.automations.engine import Engine, Event, StepError, link_facts
@@ -1190,8 +1190,11 @@ class Automations(commands.Cog):
     # ---------- turning Discord events into automation events ----------
 
     def _listening(self, guild: Any, kind: str) -> bool:
-        """Hot path: a dictionary lookup first, the module switch only when something listens."""
-        return guild is not None and self.engine.wanted(guild.id, kind) and module_enabled(self.bot.storage_path, guild.id, MODULE)
+        """Hot path: a dictionary lookup first, the module switch only when something listens.
+        A module's customizations belong to that module, so the Automations switch doesn't
+        apply to them (the module only reaches its spots while it is on)."""
+        return (guild is not None and self.engine.wanted(guild.id, kind)
+                and (builtins.is_socket(kind) or module_enabled(self.bot.storage_path, guild.id, MODULE)))
 
     def _by_bot(self, user: Any) -> bool:
         return bool(getattr(user, "bot", False))
@@ -1368,7 +1371,7 @@ class Automations(commands.Cog):
     @commands.Cog.listener()
     async def on_automation_hook(self, kind: str, guild: Any, member: Any = None, channel: Any = None,
                                  values: dict[str, Any] | None = None, facts: dict[str, Any] | None = None, by_bot: bool = False,
-                                 depth: int = 0) -> None:
+                                 depth: int = 0, message: Any = None) -> None:
         """Other features tell automations what happened through
         bot.dispatch("automation_hook", ...) (see utils/automations/hooks.py)."""
         if guild is None or guild.id not in store.index(self.bot.storage_path) or not self._listening(guild, kind):
@@ -1377,10 +1380,24 @@ class Automations(commands.Cog):
             member = None  # someone no longer in the server (a ban): no member steps
         if kind == "case_recorded" and member is not None and self.executor.was_own(guild.id, member.id, "case"):
             by_bot = True
-        event = build_event(kind, guild, member=member, channel=channel, by_bot=by_bot, extra_values=values)
+        event = build_event(kind, guild, member=member, channel=channel, message=message, by_bot=by_bot, extra_values=values)
         event.facts.update(facts or {})
         event.depth = depth  # set off by an automation's step: one level deeper (hooks.RUNNING)
         self.engine.dispatch(event)
+
+    async def module_gate(self, guild: Any, kind: str, mode: str, *, member: Any = None, channel: Any = None, message: Any = None,
+                          values: dict[str, Any] | None = None) -> bool:
+        """A module asks its gate whether to act (utils/automations/hooks.py gate). True: act."""
+        try:
+            if guild is None or not self._listening(guild, kind):
+                return True
+            if not hasattr(member, "roles"):
+                member = None
+            event = build_event(kind, guild, member=member, channel=channel, message=message, extra_values=values)
+        except Exception:  # noqa: BLE001 - failing open
+            LOGGER.exception("Could not ask a module gate in guild %s", getattr(guild, "id", "?"))
+            return True
+        return await self.engine.gate(event, mode)
 
     def command_event(self, kind: str, interaction: Any, command: Any, *, error: str | None = None, error_text: str = "") -> Event:
         """The event of a command someone used: who, where, the options they typed and how it went."""
@@ -1450,6 +1467,8 @@ class Automations(commands.Cog):
 
     async def _pick(self, interaction: discord.Interaction, name: str) -> dict[str, Any] | None:
         entry = store.find(self.bot.storage_path, interaction.guild.id, name)
+        if entry is not None and entry.get("builtin"):
+            entry = None  # a module customization is changed with its module, not as an automation
         if entry is None:
             await self.bot.embeds.error_interaction(interaction, "Not Found", "There is no automation with that name here. See `/automation list`.", ephemeral=True)
         return entry
@@ -1457,7 +1476,7 @@ class Automations(commands.Cog):
     async def _names(self, interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
         if interaction.guild is None:
             return []
-        entries = store.list_for_guild(self.bot.storage_path, interaction.guild.id)
+        entries = [e for e in store.list_for_guild(self.bot.storage_path, interaction.guild.id) if not e.get("builtin")]
         return [app_commands.Choice(name=e["name"][:100], value=e["name"][:100]) for e in entries if current.lower() in e["name"].lower()][:25]
 
     def _website_line(self, guild_id: int) -> str:
@@ -1468,7 +1487,7 @@ class Automations(commands.Cog):
     @app_commands.checks.has_permissions(manage_guild=True)
     async def list_automations(self, interaction: discord.Interaction) -> None:
         guild = interaction.guild
-        entries = store.list_for_guild(self.bot.storage_path, guild.id)
+        entries = [e for e in store.list_for_guild(self.bot.storage_path, guild.id) if not e.get("builtin")]  # automations only
         stats = store.run_stats(self.bot.storage_path, guild.id)
         names = {str(c.id): c.name for c in guild.channels} | {str(r.id): r.name for r in guild.roles}
         lines = []

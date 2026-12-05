@@ -106,6 +106,9 @@ CATALOG: dict[str, list[tuple[str, str, str]]] = {
         ("date", "Today's date (UTC)", "2026-12-01"),
     ],
 }
+from utils.automations.builtins import VARIABLES as _MODULE_VARIABLES  # noqa: E402 - plain data, no cycle
+
+CATALOG.update(_MODULE_VARIABLES)
 ALWAYS = ("server", "time", "values")
 HELPERS = ("random", "upper", "lower", "number", "math")
 MAX_OUTPUT = 4000

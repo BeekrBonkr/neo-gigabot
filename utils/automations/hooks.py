@@ -142,3 +142,36 @@ def music_left(bot: Any, guild: Any, channel: Any, reason: str) -> None:
 def suggestion_posted(bot: Any, guild: Any, member: Any, channel: Any, suggestion: dict[str, Any], link: str) -> None:
     _send(bot, "suggestion_posted", guild, member=member, channel=channel,
           values={"suggestion.text": _plain(suggestion.get("text")), "suggestion.number": str(suggestion.get("number")), "suggestion.link": link})
+
+
+# ---------- modules' node spots (utils/automations/builtins.py) ----------
+
+
+async def gate(bot: Any, guild: Any, builtin: str, *, member: Any = None, channel: Any = None, message: Any = None,
+               values: dict[str, Any] | None = None) -> bool:
+    """Ask a module's gate whether it may act now: True to act. Costs a dictionary
+    lookup when the server has no gate there, and never stops the module when
+    the gate is broken, slow, or the automations cog isn't loaded."""
+    from utils.automations import builtins
+
+    spec = builtins.BUILTINS[builtin]["sockets"].get("gate")
+    get_cog = getattr(bot, "get_cog", None)
+    cog = get_cog("Automations") if callable(get_cog) and spec else None
+    if cog is None or guild is None:
+        return True
+    try:
+        return await cog.module_gate(guild, builtins.socket_trigger(builtin, "gate"), spec.get("mode", "only_if"),
+                                     member=member, channel=channel, message=message, values=values)
+    except Exception:  # noqa: BLE001 - failing open
+        return True
+
+
+def after(bot: Any, guild: Any, builtin: str, socket: str = "after", *, member: Any = None, channel: Any = None, message: Any = None,
+          values: dict[str, Any] | None = None, facts: dict[str, Any] | None = None) -> None:
+    """A module has acted: run what the server put in that After spot."""
+    from utils.automations import builtins
+
+    kwargs: dict[str, Any] = {"member": member, "channel": channel, "values": values or {}, "facts": facts or {}}
+    if message is not None:
+        kwargs["message"] = message
+    _send(bot, builtins.socket_trigger(builtin, socket), guild, **kwargs)

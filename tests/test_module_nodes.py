@@ -1,0 +1,178 @@
+"""Module node customizing (owner decisions 2026-12-05): modules keep their own
+code as locked blocks, their settings as knobs, and offer spots (a gate and
+After spots) where a server adds a little of its own. Customizations are not
+automations: they don't count toward the cap and can't move between spots."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import random
+import sqlite3
+from datetime import datetime, timezone
+from types import SimpleNamespace
+
+import pytest
+
+from utils.automations import builtins, graph, hooks, model, store
+from utils.automations.engine import Engine, Event
+from utils.db import connect
+
+NOW = datetime(2026, 3, 2, 12, 0, tzinfo=timezone.utc)
+GATE = builtins.socket_trigger("welcome", "gate")
+AFTER = builtins.socket_trigger("welcome", "after")
+
+
+class Executor:
+    def __init__(self):
+        self.done, self.pauses = [], []
+
+    async def perform(self, step, event, automation, text):
+        self.done.append(step["type"])
+        return "done"
+
+    def describe(self, step, event, automation, text):
+        return step["type"]
+
+    def editor_problem(self, automation, event):
+        return None
+
+    async def paused(self, automation, reason):
+        self.pauses.append(reason)
+
+
+def engine(storage):
+    return Engine(storage, Executor(), rng=random.Random(1), now=lambda: NOW)
+
+
+def gate_rule(is_bot=True):
+    """A gate whose Only if says yes when the member is (or isn't) a bot."""
+    return {"v": 2, "trigger": {"type": GATE, "options": {}},
+            "nodes": [{"id": "c1", "type": "is_bot", "options": {"value": is_bot}}],
+            "links": [{"from": "c1", "port": "out", "to": "trigger", "toPort": "only_if"}]}
+
+
+def after_rule():
+    return {"trigger": {"type": AFTER, "options": {}}, "steps": [{"type": "send_message", "options": {"content": "Hi {member.name}"}}]}
+
+
+def event(kind, member_is_bot=False):
+    facts = {"member_id": 5, "member_role_ids": [], "member_bot": member_is_bot, "channel_id": 70}
+    return Event(guild_id=1, type=kind, facts=facts, values={"member.name": "Sam"}, summary="test")
+
+
+# ---------- catalog and wording ----------
+
+def test_every_spot_has_a_hidden_trigger_named_after_its_module_never_an_automation():
+    for key, spec in builtins.BUILTINS.items():
+        for socket_id in spec["sockets"]:
+            trigger = model.TRIGGERS[builtins.socket_trigger(key, socket_id)]
+            assert trigger["hidden"] and trigger["group"] == "Modules"
+            assert "module" in trigger["label"] and "automation" not in trigger["label"].lower()
+    entries = model.catalog()["builtins"]
+    assert {b["key"] for b in entries} == {"welcome", "starboard", "tempvoice"}
+    assert builtins.parse_trigger("builtin:welcome:nope") is None and builtins.parse_trigger("message_sent") is None
+
+
+def test_knobs_are_the_modules_existing_settings_keys():
+    from utils.settings import DEFAULT_GUILD_SETTINGS
+
+    for spec in builtins.BUILTINS.values():
+        for block in spec["blocks"]:
+            for knob in block["knobs"]:
+                assert knob in DEFAULT_GUILD_SETTINGS, knob  # never a new or renamed key: servers keep their settings
+
+
+# ---------- validation ----------
+
+def test_a_gate_only_decides_and_needs_a_condition():
+    cleaned, problems = graph.check(gate_rule())
+    assert not [p for p in problems if p["level"] == "error"]
+    with_block = {**gate_rule(), "nodes": [*gate_rule()["nodes"], {"id": "s1", "type": "send_message", "options": {"content": "x"}}],
+                  "links": [*gate_rule()["links"], {"from": "trigger", "port": "next", "to": "s1", "toPort": "in"}]}
+    assert any("only decides" in p["message"] for p in graph.check(with_block)[1])
+    empty = {"v": 2, "trigger": {"type": GATE, "options": {}}, "nodes": [], "links": []}
+    assert any(p["field"] == "only_if" for p in graph.check(empty)[1])
+
+
+def test_a_customization_has_a_smaller_weight_cap():
+    heavy = {"trigger": {"type": AFTER, "options": {}}, "steps": [{"type": "purge", "options": {"count": 5}}, {"type": "rename_channel", "options": {"name": "x"}},
+                                                                 {"type": "rename_channel", "options": {"name": "y"}}]}
+    problems = graph.check(heavy)[1]
+    assert any(p.get("field") == "weight" and "50" in p["message"] for p in problems)
+
+
+# ---------- storage ----------
+
+def test_customizations_dont_count_toward_the_cap_and_each_spot_holds_one(storage, monkeypatch):
+    monkeypatch.setitem(model.LIMITS, "automations_per_guild", 1)
+    store.save(storage, 1, "Mine", {"trigger": {"type": "member_join"}, "steps": [{"type": "send_message", "options": {"channel": "9", "content": "hi"}}]}, 7)
+    saved = store.save(storage, 1, builtins.addon_name("welcome", "after"), after_rule(), 7)  # the cap is full, a customization still fits
+    assert saved["builtin"] == AFTER
+    with pytest.raises(store.AutomationError, match="already has a customization"):
+        store.save(storage, 1, "Second", after_rule(), 7)
+    with pytest.raises(store.AutomationError, match="stays in its spot"):
+        store.save(storage, 1, saved["name"], {"trigger": {"type": "member_join"}, "steps": [{"type": "send_message", "options": {"channel": "9", "content": "x"}}]}, 7, saved["id"])
+    assert set(store.customizations(storage, 1)) == {AFTER}
+
+
+def test_old_automations_and_settings_survive_the_new_column(storage):
+    """Promotion safety (owner, 2026-12-05): a database from before module
+    customizing keeps every row; the new column only adds an empty default."""
+    store.ensure_tables(storage)
+    with connect(storage) as connection:
+        connection.execute("DROP TABLE automations")
+        connection.execute("CREATE TABLE automations (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, name TEXT NOT NULL,"
+                           " enabled INTEGER NOT NULL DEFAULT 1, rule TEXT NOT NULL, schema_version INTEGER NOT NULL DEFAULT 1,"
+                           " created_by INTEGER NOT NULL, updated_by INTEGER NOT NULL, paused_reason TEXT NOT NULL DEFAULT '',"
+                           " limit_exempt INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+                           " updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, draft_rule TEXT NOT NULL DEFAULT '',"
+                           " draft_updated_at TEXT NOT NULL DEFAULT '', published INTEGER NOT NULL DEFAULT 1, draft_name TEXT NOT NULL DEFAULT '')")
+        connection.execute("INSERT INTO automations (guild_id, name, rule, created_by, updated_by) VALUES (1, 'Old one', ?, 7, 7)",
+                           (json.dumps({"trigger": {"type": "member_join"}, "steps": []}),))
+        connection.commit()
+    store._ready.clear()
+    store.clear_cache()
+    entries = store.list_for_guild(storage, 1)
+    assert [(e["name"], e["builtin"], e["enabled"]) for e in entries] == [("Old one", "", True)]
+
+
+# ---------- running ----------
+
+def test_no_gate_lets_the_module_act_and_a_gate_can_stop_it(storage):
+    run = engine(storage)
+    assert asyncio.run(run.gate(event(GATE))) is True  # nothing in the spot
+    store.save(storage, 1, builtins.addon_name("welcome", "gate"), gate_rule(is_bot=False), 7)  # only greet humans
+    assert asyncio.run(run.gate(event(GATE, member_is_bot=False))) is True
+    assert asyncio.run(run.gate(event(GATE, member_is_bot=True))) is False
+    # "skip when" turns it round: a yes makes the module stand down
+    assert asyncio.run(run.gate(event(GATE, member_is_bot=False), mode="skip_when")) is False
+    logged = store.runs(storage, 1, store.customizations(storage, 1)[GATE]["id"])
+    assert {r["status"] for r in logged} == {"ok", "skipped"}
+
+
+def test_a_broken_gate_never_stops_the_module(storage, monkeypatch):
+    run = engine(storage)
+    store.save(storage, 1, builtins.addon_name("welcome", "gate"), gate_rule(), 7)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr("utils.automations.engine._only_if", boom)
+    assert asyncio.run(run.gate(event(GATE, member_is_bot=False))) is True
+
+
+def test_an_after_spot_runs_its_blocks(storage):
+    run = engine(storage)
+    store.save(storage, 1, builtins.addon_name("welcome", "after"), after_rule(), 7)
+    asyncio.run(run.process(event(AFTER)))
+    assert run.executor.done == ["send_message"]
+
+
+def test_the_hooks_fail_open_without_the_automations_cog():
+    bot = SimpleNamespace(get_cog=lambda name: None, dispatch=lambda *a, **k: None)
+    assert asyncio.run(hooks.gate(bot, SimpleNamespace(id=1), "welcome", member=None)) is True
+    sent = []
+    bot = SimpleNamespace(dispatch=lambda *a, **k: sent.append((a, k)))
+    hooks.after(bot, SimpleNamespace(id=1), "tempvoice", "removed", channel="room")
+    assert sent[0][0][:2] == ("automation_hook", builtins.socket_trigger("tempvoice", "removed"))

@@ -1,0 +1,155 @@
+"""Module nodes: each module's automatic side drawn as nodes a server can
+customize a little (owner decisions 2026-12-05).
+
+Wording (owner, 2026-12-05): automations are fully customizable; modules have
+limited node customizing. Nothing a person sees calls a module or its
+customizations an automation. "Built-in" is only this code's name for a
+module's node layout.
+
+A module's layout is the event it starts on, the module's own code as locked
+("sealed") blocks, and the module's settings as knobs on those blocks. It
+ships with the bot, is switched on and off by the module's switch, and its
+customizations don't count toward the automations cap.
+
+What a server can change, besides the knobs, is what goes in its sockets:
+
+- a gate socket holds conditions only. The module asks it before it acts
+  (utils/automations/hooks.py gate). "only_if" gates let the module act when
+  the conditions say yes; "skip_when" gates (safety modules) make it stand
+  down when they say yes. A broken or slow gate never stops the module.
+- an after socket holds blocks that run once the module has acted, with what
+  it did (the member, the message it posted, the channel it made).
+
+Each socket's customization is stored as an automation row (builtin column set) whose event is the
+socket's own trigger (socket_trigger below), so drafts, publishing, the run
+log and the node editor work for customizations as they do for automations,
+but lists, counts and wording keep them apart. This
+file must not import utils/automations/model.py: model imports it.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+PREFIX = "builtin:"
+GATE_MODES = ("only_if", "skip_when")
+
+# Variables that only a socket fills in (merged into variables.CATALOG).
+VARIABLES: dict[str, list[tuple[str, str, str]]] = {
+    "starboard": [
+        ("starboard.stars", "How many stars the message has", "5"),
+        ("starboard.link", "Link to the post on the starboard", "https://discord.com/channels/1/2/3"),
+        ("starboard.message_link", "Link to the starred message", "https://discord.com/channels/1/2/4"),
+    ],
+    "room": [("room.owner", "Who the room was made for", "Sam")],
+}
+
+# key -> the built-in. module: the key in utils/modules.py MODULES (its switch).
+# blocks: the sealed blocks, each with the settings keys it reads (its knobs).
+# sockets: id -> what a server can plug in there.
+BUILTINS: dict[str, dict[str, Any]] = {
+    "welcome": {
+        "name": "Welcome", "module": "welcome", "settings": "welcome",
+        "summary": "Greets each new member in your welcome channels (text, embed and the welcome card) and can DM them.",
+        "events": ["A member joins"],
+        "blocks": [{"id": "greet", "label": "Greet the member", "about": "Posts the greeting in the welcome channels and sends the welcome DM.",
+                    "knobs": ["welcome_channel_ids", "join_message", "welcome_styles", "welcome_embed_title", "welcome_embed_color",
+                              "welcome_embed_image_url", "welcome_embed_footer", "welcome_card_title", "welcome_card_subtitle",
+                              "welcome_dm_message", "welcome_delete_after"]}],
+        "sockets": {
+            "gate": {"kind": "gate", "mode": "only_if", "label": "Only greet if", "provides": ["member"],
+                     "help": "Conditions the new member has to meet to be greeted, like an account older than a day. Members anti-raid turns away are never greeted."},
+            "after": {"kind": "after", "label": "After the greeting", "provides": ["member", "channel", "message"],
+                      "help": "Runs after the greeting is posted. The channel and message are the first greeting posted; with only a DM set up, there are none."},
+        },
+    },
+    "starboard": {
+        "name": "Starboard", "module": "starboard", "settings": "starboard",
+        "summary": "Reposts messages that get enough stars to the starboard channel, and keeps their star count up to date.",
+        "events": ["A reaction is added", "A reaction is removed", "A message is deleted"],
+        "blocks": [{"id": "sync", "label": "Update the starboard", "about": "Counts the stars, posts the message once it has enough and updates the count after that.",
+                    "knobs": ["starboard_channel_id", "starboard_threshold", "starboard_emoji", "starboard_allow_selfstar",
+                              "starboard_ignore_nsfw", "starboard_include_private"]}],
+        "sockets": {
+            "gate": {"kind": "gate", "mode": "only_if", "label": "Only post if", "provides": ["member", "channel", "message"],
+                     "help": "Asked once, when a message first has enough stars. The member is who wrote the message, the channel is where it was posted."},
+            "after": {"kind": "after", "label": "After a message reaches the board", "provides": ["member", "channel", "message", "starboard"],
+                      "help": "Runs once per message, when it is first posted on the starboard. The member wrote it; the message is the starred one."},
+        },
+    },
+    "tempvoice": {
+        "name": "Temporary voice", "module": "tempvoice", "settings": "tempvoice",
+        "summary": "Makes a voice room for each member who joins the hub channel, and removes the room once it is empty.",
+        "events": ["A member joins the hub voice channel", "A member leaves a voice channel"],
+        "blocks": [{"id": "make", "label": "Make a room", "about": "Makes a voice channel next to the hub (same permissions), gives the member Manage Channel on it and moves them in.",
+                    "knobs": ["tempvoice_hub_channel_id", "tempvoice_name", "tempvoice_user_limit"]},
+                   {"id": "remove", "label": "Remove an empty room", "about": "Deletes a room once the last person leaves.", "knobs": []}],
+        "sockets": {
+            "gate": {"kind": "gate", "mode": "only_if", "label": "Only make a room if", "provides": ["member", "channel"],
+                     "help": "Conditions a member has to meet to get a room, like having a role. The channel is the hub. Someone who already has a room is still sent back to it."},
+            "after": {"kind": "after", "label": "After a room is made", "provides": ["member", "channel", "room"],
+                      "help": "Runs once the member has been moved into their new room. The channel is the room."},
+            "removed": {"kind": "after", "label": "After a room is removed", "provides": ["channel"],
+                        "help": "Runs after an empty room is deleted. The channel is gone: its name can be read, nothing can be posted in it."},
+        },
+    },
+}
+
+
+def socket_trigger(builtin: str, socket: str) -> str:
+    return f"{PREFIX}{builtin}:{socket}"
+
+
+def parse_trigger(trigger_type: Any) -> tuple[str, str] | None:
+    """(built-in key, socket id) of a socket's trigger, or None for any other trigger."""
+    if not isinstance(trigger_type, str) or not trigger_type.startswith(PREFIX):
+        return None
+    parts = trigger_type[len(PREFIX):].split(":")
+    if len(parts) != 2 or parts[0] not in BUILTINS or parts[1] not in BUILTINS[parts[0]]["sockets"]:
+        return None
+    return parts[0], parts[1]
+
+
+def socket_of(trigger_type: Any) -> dict[str, Any] | None:
+    found = parse_trigger(trigger_type)
+    return BUILTINS[found[0]]["sockets"][found[1]] if found else None
+
+
+def is_gate(trigger_type: Any) -> bool:
+    return (socket_of(trigger_type) or {}).get("kind") == "gate"
+
+
+def is_socket(trigger_type: Any) -> bool:
+    return parse_trigger(trigger_type) is not None
+
+
+def addon_name(builtin: str, socket: str) -> str:
+    """The name a socket's customization gets (names are unique per server, automations included)."""
+    return f"{BUILTINS[builtin]['name']} module: {BUILTINS[builtin]['sockets'][socket]['label'].lower()}"
+
+
+def socket_triggers(field) -> dict[str, dict[str, Any]]:
+    """A trigger per socket, for model.TRIGGERS. hidden: the builder never offers
+    them; a customization starts on its socket's trigger and can't change it."""
+    triggers = {}
+    for key, builtin in BUILTINS.items():
+        for socket_id, socket in builtin["sockets"].items():
+            label = f"{builtin['name']} module: {socket['label'].lower()}"
+            triggers[socket_trigger(key, socket_id)] = {
+                "label": label, "group": "Modules", "provides": list(socket["provides"]), "fields": [], "hidden": True,
+                "scratch": f"When the {builtin['name']} module gets to \"{socket['label']}\"", "builtin": key, "socket": socket_id, "socket_kind": socket["kind"], "help": socket["help"],
+            }
+    return triggers
+
+
+def catalog() -> list[dict[str, Any]]:
+    """Every module with nodes, for the website, with its sockets' triggers."""
+    out = []
+    for key, builtin in BUILTINS.items():
+        out.append({
+            "key": key, "name": builtin["name"], "module": builtin["module"], "settings": builtin["settings"], "summary": builtin["summary"],
+            "events": list(builtin["events"]), "blocks": [dict(block) for block in builtin["blocks"]],
+            "sockets": [{"id": socket_id, **socket, "trigger": socket_trigger(key, socket_id), "name": addon_name(key, socket_id)}
+                        for socket_id, socket in builtin["sockets"].items()],
+        })
+    return out

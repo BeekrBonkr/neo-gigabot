@@ -14,7 +14,7 @@ from typing import Any
 import discord
 from aiohttp import web
 
-from utils.automations import access, graph, model, store, templates
+from utils.automations import access, builtins, graph, model, store, templates
 from utils.automations import commands as command_catalog
 from utils.automations.engine import Engine
 from utils.automations.variables import available
@@ -32,6 +32,7 @@ class AutomationRoutes:
         router.add_get("/v1/guilds/{guild_id}/automations/{automation_id}", self.h_automation)
         router.add_post("/v1/guilds/{guild_id}/automations", self.h_automations_action)
         router.add_get("/v1/guilds/{guild_id}/automation-variables", self.h_automation_variables)
+        router.add_get("/v1/guilds/{guild_id}/module-nodes/{key}", self.h_module_nodes)
         router.add_post("/v1/guilds/{guild_id}/automation-variables", self.h_automation_variables_action)
 
     def _builder(self, guild: discord.Guild, user_id: int) -> discord.Member:
@@ -57,6 +58,7 @@ class AutomationRoutes:
             "published": entry["published"], "draft": entry["draft"], "draft_updated_at": entry["draft_updated_at"], "version": entry["version"],
             "draft_name": entry["draft_name"],
             "unfinished": store.unfinished(entry),
+            "builtin": entry.get("builtin", ""),  # a module customization's spot ('' for an automation)
         }
 
     async def h_automation_catalog(self, request: web.Request) -> web.Response:
@@ -81,9 +83,31 @@ class AutomationRoutes:
             raise self.Error(403, "Building automations needs the Manage Server permission.")
         names = self._names(guild)
         stats = store.run_stats(self.storage, guild.id)
-        entries = [self._automation_view(guild, entry, stats, names) for entry in store.list_for_guild(self.storage, guild.id)]
-        return web.json_response({"automations": entries, "module_on": module_enabled(self.storage, guild.id, "automations"),
+        everything = [self._automation_view(guild, entry, stats, names) for entry in store.list_for_guild(self.storage, guild.id)]
+        # Module customizations aren't automations: they are listed (and counted) apart.
+        entries = [e for e in everything if not e["builtin"]]
+        customized = {e["builtin"]: e for e in everything if e["builtin"]}
+        return web.json_response({"automations": entries, "customizations": customized,
+                                  "module_on": module_enabled(self.storage, guild.id, "automations"),
                                   "limits": model.LIMITS, "can_build": can_build})
+
+    async def h_module_nodes(self, request: web.Request) -> web.Response:
+        """A module's node layout for one server: its sealed blocks with their
+        knobs' current values, and what the server put in each spot."""
+        guild = self._guild(request)
+        self._builder(guild, self._user_id(request, request.query.get("user_id", "")))
+        key = request.match_info["key"]
+        spec = next((b for b in builtins.catalog() if b["key"] == key), None)
+        if spec is None:
+            raise self.Error(404, "That module has no node view yet.")
+        settings = get_guild_settings(self.storage, guild.id)
+        knobs = {k: settings.get(k) for block in spec["blocks"] for k in block["knobs"]}
+        names = self._names(guild)
+        stats = store.run_stats(self.storage, guild.id)
+        found = store.customizations(self.storage, guild.id)
+        spots = {s["id"]: (self._automation_view(guild, found[s["trigger"]], stats, names) if s["trigger"] in found else None) for s in spec["sockets"]}
+        return web.json_response({"module": spec, "module_on": module_enabled(self.storage, guild.id, spec["module"]), "knobs": knobs,
+                                  "customizations": spots, "names": names})
 
     async def h_automation(self, request: web.Request) -> web.Response:
         guild = self._guild(request)
