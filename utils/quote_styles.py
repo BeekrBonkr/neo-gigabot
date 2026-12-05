@@ -19,7 +19,7 @@ from datetime import datetime
 from typing import Callable
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageOps
 
 from utils import richtext
 from utils.richtext import RichText
@@ -546,6 +546,52 @@ def polaroid(quote: Quote) -> tuple[bytes, str]:
     return to_png(canvas, "quote")
 
 
+CAKE_TOP = [(430, 175), (960, 175), (1010, 660), (390, 660)]  # the writing area on the cake's top, in assets/quotes/cake.jpg
+CAKE_FLAT = (1200, 1200)  # the writing as piped, before it is laid onto the top in perspective
+
+
+def _piped(layer: Image.Image, color: tuple[int, int, int]) -> Image.Image:
+    """Text drawn in white on `layer`, turned into piped icing: thickened,
+    tinted (emoji keep their colors, tinted a little), lit from the top left
+    and casting a soft shadow on the frosting."""
+    alpha = layer.getchannel("A").filter(ImageFilter.MaxFilter(5)).filter(ImageFilter.GaussianBlur(1.2))
+    tint = Image.new("RGB", layer.size, color)
+    body = ImageChops.multiply(layer.convert("RGB"), tint)
+    body = Image.composite(body, tint, layer.getchannel("A"))  # the thickened rim takes the icing color
+    lit = ImageChops.subtract(alpha, ImageChops.offset(alpha, 4, 4)).filter(ImageFilter.GaussianBlur(2))
+    dark = ImageChops.subtract(alpha, ImageChops.offset(alpha, -4, -4)).filter(ImageFilter.GaussianBlur(2))
+    body = Image.composite(Image.new("RGB", layer.size, (255, 255, 255)), body, lit.point(lambda v: v * 3 // 5))
+    body = Image.composite(Image.new("RGB", layer.size, (40, 20, 30)), body, dark.point(lambda v: v * 2 // 5))
+    out = Image.new("RGBA", layer.size, (0, 0, 0, 0))
+    shadow = ImageChops.offset(alpha, 6, 9).filter(ImageFilter.GaussianBlur(6)).point(lambda v: v * 2 // 5)
+    out.paste((70, 45, 20, 255), (0, 0), shadow)
+    out.alpha_composite(Image.merge("RGBA", (*body.split(), alpha)))
+    return out
+
+
+def cake(quote: Quote) -> tuple[bytes, str]:
+    """A real frosted cake with the quote piped on top in icing, for the server's day."""
+    with Image.open(ASSETS_DIR / "cake.jpg") as source:
+        canvas = source.convert("RGBA")
+    width, height = CAKE_FLAT
+    margin = 40
+    pink, blue = (236, 112, 158), (92, 150, 222)
+    title = Image.new("RGBA", CAKE_FLAT, (0, 0, 0, 0))
+    happy = line(f"Happy {quote.server} Day!", CAVEAT, 120, width - margin * 2, min_size=56)
+    who = line(f"@{quote.username} · {quote.year}", CAVEAT, 92, width - margin * 2, min_size=48)
+    draw_text(title, happy, (width - happy.width) // 2, margin, align="left")
+    draw_text(title, who, (width - who.width) // 2, height - margin - who.height, align="left")
+    room_top = margin + happy.height + 50
+    room = height - room_top - who.height - margin - 50
+    words = Image.new("RGBA", CAKE_FLAT, (0, 0, 0, 0))
+    body = fit_quote(quoted(quote.text), CAVEAT, width - margin * 3, room, max_size=240, min_size=62, gap=0)
+    draw_text(words, body, margin * 3 // 2, room_top + (room - body.height) // 2, width - margin * 3)
+    piping = _piped(title, blue)
+    piping.alpha_composite(_piped(words, pink))
+    warp_onto(canvas, piping, CAKE_TOP)
+    return to_png(canvas, "quote")
+
+
 STYLES: dict[str, Style] = {}
 
 
@@ -561,6 +607,7 @@ for _style in (
     Style("nightmarket", "Night Market", "The bot's own dark grid and glows", night_market),
     Style("cinematic", "Cinematic", "A film still with yellow subtitles", cinematic),
     Style("polaroid", "Polaroid", "An instant photo with the quote handwritten under it", polaroid),
+    Style("cake", "Cake", "The quote piped in icing on a real cake for your server's day", cake),
     Style("minimal", "Minimal (light)", "A clean white card with a highlighter", minimal_light),
     Style("minimal_dark", "Minimal (dark)", "The clean card in dark colors", minimal_dark),
 ):

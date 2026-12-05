@@ -4,6 +4,7 @@ Used by `utils/quote_styles.py` and `utils/quote_animated.py` (the styles of `/i
 
 | File | What | Source | License |
 |---|---|---|---|
+| `cake.jpg` | A round cake in cream buttercream with dried flowers, cropped to 1200x900 | Photo by Gary Scott on Unsplash: https://unsplash.com/photos/RIOsQqBz4KQ | Unsplash License |
 | `polaroid.jpg` | An instant photo on a wooden table, cropped and scaled down | Photo by Rirri on Unsplash: https://unsplash.com/photos/white-and-blue-picture-on-brown-wooden-surface-fdogTkCRHG4 | Unsplash License |
 | `billboard.webp` | A drone flies toward a two-panel billboard over a highway in Lagos: 3.5 s at 12 fps, 720x405, the crop following the board | Video on Pexels: https://www.pexels.com/video/27199948/ (9 s to 12.5 s) | Pexels License |
 | `billboard.json` | The billboard's corners in each frame | Made by `scripts/build_billboard_asset.py` from the video | |
@@ -21,4 +22,4 @@ Used by `utils/quote_styles.py` and `utils/quote_animated.py` (the styles of `/i
 
 The real headline on the film's page is always covered by the new page. The polaroid's photo and writing areas are the `POLAROID_PHOTO` and `POLAROID_STRIP` corners in `utils/quote_styles.py`: change them if the picture is replaced.
 
-The fortune cookie's writing areas are `COOKIE_FORTUNE` and `COOKIE_LUCKY` in `utils/quote_animated.py`.
+The fortune cookie's writing areas are `COOKIE_FORTUNE` and `COOKIE_LUCKY` in `utils/quote_animated.py`. The cake's writing area is `CAKE_TOP` in `utils/quote_styles.py`.
