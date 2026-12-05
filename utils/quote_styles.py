@@ -267,9 +267,35 @@ def draw_text(canvas: Image.Image, arranged: richtext.Layout, left: int, top: in
     canvas.alpha_composite(layer)
 
 
-def spaced(text: str) -> str:
-    """Letter-spaced capitals, for small labels."""
-    return "   ".join("\u2009".join(word) for word in text.upper().split())
+class Tracked:
+    """Letter-spaced capitals on one line, for small labels: each character is
+    laid out on its own (whitespace inside a layout only ever becomes one
+    word gap, so spacing characters cannot do this). Draws like a Layout."""
+
+    def __init__(self, text: str, font: str, size: int, tracking: int | None = None):
+        tracking = round(size * 0.22) if tracking is None else tracking
+        word_gap = round(size * 0.35) + tracking * 2
+        self.parts: list[tuple[richtext.Layout, int]] = []
+        x = 0
+        for index, word in enumerate(text.upper().split()):
+            if index:
+                x += word_gap
+            for cluster in richtext.clusters(word):
+                arranged = richtext.layout(cluster, font, size)
+                self.parts.append((arranged, x))
+                x += arranged.width + tracking
+            x -= tracking
+        self.width = max(0, x)
+        self.height = max((arranged.height for arranged, _ in self.parts), default=0)
+
+    def draw(self, image: Image.Image, left: int, top: int, box_width: int | None = None, *, fill=(255, 255, 255, 255),
+             align: str = "center", shadow=None, stroke_fill=(0, 0, 0, 255)) -> None:
+        if box_width is not None and align == "center":
+            left += (box_width - self.width) // 2
+        elif box_width is not None and align == "right":
+            left += box_width - self.width
+        for arranged, x in self.parts:
+            arranged.draw(image, left + x, top, fill=fill, align="left", shadow=shadow, stroke_fill=stroke_fill)
 
 
 def to_png(image: Image.Image, stem: str) -> tuple[bytes, str]:
@@ -456,7 +482,7 @@ def cinematic(quote: Quote) -> tuple[bytes, str]:
 
     left, right = 90, width - 90
     body = fit_quote(quote.text, INTER_SEMI, right - left, 190, max_size=42, min_size=20, stroke=3)
-    label = richtext.layout(spaced(quote.display_name), OSWALD_BOLD, 22)  # not fit_line: it would squash the spacing
+    label = Tracked(quote.display_name, OSWALD_BOLD, 22)
     if label.width > right - left:
         label = line(quote.display_name.upper(), OSWALD_BOLD, 22, right - left)
     bottom = height - bar - 30
