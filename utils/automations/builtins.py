@@ -54,6 +54,7 @@ VARIABLES: dict[str, list[tuple[str, str, str]]] = {
         ("lockdown.minutes", "How long the lockdown lasts, in minutes", "10"),
     ],
     "log": [("log.title", "What happened, as the log's title says", "Message Deleted")],
+    "appeal": [("appeal.from", "The name of whoever sent the appeal (they are banned, so not a member)", "Sam")],
     "warning": [
         ("warning.count", "How many warnings the member has (in the window, if one is set)", "3"),
         ("warning.action", "What the warning limit does: mute, kick or ban", "mute"),
@@ -231,6 +232,17 @@ BUILTINS: dict[str, dict[str, Any]] = {
         "sockets": {
             "after": {"kind": "after", "label": "After a song starts", "provides": ["member", "channel", "track"],
                       "help": "Runs when each song starts. The channel is the voice channel; the member is whoever asked for the song, if a person did."},
+        },
+    },
+    "appeals": {
+        "name": "Ban appeals", "module": "appeals", "settings": "appeals", "chain": ["take", "after"],
+        "summary": "Lets banned people ask to be unbanned with the server's appeal form, for staff to review.",
+        "events": ["A banned person sends an appeal"],
+        "blocks": [{"id": "take", "label": "Take the appeal", "about": "Keeps the appeal for review on the website and posts it in the appeals channel.",
+                    "knobs": ["appeals_intro", "appeals_channel_id", "appeals_reappeal_days"]}],
+        "sockets": {
+            "after": {"kind": "after", "label": "After an appeal is sent", "provides": ["appeal"],
+                      "help": "Runs after a banned person sends an appeal. They are not in the server, so there is no member or channel: pick where to post in your blocks."},
         },
     },
     "starboard": {

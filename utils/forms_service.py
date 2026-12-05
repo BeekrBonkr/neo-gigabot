@@ -299,6 +299,8 @@ class FormsService:
             if not test:
                 failed = await self.run_actions(guild, form, response, "submit")
                 hooks.form_submitted(self.bot, guild, form, user_id)
+                if form.get("kind") == forms.APPEAL:  # the Ban appeals module's After spot (module nodes)
+                    hooks.after(self.bot, guild, "appeals", values={"appeal.from": hooks._plain(user_name)})
         ticket_failed = any(entry.split(":", 1)[0] in forms.TICKET_ACTIONS for entry in failed)
         if ticket_failed:
             await self._report_failed_ticket(guild, form, response, failed)

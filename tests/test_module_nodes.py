@@ -187,7 +187,7 @@ def test_every_layout_is_whole_and_its_spots_are_wired_into_the_module():
     import re
     from pathlib import Path
 
-    code = "\n".join(p.read_text() for p in Path("cogs").glob("*.py"))
+    code = "\n".join(p.read_text() for folder in ("cogs", "utils") for p in Path(folder).glob("*.py"))
     for key, spec in builtins.BUILTINS.items():
         names = [b["id"] for b in spec["blocks"]] + list(spec["sockets"])
         assert sorted(spec["chain"]) == sorted(names), key
