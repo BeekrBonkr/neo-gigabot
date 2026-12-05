@@ -35,6 +35,17 @@ def _footage(name: str) -> list[Image.Image]:
         return [frame.convert("RGBA") for frame in ImageSequence.Iterator(clip)]
 
 
+def _dithered_gif(frames: list[Image.Image], durations: list[int]) -> bytes:
+    """A GIF whose frames are dithered to their 256 colors, for smooth skies and
+    paper that would otherwise break into blotches. Saved directly:
+    write_animation would convert the frames again and lose the dithering."""
+    paletted = [frame.convert("RGB").quantize(256, method=Image.Quantize.MAXCOVERAGE, dither=Image.Dither.FLOYDSTEINBERG)
+                for frame in frames]
+    output = io.BytesIO()
+    paletted[0].save(output, format="GIF", save_all=True, append_images=paletted[1:], loop=0, duration=durations, disposal=2)
+    return output.getvalue()
+
+
 def _pages(text: richtext.RichText, width: int) -> list[richtext.Layout]:
     """The quote split into subtitle screens of a line or two each."""
     for size, per_page in SUBTITLE_SIZES:
@@ -260,16 +271,46 @@ def banner(quote: qs.Quote) -> tuple[bytes, str]:
         frame.alpha_composite(layer.filter(ImageFilter.GaussianBlur(0.4)))  # a touch of haze, like the rest of the shot
         qs.fill_shape(frame, (12, height - 22 - byline.height, 12 + byline.width + 20, height - 12), (0, 0, 0, 90), (byline.height + 10) // 2)
         qs.draw_text(frame, byline, 22, height - 17 - byline.height, align="left", fill=(255, 255, 255, 235))
-        # dithered here: a smooth sky in a GIF's 256 colors otherwise breaks into blotches
-        frames.append(frame.convert("RGB").quantize(256, method=Image.Quantize.MAXCOVERAGE, dither=Image.Dither.FLOYDSTEINBERG))
-    # saved as they are: write_animation would convert them again and lose the dithering
-    output = io.BytesIO()
-    frames[0].save(output, format="GIF", save_all=True, append_images=frames[1:], loop=0,
-                   duration=round(1000 / data["fps"]), disposal=2)
-    return output.getvalue(), "quote.gif"
+        frames.append(frame)
+    return _dithered_gif(frames, [round(1000 / data["fps"])] * len(frames)), "quote.gif"
+
+
+COOKIE_FORTUNE = (842, 616, 1548, 748)  # where the fortune is printed on assets/quotes/cookie.jpg
+COOKIE_LUCKY = (880, 752, 1500, 786)  # the small line under it
+COOKIE_ZOOM = (640, 390, 1760, 1020)  # the push-in ends on the slip
+COOKIE_OUT = (800, 450)
+
+
+def fortune_cookie(quote: qs.Quote) -> tuple[bytes, str]:
+    """Real hands crack a fortune cookie, then the slip inside carries the quote."""
+    crack = _footage("cookie")
+    with Image.open(qs.ASSETS_DIR / "cookie.jpg") as source:
+        card = source.convert("RGBA")
+    ink = (58, 58, 66, 235)
+    left, top, right, bottom = COOKIE_FORTUNE
+    body = qs.fit_quote(quote.text, qs.INTER, right - left, bottom - top, max_size=46, min_size=18, gap=4)
+    qs.draw_text(card, body, left, top + (bottom - top - body.height) // 2, right - left, fill=ink)
+    left, top, right, bottom = COOKIE_LUCKY
+    lucky = qs.line(f"Lucky numbers: @{quote.username}  ·  {quote.server}  ·  {quote.year}", qs.INTER, 22, right - left, min_size=12)
+    qs.draw_text(card, lucky, left + (right - left - lucky.width) // 2, top, align="left", fill=(70, 70, 80, 200))
+    card = card.filter(ImageFilter.GaussianBlur(0.6))  # printed ink is never razor sharp
+
+    frames = [frame.convert("RGB") for frame in crack]
+    full = (0.0, 0.0, float(card.width), float(card.height))
+    push, hold = 18, 12
+    for step in range(push + hold):
+        t = min(1.0, step / push)
+        t = t * t * (3 - 2 * t)
+        box = tuple(round(a + (b - a) * t) for a, b in zip(full, COOKIE_ZOOM))
+        frames.append(card.crop(box).convert("RGB").resize(COOKIE_OUT, Image.LANCZOS))
+    duration = round(1000 / 12)
+    durations = [duration] * len(frames)
+    durations[-1] = 2500  # time to read it before the GIF starts over
+    return _dithered_gif(frames, durations), "quote.gif"
 
 
 for _style in (
+    qs.Style("cookie", "Fortune Cookie", "Real hands crack a cookie with your quote inside (GIF)", fortune_cookie, animated=True),
     qs.Style("banner", "Airplane Banner", "A real plane towing your quote across the sky (GIF)", banner, animated=True),
     qs.Style("newspaper", "Newspaper", "1950s footage of the quote on a front page (GIF)", newspaper, animated=True),
     qs.Style("stagetalk", "Stage Talk", "A speaker on stage wearing your avatar, with subtitles (GIF)", stage_talk, animated=True),
