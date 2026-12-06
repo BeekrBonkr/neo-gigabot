@@ -561,6 +561,8 @@ class DiscordExecutor:
             return simple[kind]
         if kind in ("add_role", "remove_role"):
             return f"Would {'give' if kind == 'add_role' else 'take'} {role_name()} {'to' if kind == 'add_role' else 'from'} {who}"
+        if kind == "delete_channel":
+            return f"Would delete {channel_name()} (can't be undone)"
         if kind == "create_channel":
             what = {"category": "a category", "voice": "a voice channel"}.get(options.get("kind"), "a text channel")
             return f"Would create {what} called {unescaped_text(text)(options['name'])[:100]}" + (" that only some roles can see" if options.get("roles") else "")
@@ -887,6 +889,36 @@ class DiscordExecutor:
         word = {"category": "the category", "voice": "the voice channel"}.get(kind, "#")
         return f"Created {word}{'' if word == '#' else ' '}{made.name}" + (f" in {parent.name}" if parent is not None else "")
 
+    async def _delete_channel(self, step: dict[str, Any], event: Event, automation: dict[str, Any], text: Any, reason: str) -> str:
+        """Delete a channel: any channel whoever published the automation could delete by hand (owner,
+        2026-12-06), checked on the real channel every time, so the channel's own permission overwrites
+        count also when it is the event's channel or comes in on a wire. Nothing else is refused: what
+        Discord itself refuses (a Community server's rules and updates channels) says so."""
+        guild = event.objects["guild"]
+        channel = self._channel(step, event)
+        editor = guild.get_member(int(automation.get("updated_by") or 0))
+        if editor is None:
+            raise StepError(f"Not done: whoever {_saved_this(automation)} is no longer in the server.")
+        if editor.id != guild.owner_id and not editor.guild_permissions.administrator:
+            permissions = channel.permissions_for(editor)
+            needed = "manage_threads" if isinstance(channel, discord.Thread) else "manage_channels"
+            if not (permissions.view_channel and getattr(permissions, needed, False)):
+                raise StepError(f"Not done: whoever {_saved_this(automation)} can't delete #{channel.name} themselves "
+                                f"(it needs View Channel and {access.label(needed)} there).")
+        if not self._under_cap(guild.id, "deleted", model.LIMITS["channels_deleted_per_10_minutes_guild"]):
+            raise StepError(f"Skipped: this server's automations deleted {model.LIMITS['channels_deleted_per_10_minutes_guild']} channels in the last 10 minutes, which is the most.")
+        why = (unescaped_text(text)(step["options"].get("reason") or "")[:400] or reason)[:500]
+        name, is_category = channel.name, getattr(channel, "type", None) == discord.ChannelType.category
+        hooks.bot_channel(guild.id, channel_id=channel.id)  # so "A channel is deleted" knows the bot did it
+        try:
+            await channel.delete(reason=why)
+        except discord.HTTPException as exc:
+            if getattr(exc, "code", 0) == 50074:
+                raise StepError(f"Discord won't delete #{name}: a Community server needs it (rules or community updates).") from exc
+            raise
+        event.values["deleted.name"] = name
+        return f"Deleted the category {name} (its channels stay)" if is_category else f"Deleted #{name}"
+
     async def perform(self, step: dict[str, Any], event: Event, automation: dict[str, Any], text: Any) -> str:
         kind, options = step["type"], step["options"]
         guild = event.objects["guild"]
@@ -1027,6 +1059,8 @@ class DiscordExecutor:
                 return f"Took {role.name} from {member.display_name}"
             if kind == "create_channel":
                 return await self._create_channel(step, event, text, reason)
+            if kind == "delete_channel":
+                return await self._delete_channel(step, event, automation, text, reason)
             if kind == "temp_role":
                 return await self._temp_role(options, event, automation, text, reason)
             if kind == "toggle_role":

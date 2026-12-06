@@ -31,8 +31,17 @@ class Channel:
         return False
 
     def permissions_for(self, member):
-        return discord.Permissions(member.guild_permissions.value | discord.Permissions(
+        allowed = discord.Permissions(member.guild_permissions.value | discord.Permissions(
             view_channel=True, send_messages=True, read_message_history=True, connect=True, speak=True).value)
+        for name in getattr(self, "denied", {}).get(member.id, ()):  # a permission overwrite taking something away here
+            setattr(allowed, name, False)
+        return allowed
+
+    async def delete(self, reason=None):
+        self.calls.append(("delete", reason))
+        if getattr(self, "refuse_code", None):
+            raise discord.HTTPException(NS(status=400, reason="Bad Request"), {"code": self.refuse_code, "message": "Cannot delete a channel required for Community Servers"})
+        self.deleted = True
 
     async def send(self, content=None, embed=None, allowed_mentions=None, **kwargs):
         self.sent.append(content if embed is None else (content, embed))

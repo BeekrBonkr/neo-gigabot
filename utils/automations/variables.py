@@ -101,6 +101,7 @@ CATALOG: dict[str, list[tuple[str, str, str]]] = {
         ("member.var.NAME", "A value stored for the member (put its name in place of NAME)", "3"),
         ("local.NAME", "A local variable set earlier in this run (put its name in place of NAME)", "5"),
         ("created.channel", "The channel Create a channel made, as a mention (after it ran)", "#sam-room"),
+        ("deleted.name", "The name of the channel Delete a channel deleted (after it ran)", "old-room"),
         ("role.until", "When a role given for a while comes off (after Add role for ran)", "<t:1767272400:R>"),
         ("cooldown.left", "How long until a Cooldown block is ready again (after one ran)", "4 minutes"),
     ],

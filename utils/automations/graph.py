@@ -345,7 +345,7 @@ WEIGHTS: dict[str, int] = {
     "find_member": 10, "find_channel": 10, "find_role": 10,  # each may read the whole member list (audit 3 F-128)
     "music_join": 10, "music_play": 10,  # a voice connection; a lookup on YouTube and the like
     "rename_channel": 16, "create_channel": 16,
-    "purge": 30,
+    "purge": 30, "delete_channel": 30,
 }
 
 

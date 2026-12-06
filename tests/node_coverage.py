@@ -88,4 +88,7 @@ COVERED["actions"]["temp_role"] = [f"{CAT}::test_temp_role_effect", f"{CAT}::tes
 COVERED["actions"]["create_channel"] = [f"{CAT}::test_create_channel_effect", f"{CAT}::test_create_channel_voice_and_category",
                                         f"{CAT}::test_create_channel_output_survives_a_wait"]
 
+COVERED["actions"]["delete_channel"] = [f"{CAT}::test_delete_channel_effect", f"{CAT}::test_delete_channel_needs_the_publisher_to_be_able_to_delete_that_channel",
+                                        f"{CAT}::test_delete_channel_dry_run_deletes_nothing"]
+
 UNTESTABLE: dict[str, dict[str, str]] = {}

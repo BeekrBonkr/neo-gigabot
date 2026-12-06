@@ -39,7 +39,8 @@ LIMITS: dict[str, int] = {
     "weight_per_automation": 100,   # node weights (graph.WEIGHTS) added up; publishing is refused over it, drafts may go over
     "evaluations_per_run": 300,     # blocks run and values worked out in one run; going over pauses the automation
     "actions_per_run": 25,          # blocks that act on Discord in one run; going over pauses the automation
-    "channels_created_per_10_minutes_guild": 10,  # Create a channel, all automations of one server together (owner, 2026-12-06)
+    "channels_created_per_10_minutes_guild": 10,
+    "channels_deleted_per_10_minutes_guild": 5,  # Delete a channel, all automations of one server together (owner, 2026-12-06)  # Create a channel, all automations of one server together (owner, 2026-12-06)
     "run_busy_seconds": 5,          # time one run keeps the bot busy (not counting waits on Discord); going over pauses it
     "evaluations_per_minute_guild": 1500,  # all automations of one server together; going over fails the run
     "condition_evaluations_per_minute_guild": 6000,  # "Only if" work that didn't pass, on its own count (audit 3 F-124)
@@ -351,6 +352,10 @@ STEPS: dict[str, dict[str, Any]] = {
                                         help="Leave empty to use the category's or server's permissions. Needs Manage Roles too."),
                                   field("slowmode", "Slowmode seconds (text channels)", "number", default=0, min=0, max=21600),
                                   field("user_limit", "User limit (voice, 0 = none)", "number", default=0, min=0, max=99)]},
+    "delete_channel": {"label": "Delete a channel", "group": "Channels", "bot": ["manage_channels"], "editor": ["manage_channels"],
+                       "danger": "This deletes a channel and everything in it. It can't be undone.",
+                       "fields": [field("channel", "Channel", "channel", help="Leave empty for the channel it happened in."),
+                                  field("reason", "Reason (optional)", "template", max=500, help="Shown in the server's audit log.")]},
     "lock": {"label": "Lock a channel", "group": "Channels", "bot": ["manage_roles"], "editor": ["manage_channels"],
              "fields": [field("channel", "Channel", "channel", help="Leave empty for the channel it happened in.")]},
     "unlock": {"label": "Unlock a channel", "group": "Channels", "bot": ["manage_roles"], "editor": ["manage_channels"],
@@ -557,6 +562,7 @@ _NODE_HELP = {
     "toggle_role": "Takes the role away if the member has it and gives it otherwise, then runs Added or Removed (and Next after either). The bot's own role must be above it.",
     "set_nickname": "Changes the member's server nickname, up to 32 characters. Nobody can change the server owner's nickname.",
     "create_channel": "Makes a text channel, voice channel or category; wire its New channel output into later blocks. At most 10 per server every 10 minutes, and Discord allows 500 channels per server.",
+    "delete_channel": "Deletes a channel, thread or category for good, if whoever published the automation could delete it themselves; a category's channels stay. At most 5 per server every 10 minutes.",
     "lock": "Stops @everyone from sending messages in a channel.",
     "unlock": "Lets @everyone send messages in a channel again.",
     "slowmode": "Sets how many seconds members wait between messages in a channel, up to 6 hours; 0 turns it off.",
@@ -957,7 +963,7 @@ SCRATCH_LABELS: dict[str, str] = {
     "send_message": "Send message", "reply": "Reply to message", "dm_member": "DM member", "react": "Add reaction",
     "delete_message": "Delete message", "pin_message": "Pin message", "unpin_message": "Unpin message", "edit_message": "Edit sent message",
     "remove_reactions": "Remove reactions", "create_thread": "Start thread", "publish_message": "Publish message",
-    "add_role": "Add role", "remove_role": "Remove role", "toggle_role": "Toggle role", "temp_role": "Add role for", "set_nickname": "Set nickname to", "create_channel": "Create channel", "lock": "Lock channel", "unlock": "Unlock channel",
+    "add_role": "Add role", "remove_role": "Remove role", "toggle_role": "Toggle role", "temp_role": "Add role for", "set_nickname": "Set nickname to", "create_channel": "Create channel", "delete_channel": "Delete channel", "lock": "Lock channel", "unlock": "Unlock channel",
     "slowmode": "Set slowmode to", "purge": "Purge messages", "rename_channel": "Rename channel to", "warn_member": "Warn member",
     "remove_timeout": "Lift timeout", "move_voice": "Move to voice channel", "voice_mute": "Set voice mute / deafen", "disconnect_voice": "Disconnect from voice",
     "set_topic": "Set topic to", "send_to_log": "Post in log channel", "timeout_member": "Timeout member for", "kick_member": "Kick member",

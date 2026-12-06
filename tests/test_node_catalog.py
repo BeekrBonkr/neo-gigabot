@@ -17,10 +17,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace as NS
 
+import discord
 import pytest
 
 from cogs.automations import build_event
-from nodeworld import World, command_use
+from nodeworld import Person, World, command_use
 from node_coverage import COVERED, UNTESTABLE
 from utils.automations import builtins, graph, model, store
 from utils.warnings import count_warnings
@@ -673,3 +674,57 @@ def test_create_channel_cap_and_checks(storage):
     rule["nodes"][0]["options"] = {"name": "x", "roles": ["1"]}
     bot, editor = model.permissions_needed(model.validate_rule(rule))
     assert "manage_roles" in bot and "manage_roles" in editor
+
+
+# ---------- Delete a channel (N-02) ----------
+
+def _deleter(world, options=None, saver=None):
+    rule = {"v": 2, "trigger": {"type": "message_sent", "options": {}},
+            "nodes": [{"id": "d", "type": "delete_channel", "options": options or {}}, send("s", "gone: {deleted.name}")],
+            "links": [flow("trigger", "d"), flow("d", "s")]}
+    return store.save(world.storage, world.guild.id, "Test", rule, (saver or world.mod).id)
+
+
+def test_delete_channel_effect(storage):
+    world = World(storage)
+    _deleter(world, {"channel": "90", "reason": "Old {member.name}"})
+    results = world.process(_said(world))
+    assert results[0]["status"] == "ok", results
+    assert world.log.calls == [("delete", "Old sam")] and world.channel.sent == ["gone: log"]
+    assert "can't be undone" in model.dangers(store.find(storage, world.guild.id, "Test")["rule"])[0]
+
+
+def test_delete_channel_needs_the_publisher_to_be_able_to_delete_that_channel(storage):
+    world = World(storage)
+    from modfakes import Role
+
+    builder = Person(30, "builder", [world.guild.default_role, Role(6, "Builders", 2, discord.Permissions(manage_guild=True, manage_channels=True))])
+    people = {m.id: m for m in (*world.guild.members, builder)}
+    world.guild.get_member = people.get
+    world.channel.denied = {builder.id: ("manage_channels",)}  # an overwrite on this channel takes it away from them
+    _deleter(world, saver=builder)  # empty channel: the channel it happened in, which saving can't check
+    results = world.process(_said(world))
+    step = results[0]["detail"]["steps"][0]
+    assert results[0]["status"] == "failed" and "can't delete #general themselves" in step["result"]
+    assert ("delete", None) not in [c[:2] for c in world.channel.calls] and not getattr(world.channel, "deleted", False)
+
+
+def test_delete_channel_cap_and_what_discord_refuses(storage):
+    import time
+
+    world = World(storage)
+    world.log.refuse_code = 50074
+    _deleter(world, {"channel": "90"})
+    result = world.process(_said(world))[0]
+    assert result["status"] == "failed" and "Community server needs it" in result["detail"]["steps"][0]["result"]
+    world.cog.executor._made[(world.guild.id, "deleted")] = deque([time.monotonic()] * 5)
+    world.log.refuse_code = None
+    result = world.process(_said(world, world.mod))[0]
+    assert result["status"] == "failed" and "5 channels" in result["detail"]["steps"][0]["result"] and not getattr(world.log, "deleted", False)
+
+
+def test_delete_channel_dry_run_deletes_nothing(storage):
+    world = World(storage)
+    automation = _deleter(world, {"channel": "90"})
+    result = asyncio.run(world.cog.engine.run(automation, _said(world), dry=True))
+    assert result["detail"]["steps"][0]["result"] == "Would delete #log (can't be undone)" and world.log.calls == []
