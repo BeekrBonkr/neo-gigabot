@@ -66,3 +66,24 @@ def test_opening_modules_to_manage_server_lets_them_change_a_modules_nodes(stora
         assert builtins.socket_trigger("automod", "gate") in store.customizations(w.storage, GUILD)
 
     run(storage, scenario)
+
+
+def test_the_module_node_view_shows_settings_only_to_those_who_may_see_modules(storage):
+    update_guild_settings(storage, GUILD, {"automod_banned_words": ["secretword"]})
+
+    async def scenario(w, call):
+        status, reply = await call("GET", f"/v1/guilds/{GUILD}/module-nodes/automod", user=MANAGER)
+        assert status == 200 and "knobs" not in reply and "secretword" not in str(reply), reply
+        assert set(reply["canvas"]["spots"]) == set(builtins.BUILTINS["automod"]["sockets"])
+        assert all("version" in spot for spot in reply["canvas"]["spots"].values())
+        status, reply = await call("GET", f"/v1/guilds/{GUILD}/module-nodes/automod", user=ADMIN)
+        assert status == 200 and reply["knobs"]["automod_banned_words"] == ["secretword"]
+
+    run(storage, scenario)
+    update_guild_settings(storage, GUILD, {"access_modules_view": "manage_guild"})
+
+    async def opened(w, call):
+        status, reply = await call("GET", f"/v1/guilds/{GUILD}/module-nodes/automod", user=MANAGER)
+        assert status == 200 and reply["knobs"]["automod_banned_words"] == ["secretword"]
+
+    run(storage, opened)

@@ -96,7 +96,7 @@ class AutomationRoutes:
         """A module's node layout for one server: its sealed blocks with their
         knobs' current values, and what the server put in each spot."""
         guild = self._guild(request)
-        self._builder(guild, self._user_id(request, request.query.get("user_id", "")))
+        member = self._builder(guild, self._user_id(request, request.query.get("user_id", "")))
         key = request.match_info["key"]
         spec = next((b for b in builtins.catalog() if b["key"] == key), None)
         if spec is None:
@@ -115,7 +115,9 @@ class AutomationRoutes:
                 canvas["spots"][spot]["problems"] = (graph.check(view["draft"] or view["rule"])[1] + access.bot_problems(guild, view["draft"] or view["rule"])) if view else []
             except model.RuleError as exc:
                 canvas["spots"][spot]["problems"] = [{"level": "error", "message": str(exc), "node": None, "field": None}]
-        return web.json_response({"module": spec, "module_on": module_enabled(self.storage, guild.id, spec["module"]), "knobs": knobs,
+        # the module's settings (automod's word list, the honeypot) only for those who may see the Modules area (audit 4 F-151)
+        shown = {"knobs": knobs} if access.modules_access(self.storage, guild, member)["view"] else {}
+        return web.json_response({"module": spec, "module_on": module_enabled(self.storage, guild.id, spec["module"]), **shown,
                                   "customizations": spots, "names": names, "canvas": canvas})
 
     async def h_module_nodes_action(self, request: web.Request) -> web.Response:
