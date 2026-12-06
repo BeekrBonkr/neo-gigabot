@@ -201,6 +201,44 @@ def test_sessions_that_stay_are_capped_across_the_whole_bot(storage):
 
 # ---------- staying, leaving and why ----------
 
+class SlowVoice(VoiceChannel):
+    async def connect(self, self_deaf=True):
+        await asyncio.sleep(0.01)  # a real voice connection takes a moment
+        return await super().connect(self_deaf=self_deaf)
+
+
+def test_the_stay_cap_holds_when_servers_join_at_the_same_moment(storage):
+    guilds = {}
+    for gid in (1, 2, 3):
+        guild, _ = guild_with_voice(gid)
+        guilds[gid] = (guild, SlowVoice(100 + gid, [NS(id=1, bot=False)], guild))
+    cog = music_cog(storage, {gid: guild for gid, (guild, _) in guilds.items()})
+    bot_settings.set_value(storage, "music_stay_sessions", 1)
+
+    async def all_at_once():
+        return await asyncio.gather(*(cog.automation_join(guild, voice, session=session(leave_when_empty=False, leave_when_idle=False))
+                                      for guild, voice in guilds.values()), return_exceptions=True)
+
+    results = asyncio.run(all_at_once())
+    assert sum(1 for r in results if not isinstance(r, Exception)) == 1
+    assert cog._stay_joining() == set()  # every slot held while joining is given back
+
+
+def test_a_failed_join_gives_its_stay_slot_back(storage):
+    class Broken(VoiceChannel):
+        async def connect(self, self_deaf=True):
+            raise RuntimeError("no voice")
+
+    guild, _ = guild_with_voice(1)
+    other, voice = guild_with_voice(2)
+    cog = music_cog(storage, {1: guild, 2: other})
+    bot_settings.set_value(storage, "music_stay_sessions", 1)
+    stays = session(leave_when_empty=False, leave_when_idle=False)
+    with pytest.raises(Exception):
+        asyncio.run(cog.automation_join(guild, Broken(101, [NS(id=1, bot=False)], guild), session=stays))
+    asyncio.run(cog.automation_join(other, voice, session=stays))  # the failed one doesn't hold the only slot
+
+
 def test_a_session_told_to_stay_skips_the_idle_and_empty_channel_leaves(storage):
     guild, channel = guild_with_voice()
     guild.voice_client = VoiceClient(channel)

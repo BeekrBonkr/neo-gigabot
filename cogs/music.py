@@ -1921,17 +1921,27 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
 
     # ---------- automations (utils/automations: the music blocks) ----------
 
+    def _stay_joining(self) -> set[int]:
+        """Servers an automation is joining right now with a session that stays: their
+        slot under the cap is held from the check until the session is in place."""
+        joining = getattr(self, "_stay_joins", None)
+        if joining is None:
+            joining = self._stay_joins = set()
+        return joining
+
     def stay_sessions(self, *, besides: int | None = None) -> int:
-        """Sessions an automation told to stay, across every server, connected right now."""
-        count = 0
+        """Sessions an automation told to stay, across every server, connected right
+        now or being joined."""
+        counted = set(self._stay_joining())
         for guild_id, state in self.guild_states.items():
-            if guild_id == besides or state.session is None or not state.session.stays:
+            if state.session is None or not state.session.stays:
                 continue
             guild = self.bot.get_guild(guild_id)
             voice_client = getattr(guild, "voice_client", None)
             if voice_client is not None and voice_client.is_connected():
-                count += 1
-        return count
+                counted.add(guild_id)
+        counted.discard(besides)
+        return len(counted)
 
     def stay_cap(self) -> int:
         return bot_settings.get(self.bot.storage_path, "music_stay_sessions")
@@ -1952,6 +1962,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
         that was playing clears its queue. Raises RuntimeError with a reason."""
         if session.leave_when_empty and not any(not m.bot for m in getattr(channel, "members", [])):
             raise RuntimeError(f"Nobody is in {channel.mention}, and this block is set to leave when everyone leaves.")
+        reserved = False
         if session.stays:
             cap = self.stay_cap()
             current = self.guild_states.get(guild.id)
@@ -1961,6 +1972,26 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
                     f"The bot already has {cap} music session{'s' if cap != 1 else ''} that stay in voice, across all its servers, "
                     "which is all it allows at once. Turn on both \"Leave when\" switches, or try again later."
                 )
+            if guild.id not in self._stay_joining():
+                # Held from here (no await since the check) until the session is in place, so
+                # servers joining at the same moment (bot comes online) can't all pass the cap.
+                self._stay_joining().add(guild.id)
+                reserved = True
+        try:
+            return await self._automation_join(guild, channel, session=session, when_busy=when_busy, announce_channel_id=announce_channel_id)
+        finally:
+            if reserved:
+                self._stay_joining().discard(guild.id)
+
+    async def _automation_join(
+        self,
+        guild: discord.Guild,
+        channel: discord.VoiceChannel | discord.StageChannel,
+        *,
+        session: AutomationSession,
+        when_busy: str,
+        announce_channel_id: int | None,
+    ) -> str:
         state = self.get_state(guild.id)
         voice_client = guild.voice_client
         if voice_client is None or not voice_client.is_connected() or voice_client.channel is None:
