@@ -194,7 +194,9 @@ class AutomationRoutes:
                     if existing and (action == "publish" or not existing["published"]):
                         store.delete(self.storage, guild.id, existing["id"])
                         done.append(f"cleared {socket['label'].lower()}")
-                    out[spot] = {"version": None, "problems": []}
+                        existing = None
+                    # a kept row keeps its version, so the editor still sends the spot when it publishes (audit 4 F-158)
+                    out[spot] = {"version": existing["version"] if existing else None, "problems": []}
                     continue
                 if action == "publish":
                     saved = store.save(self.storage, guild.id, name, rule, member.id, existing["id"] if existing else None, enabled=True,

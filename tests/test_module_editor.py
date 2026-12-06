@@ -224,3 +224,19 @@ def test_a_publish_refused_halfway_stores_nothing(storage):
         assert GATE in store.customizations(storage, GUILD) and AFTER not in store.customizations(storage, GUILD)
 
     run(storage, scenario)
+
+
+def test_emptying_a_published_spot_in_a_draft_keeps_its_version(storage):
+    async def scenario(w, save, get):
+        status, reply = await save(action="publish", spots={"after": {"rule": after_rule()}})
+        assert status == 200
+        status, reply = await save(action="draft", spots={"after": {"rule": None, "version": None}})
+        assert AFTER in store.customizations(storage, GUILD)  # still runs (by design)
+        # the editor sends a spot on publish only if it has nodes or a version: the kept row's version lets Publish clear it
+        version = reply["spots"]["after"]["version"]
+        assert version == store.customizations(storage, GUILD)[AFTER]["version"]
+        status, reply = await save(action="publish", spots={"after": {"rule": None, "version": version}})
+        assert status == 200 and AFTER not in store.customizations(storage, GUILD)
+        assert reply["spots"]["after"]["version"] is None
+
+    run(storage, scenario)
