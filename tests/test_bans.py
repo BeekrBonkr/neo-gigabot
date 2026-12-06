@@ -310,3 +310,20 @@ def test_background_work_is_kept_until_it_is_done(storage):
         assert target.left and cog._tasks == set()
 
     asyncio.run(go())
+
+
+def test_the_bridge_still_looks_up_a_banned_member(storage):
+    """The log's name lookup and the account switch ask about a member by id: a
+    banned person's id there is someone looked at, not someone acting."""
+    w = world(storage)
+    w.cog.bot.config.owner_id = OWNER
+    bans.ban(storage, "user", BAD, reason="Spam")
+
+    async def go():
+        async with TestClient(TestServer(w.cog.build_app())) as client:
+            reply = await client.get(f"/v1/guilds/77/members/{BAD}", headers=AUTH)
+            assert reply.status != 403
+            reply = await client.get(f"/v1/guilds/77/members/{GOOD}", headers=AUTH, params={"actor_id": str(BAD)})
+            assert reply.status == 403  # a banned person acting is still refused
+
+    asyncio.run(go())

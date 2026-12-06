@@ -447,6 +447,9 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
 
     # Routes where a user ID is someone looked at, never someone acting.
     BAN_EXEMPT_PREFIXES = ("/v1/bans", "/v1/users/resolve")
+    # Routes whose {user_id} in the path is someone looked up (a name in the logs, the
+    # account switch), not the person acting: a banned person's id there is fine.
+    LOOKUP_ROUTES = ("/v1/guilds/{guild_id}/members/{user_id}",)
 
     async def _acting_user_banned(self, request: web.Request) -> bool:
         """Whether the request is made for a banned person (owner decision
@@ -455,7 +458,9 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         JSON body. The bot's owner is never refused."""
         if request.path.startswith(self.BAN_EXEMPT_PREFIXES) or not bot_bans.banned_user_ids(self.storage):
             return False
-        candidates = [request.match_info.get("user_id"), request.query.get("user_id"), request.query.get("actor_id")]
+        route = getattr(getattr(request.match_info, "route", None), "resource", None)
+        looked_up = request.method == "GET" and getattr(route, "canonical", None) in self.LOOKUP_ROUTES
+        candidates = [None if looked_up else request.match_info.get("user_id"), request.query.get("user_id"), request.query.get("actor_id")]
         if request.method in ("POST", "PUT", "PATCH") and request.content_type == "application/json" and request.can_read_body:
             try:
                 body = await request.json()  # aiohttp keeps the bytes, so the handler can read it again
