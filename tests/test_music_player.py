@@ -54,6 +54,9 @@ class FakeEmbeds:
     async def error(self, target, title: str, description: str, **_):
         self.errors.append(description)
 
+    async def warning(self, target, title: str, description: str, **_):
+        self.errors.append(description)
+
     async def info(self, target, title: str, description: str, **_):
         pass
 
@@ -103,6 +106,7 @@ class Harness:
         channel = FakeChannel()
         bot = SimpleNamespace(
             loop=loop,
+            storage_path=None,  # no settings: every server's defaults
             embeds=self.embeds,
             get_guild=lambda gid: guild if gid == GUILD_ID else None,
             get_channel=lambda cid: channel if cid == CHANNEL_ID else None,
@@ -391,3 +395,24 @@ def test_a_join_that_times_out_clears_the_unfinished_connection(monkeypatch) -> 
 
     asyncio.run(scenario())
     assert cleared == [True] and guild.voice_client is None
+
+
+def test_a_stored_track_that_turns_out_live_is_skipped_where_livestreams_are_off(storage) -> None:
+    from utils.settings import update_guild_settings
+
+    update_guild_settings(storage, GUILD_ID, {"music_allow_live": False})
+
+    def setup(h: Harness) -> None:
+        h.cog.bot.storage_path = storage
+        original = h.cog.create_source
+
+        async def create_source(track, volume, *, start_at=0.0):
+            track.is_live = True  # what refresh_stream_url learns from yt-dlp for a saved playlist entry
+            return await original(track, volume, start_at=start_at)
+
+        h.cog.create_source = create_source  # type: ignore[method-assign]
+
+    stored = _track("radio")
+    stored.stream_url = None  # a stored track: no link and no is_live until it is fetched
+    h = _run([0], [stored], setup)
+    assert h.voice.played == [] and "livestream" in h.state.notice[1]

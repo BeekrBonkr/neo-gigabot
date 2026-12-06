@@ -1077,6 +1077,14 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
         if track.is_live and guild_id is not None and not music_allows_live(self.bot.storage_path, guild_id):
             raise RuntimeError("That's a livestream, and this server doesn't allow livestreams.")
 
+    def live_refusal(self, track: Track, guild_id: int) -> str | None:
+        """Why a track can't play here because it is a livestream, or None. The player
+        asks this too: most routes (saved playlists, autoplay, automations, the web
+        player) only learn a track is live when its link is fetched."""
+        if track.is_live and not music_allows_live(self.bot.storage_path, guild_id):
+            return f"`{track.title}` is a livestream, and this server doesn't allow livestreams."
+        return None
+
     @staticmethod
     def adult_refusal(track: Track, voice_channel: Any) -> str | None:
         """Why an age-restricted track can't play here, or None (utils/content_filter.py)."""
@@ -1616,8 +1624,8 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
                     state.current = None
                     continue
 
-                refusal = self.adult_refusal(track, getattr(voice_client, "channel", None))
-                if refusal:  # learned when its link was fetched just now (a saved playlist, autoplay)
+                refusal = self.adult_refusal(track, getattr(voice_client, "channel", None)) or self.live_refusal(track, guild_id)
+                if refusal:  # learned when its link was fetched just now (a saved playlist, autoplay, an automation, the web player)
                     source.cleanup()
                     state.notice = (int(time.time() * 1000), "Skipped: " + refusal.replace("`", ""), time.monotonic())
                     if isinstance(text_channel, discord.abc.Messageable):
