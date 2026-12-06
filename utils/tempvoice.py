@@ -18,9 +18,31 @@ CREATE TABLE IF NOT EXISTS temp_voice_channels (
 """
 
 
+_ready: set[str] = set()
+
+
 def ensure_table(storage_path: Path) -> None:
+    key = str(storage_path)
+    if key in _ready:
+        return
     with connect(storage_path) as connection:
         connection.executescript(CREATE_SQL)
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(temp_voice_channels)")}
+        if "info_message_id" not in columns:  # the room's info message with its buttons (2026-12-06)
+            connection.execute("ALTER TABLE temp_voice_channels ADD COLUMN info_message_id INTEGER NOT NULL DEFAULT 0")
+    _ready.add(key)
+
+
+def set_owner(storage_path: Path, channel_id: int, owner_id: int) -> None:
+    ensure_table(storage_path)
+    with connect(storage_path) as connection:
+        connection.execute("UPDATE temp_voice_channels SET owner_id = ? WHERE channel_id = ?", (int(owner_id), int(channel_id)))
+
+
+def set_info_message(storage_path: Path, channel_id: int, message_id: int) -> None:
+    ensure_table(storage_path)
+    with connect(storage_path) as connection:
+        connection.execute("UPDATE temp_voice_channels SET info_message_id = ? WHERE channel_id = ?", (int(message_id), int(channel_id)))
 
 
 def add(storage_path: Path, channel_id: int, guild_id: int, owner_id: int) -> None:

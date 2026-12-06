@@ -23,20 +23,45 @@ def _world(storage):
     channels, created, deleted = {}, [], []
 
     class Channel:
-        def __init__(self, cid, category=None):
-            self.id, self.category, self.members = cid, category, []
+        def __init__(self, cid, category=None, overwrites=None, name="room"):
+            self.id, self.category, self.members, self.name, self.user_limit = cid, category, [], name, 0
+            self.overwrites, self.sent, self.edits = dict(overwrites or {}), [], []
+            self.guild = guild
             channels[cid] = self
+
+        def overwrites_for(self, target):
+            import discord
+            return self.overwrites.get(target, discord.PermissionOverwrite())
+
+        async def send(self, *args, **kwargs):
+            self.sent.append((args, kwargs))
+            return SimpleNamespace(id=900 + len(self.sent))
+
+        async def edit(self, **kwargs):
+            self.edits.append(kwargs)
+            if "overwrites" in kwargs:
+                self.overwrites = dict(kwargs["overwrites"])
+            for key in ("name", "user_limit"):
+                if key in kwargs:
+                    setattr(self, key, kwargs[key])
+
+        def get_partial_message(self, message_id):
+            async def edit(**kwargs):
+                self.sent.append((("edit", message_id), kwargs))
+            return SimpleNamespace(edit=edit)
 
         async def delete(self, reason=None):
             deleted.append(self.id)
             channels.pop(self.id, None)
 
     async def create_voice_channel(name, category=None, overwrites=None, user_limit=0, reason=None):
-        channel = Channel(100 + len(created), category)
+        channel = Channel(100 + len(created), category, overwrites, name)
         created.append((name, user_limit, category))
         return channel
 
-    guild = SimpleNamespace(id=1, me=object(), get_channel=channels.get, create_voice_channel=create_voice_channel)
+    people = {}
+    guild = SimpleNamespace(id=1, me=Person(), get_channel=channels.get, create_voice_channel=create_voice_channel, get_member=people.get,
+                            default_role=Person())
     hub = Channel(50, category="Voice")
 
     def member(uid, name="Robin", bot=False, can_move=True):
@@ -48,11 +73,12 @@ def _world(storage):
             channel.members.append(me)
 
         me = Person()  # hashable, because the member is a key in the channel's permission overwrites
-        me.__dict__.update(id=uid, bot=bot, display_name=name, name=name.lower(), guild=guild, move_to=move_to, channel=None)
+        me.__dict__.update(id=uid, bot=bot, display_name=name, name=name.lower(), guild=guild, move_to=move_to, channel=None, mention=f"<@{uid}>")
+        people[uid] = me
         return me
 
     cog = TempVoice(SimpleNamespace(storage_path=storage, get_guild=lambda gid: guild if gid == 1 else None))
-    update_guild_settings(storage, 1, {"tempvoice_hub_channel_id": "50", "tempvoice_user_limit": 4})
+    update_guild_settings(storage, 1, {"tempvoice_hub_channel_id": "50", "tempvoice_user_limit": 4, "tempvoice_grace_seconds": 0})
     state = lambda channel: SimpleNamespace(channel=channel)  # noqa: E731
     return cog, hub, member, state, channels, created, deleted
 
@@ -164,3 +190,109 @@ def test_a_long_rate_limit_tells_the_person_in_the_hub_once_and_stops_asking_dis
     asyncio.run(cog.on_voice_state_update(robin, state(None), state(hub)))
     assert len(tries) == 2 and len(said) == 1
 
+
+def _grace(storage, seconds):
+    update_guild_settings(storage, 1, {"tempvoice_grace_seconds": seconds})
+
+
+def test_a_new_room_gets_its_info_message_with_buttons_and_the_owner_can_manage_permissions(storage):
+    cog, hub, member, state, channels, created, deleted = _world(storage)
+    robin = member(5)
+    asyncio.run(cog.on_voice_state_update(robin, state(None), state(hub)))
+    room = robin.channel
+    assert room.overwrites[robin].manage_roles is True and room.overwrites[robin].manage_channels is True
+    (args, kwargs), = room.sent
+    assert args == ("<@5>",) and "belongs to <@5>" in kwargs["embed"].description
+    ids = [item.custom_id for item in kwargs["view"].children]
+    assert ids == ["tvroom:lock:100", "tvroom:hide:100", "tvroom:limit:100", "tvroom:rename:100", "tvroom:give:100"]
+    assert store.get(storage, 100)["info_message_id"] == 901
+
+
+def test_an_empty_room_waits_out_the_grace_period_and_coming_back_keeps_it(storage):
+    cog, hub, member, state, channels, created, deleted = _world(storage)
+    _grace(storage, 1)
+    robin = member(5)
+
+    async def scenario():
+        await cog.on_voice_state_update(robin, state(None), state(hub))
+        room = robin.channel
+        room.members.clear()
+        await cog.on_voice_state_update(robin, state(room), state(None))
+        assert deleted == []                                   # not right away
+        await asyncio.sleep(0.3)
+        room.members.append(robin)
+        await cog.on_voice_state_update(robin, state(None), state(room))   # back in time
+        await asyncio.sleep(1.1)
+        assert deleted == []
+        room.members.clear()
+        await cog.on_voice_state_update(robin, state(room), state(None))
+        await asyncio.sleep(1.2)
+        assert deleted == [100] and store.get(storage, 100) is None
+
+    asyncio.run(scenario())
+
+
+def test_when_the_owner_leaves_the_room_passes_on_after_the_grace_period_unless_they_return(storage):
+    cog, hub, member, state, channels, created, deleted = _world(storage)
+    _grace(storage, 1)
+    robin, sam = member(5), member(6, "Sam")
+
+    async def scenario():
+        await cog.on_voice_state_update(robin, state(None), state(hub))
+        room = robin.channel
+        room.members.append(sam)
+        # Robin leaves and comes back in time: still Robin's
+        room.members.remove(robin)
+        await cog.on_voice_state_update(robin, state(room), state(None))
+        await asyncio.sleep(0.2)
+        room.members.append(robin)
+        await cog.on_voice_state_update(robin, state(None), state(room))
+        await asyncio.sleep(1.1)
+        assert store.get(storage, 100)["owner_id"] == 5
+        # Robin leaves for good: Sam gets it, with the owner's permissions
+        room.members.remove(robin)
+        await cog.on_voice_state_update(robin, state(room), state(None))
+        await asyncio.sleep(1.2)
+        assert store.get(storage, 100)["owner_id"] == 6
+        assert room.overwrites[sam].manage_roles is True and robin not in room.overwrites
+        assert any("<@6> this room is yours now" in (args[0] if args else "") for args, _ in room.sent)
+        assert deleted == []
+
+    asyncio.run(scenario())
+
+
+class _Response:
+    def __init__(self):
+        self.sent, self.modal = [], None
+
+    async def send_message(self, text=None, **kwargs):
+        self.sent.append(text)
+
+    async def send_modal(self, modal):
+        self.modal = modal
+
+    async def defer(self, **kwargs):
+        pass
+
+
+def test_only_the_owner_or_staff_use_the_buttons_and_lock_closes_the_room_to_everyone(storage):
+    import discord
+
+    cog, hub, member, state, channels, created, deleted = _world(storage)
+    robin, sam = member(5), member(6, "Sam")
+    sam.guild_permissions = discord.Permissions.none()
+    asyncio.run(cog.on_voice_state_update(robin, state(None), state(hub)))
+    room = robin.channel
+    guild = robin.guild
+
+    def press(user, action):
+        interaction = SimpleNamespace(guild=guild, user=user, response=_Response())
+        asyncio.run(cog.button(interaction, 100, action))
+        return interaction.response
+
+    assert "Only <@5>" in press(sam, "lock").sent[0] and room.edits == []
+    assert press(robin, "lock").sent == ["Locked: nobody new can join (people already in stay)."]
+    assert room.overwrites[guild.default_role].connect is False
+    assert press(robin, "lock").sent == ["Unlocked."] and room.overwrites[guild.default_role].connect is None
+    assert isinstance(press(robin, "rename").modal, discord.ui.Modal)
+    assert press(robin, "give").sent == ["Nobody else is in the room to give it to."]

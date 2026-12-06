@@ -130,6 +130,8 @@ DEFAULT_GUILD_SETTINGS: dict[str, Any] = {
     "tempvoice_hub_channel_id": "",
     "tempvoice_name": "{name}'s channel",
     "tempvoice_user_limit": 0,
+    # Seconds an empty room waits before it is deleted, and an owner who left has before the room passes to someone in it.
+    "tempvoice_grace_seconds": 120,
     # Module switches (utils/modules.py). Features that work from commands are
     # on by default; features that need setting up start off.
     "welcome_enabled": False,
@@ -240,6 +242,7 @@ SETTING_INT_RANGES: dict[str, tuple[int, int]] = {
     "logging_keep_days": (0, 90),
     "appeals_reappeal_days": (0, 365),
     "tempvoice_user_limit": (0, 99),
+    "tempvoice_grace_seconds": (0, 3600),
     "welcome_card_dim": (0, 90),
 }
 # Text settings that may be longer than the usual 1000 characters.
