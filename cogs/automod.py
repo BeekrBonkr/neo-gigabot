@@ -305,14 +305,20 @@ class Automod(commands.Cog):
         """Act on a rule that fired (the gate was already asked, see _let_through_asked)."""
         guild, member = message.guild, message.author
         label = rules.RULE_LABELS[rule]
-        values = {"automod.rule": label, "automod.action": action}
-        await self._act(message, rule, action, settings, label)
+        done = await self._act(message, rule, action, settings, label)
+        if done is None:
+            return  # nothing happened: no After spot
+        values = {"automod.rule": label, "automod.action": done}
         hooks.after(self.bot, guild, "automod", member=member, channel=message.channel, values=values)
 
-    async def _act(self, message: discord.Message, rule: str, action: str, settings: dict, label: str) -> None:
+    async def _act(self, message: discord.Message, rule: str, action: str, settings: dict, label: str) -> str | None:
+        """Delete the message and warn or mute. Returns what was really done ("warn",
+        "mute", "delete"), or None when nothing was."""
         guild, member = message.guild, message.author
+        deleted = False
         try:
             await message.delete()
+            deleted = True
         except discord.HTTPException:
             pass  # already gone, or the bot can't delete here; the warn or mute still applies
         try:
@@ -335,15 +341,16 @@ class Automod(commands.Cog):
                     target=member, moderator=self.bot.user, reason=reason,
                 )
                 await moderation.escalate_warning(guild, member, total)
-        elif action == "mute":
+            return "warn"
+        if action == "mute":
             duration_text = str(settings.get("automod_mute_duration", "10m"))
             delta = min(parse_duration(duration_text) or timedelta(minutes=10), MAX_TIMEOUT)
             if member.top_role >= guild.me.top_role:
-                return
+                return "delete" if deleted else None
             try:
                 await member.timeout(delta, reason=reason)
             except discord.HTTPException:
-                return
+                return "delete" if deleted else None
             if moderation is not None:
                 await moderation._try_dm(
                     member, self.bot.embeds.warning_embed("You Were Muted", f"You were muted in **{guild.name}** for {duration_text}.\nReason: {reason}"), guild_id=guild.id
@@ -352,6 +359,8 @@ class Automod(commands.Cog):
                     guild, event="mute", title="🔇 Automod Mute", color=self.bot.embeds.warning_color,
                     target=member, moderator=self.bot.user, reason=reason, duration=duration_text,
                 )
+            return "mute"
+        return "delete" if deleted else None
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:

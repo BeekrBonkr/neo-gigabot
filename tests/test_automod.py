@@ -273,3 +273,19 @@ def test_automod_let_it_through_does_not_flag_the_member_to_other_servers(storag
     post, _ = _crosspost_poster(storage, cog)
     post(7, 1), post(8, 2), post(9, 3)
     assert learned == [] and flagged == []
+
+
+def test_the_after_spot_says_what_automod_really_did(storage, monkeypatch):
+    from utils.automations import hooks
+
+    cog, logged, _ = _cog(storage, monkeypatch)
+    afters = []
+    monkeypatch.setattr(hooks, "after", lambda bot, guild, key, *a, values=None, **k: afters.append(values["automod.action"]))
+    update_guild_settings(storage, 1, {"automod_mentions_action": "mute", "automod_mention_limit": 3})
+    message, deleted, _ = _message(storage, "hey", mentions=3)
+    message.author.top_role = 20  # above the bot: it can't mute them
+    asyncio.run(cog.check(message))
+    assert deleted == [True] and message.author.timed_out is None and afters == ["delete"]
+    message, _, _ = _message(storage, "hey", mentions=3)
+    asyncio.run(cog.check(message))
+    assert afters == ["delete", "mute"]

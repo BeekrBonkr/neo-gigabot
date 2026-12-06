@@ -117,3 +117,19 @@ def test_a_new_channel_keeps_the_restrictions_of_the_hub_it_came_from(storage):
     asyncio.run(cog.create_for(robin, hub))
     assert sent[everyone].view_channel is False and sent[everyone].connect is False and sent[verified].connect is True
     assert sent[robin].manage_channels is True and sent[guild.me].view_channel is True
+
+
+def test_a_room_nobody_could_be_moved_into_fires_no_after_spots(storage, monkeypatch):
+    from utils.automations import hooks
+
+    cog, hub, member, state, channels, created, deleted = _world(storage)
+    afters = []
+    monkeypatch.setattr(hooks, "after", lambda bot, guild, key, socket="after", **k: afters.append(socket))
+    asyncio.run(cog.on_voice_state_update(member(8, can_move=False), state(None), state(hub)))
+    assert deleted == [100] and afters == []  # its "made" spot never ran, so neither does "removed"
+    robin = member(5)
+    asyncio.run(cog.on_voice_state_update(robin, state(None), state(hub)))
+    mine = robin.channel
+    mine.members.clear()
+    asyncio.run(cog.on_voice_state_update(robin, state(mine), state(None)))
+    assert afters == ["after", "removed"]
