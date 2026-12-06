@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from utils.automations import builtins, model
+from utils import usage_counts
 from utils.db import connect, write_transaction
 
 LOGGER = logging.getLogger(__name__)
@@ -985,6 +986,8 @@ def log_run(storage_path: Path, automation: dict[str, Any], status: str, trigger
             now: datetime | None = None) -> None:
     """Add a run to the log and keep only the newest ones."""
     ensure_tables(storage_path)
+    usage_counts.bump(storage_path, automation.get("guild_id"), "node_customizing" if automation.get("builtin") else "automations",
+                      f"run_{status}")
     keep = model.LIMITS["log_per_automation"]
     with connect(storage_path) as connection:
         cursor = connection.execute(

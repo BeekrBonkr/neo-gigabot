@@ -21,7 +21,7 @@ from typing import Any
 
 import discord
 
-from utils import ratelimits
+from utils import ratelimits, usage_counts
 from utils.automations import hooks
 from utils import appeals as appeal_store
 from utils import forms
@@ -788,6 +788,7 @@ class FormsService:
     def _opened(self, response: dict[str, Any], where: Any, index: int = -1) -> None:
         """Remember the thread or channel opened for a response, and which action opened it: it starts out waiting on the staff."""
         forms.set_thread(self.storage, response["id"], where.id, index)
+        usage_counts.bump(self.storage, getattr(getattr(where, "guild", None), "id", None), "forms", "ticket_opened")
         self.desk.channels.add(where.id)
 
     async def _send_opening(self, where: Any, guild: discord.Guild, form: dict[str, Any], response: dict[str, Any], action: dict[str, Any],

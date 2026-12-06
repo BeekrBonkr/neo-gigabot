@@ -12,7 +12,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from utils import discord_patches, error_alerts, user_app
+from utils import discord_patches, error_alerts, usage_counts, user_app
 from utils.automations import hooks as automation_hooks
 from utils.command_log import record_command
 from utils.config import load_config
@@ -306,6 +306,7 @@ class GigaBot(commands.Bot):
         return True
 
     async def close(self) -> None:
+        usage_counts.flush(self.storage_path)  # the last minute of module counts (utils/usage_counts.py)
         if self.http_session is not None and not self.http_session.closed:
             await self.http_session.close()
         await super().close()

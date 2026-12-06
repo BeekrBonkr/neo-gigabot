@@ -11,6 +11,7 @@ from typing import Any
 
 import discord
 
+from utils import usage_counts
 
 
 # Set while an automation's step is being carried out (utils/automations/engine.py),
@@ -71,6 +72,7 @@ def case_recorded(bot: Any, guild: Any, target: Any, moderator: Any, action: str
 
 
 def form_submitted(bot: Any, guild: Any, form: dict[str, Any], user_id: int) -> None:
+    usage_counts.bump(getattr(bot, "storage_path", None), getattr(guild, "id", None), "forms", f"submitted_{form.get('kind') or 'form'}")
     member = None if form.get("options", {}).get("anonymous") else guild.get_member(int(user_id))
     _send(bot, "form_submitted", guild, member=member, values={"form.title": _plain(form.get("title")), "form.id": str(form.get("id"))},
           facts={"form_title": str(form.get("title") or ""), "form_id": form.get("id")})
@@ -189,6 +191,7 @@ def after(bot: Any, guild: Any, builtin: str, socket: str = "after", *, member: 
     that keeps refilling the queue is paused as a loop."""
     from utils.automations import builtins
 
+    usage_counts.bump(getattr(bot, "storage_path", None), getattr(guild, "id", None), builtin, "acted" if socket == "after" else socket)
     kwargs: dict[str, Any] = {"member": member, "channel": channel, "values": values or {}, "facts": facts or {}}
     if message is not None:
         kwargs["message"] = message
