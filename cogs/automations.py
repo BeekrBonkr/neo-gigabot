@@ -526,6 +526,8 @@ class DiscordExecutor:
         guild = event.objects.get("guild")
 
         def channel_name() -> str:
+            if "channel" in step.get("dry_names", {}):  # wired from a block that only pretended to run
+                return step["dry_names"]["channel"]
             raw = options.get("channel")
             if raw and guild is not None:
                 channel = guild.get_channel(int(raw))

@@ -658,6 +658,32 @@ def test_create_channel_output_survives_a_wait(storage):
     assert world.channels[600].sent == ["still here"] and world.channel.sent == []
 
 
+def test_create_channel_dry_run_names_the_new_channel_instead_of_failing(storage):
+    world = World(storage)
+    world.save({"v": 2, "trigger": {"type": "message_sent", "options": {}},
+                "nodes": [{"id": "c", "type": "create_channel", "options": {"name": "room"}}, send("s", "hello"),
+                          {"id": "d", "type": "delete_channel", "options": {}}],
+                "links": [flow("trigger", "c"), flow("c", "s"), {"from": "c", "port": "channel", "to": "s", "toPort": "channel"},
+                          flow("s", "d"), {"from": "c", "port": "channel", "to": "d", "toPort": "channel"}]})
+    automation = store.find(world.storage, world.guild.id, "Test")
+    result = asyncio.run(world.cog.engine.run(automation, _said(world), dry=True))
+    steps = result["detail"]["steps"]
+    assert result["status"] == "ok", result
+    assert steps[1]["result"] == "Would post in the new channel from Create channel: hello"
+    assert steps[2]["result"] == "Would delete the new channel from Create channel (can't be undone)"
+    assert world.created == [] and world.channel.sent == []
+
+
+def test_a_wired_channel_that_is_really_empty_still_fails_in_a_dry_run(storage):
+    world = World(storage)
+    world.save({"v": 2, "trigger": {"type": "message_sent", "options": {}},
+                "nodes": [{"id": "c", "type": "create_channel", "options": {"name": "room"}}, send("s", "hello")],
+                "links": [flow("trigger", "s"), {"from": "c", "port": "channel", "to": "s", "toPort": "channel"}]})
+    automation = store.find(world.storage, world.guild.id, "Test")
+    result = asyncio.run(world.cog.engine.run(automation, _said(world), dry=True))
+    assert result["status"] == "failed" and "No channel came in on the wire" in result["detail"]["steps"][0]["result"]
+
+
 def test_create_channel_cap_and_checks(storage):
     world = World(storage)
     world.save({"v": 2, "trigger": {"type": "message_sent", "options": {}}, "nodes": [{"id": "c", "type": "create_channel", "options": {"name": "x"}}],

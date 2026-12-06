@@ -114,6 +114,7 @@ class Run:
         self.event = event
         self.rule = rule
         self.dry = dry
+        self.dry_ran: set[str] = set()  # blocks that acted only as a dry run, so their outputs are empty
         self.nodes = {n["id"]: n for n in rule.get("nodes", [])}
         links = rule.get("links", [])
         self.data_in = {(l["to"], l["toPort"]): (l["from"], l["port"]) for l in links if l["toPort"] != "in"}
@@ -184,6 +185,25 @@ class Run:
             value = for_field(spec_field, self.input(node["id"], key))
             options[key] = "{in.%s}" % key if spec_field["kind"] == "template" else value
         return options
+
+    def _dry_stand_ins(self, node: dict[str, Any], options: dict[str, Any]) -> dict[str, str]:
+        """In a dry run, the wired channel fields that came out empty only because
+        the block giving them was itself a dry run (Create channel makes nothing),
+        with the words to show in place of the channel."""
+        if not self.dry:
+            return {}
+        found: dict[str, str] = {}
+        for spec_field in (spec_of(node["type"]) or {"fields": []})["fields"]:
+            key = spec_field["key"]
+            source = self.data_in.get((node["id"], key))
+            if spec_field["kind"] != "channel" or source is None or options.get(key) != "":
+                continue
+            giver = self.nodes.get(source[0])
+            if giver is None or source[0] not in self.dry_ran or source[1] not in graph.STEP_GIVES.get(giver["type"], {}):
+                continue
+            output = (graph.STEP_GIVES_LABELS.get((giver["type"], source[1])) or source[1]).lower()
+            found[key] = f"the {output} from {model.STEPS[giver['type']]['label']}"
+        return found
 
     def _empty_wired_target(self, node: dict[str, Any], options: dict[str, Any]) -> str | None:
         """Why the block can't run, if a channel or role wired into it came out empty."""
@@ -337,6 +357,11 @@ class Run:
                 self.outputs[(node_id, port)] = self.event.objects.get(key)
             return self._branch(node_id, self.event.objects.pop("branch", None), nxt, stack)
         failed = self.flow_out.get((node_id, "failed"))  # where to go when this block fails, if anywhere
+        stand_ins = self._dry_stand_ins(node, options)
+        if stand_ins:
+            # nothing came on the wire because the block before only pretended to run: say so instead of failing
+            options.update({key: None for key in stand_ins})
+            step["dry_names"] = stand_ins
         empty = self._empty_wired_target(node, options)
         if empty:
             # A wired channel or role that found nothing must not fall back to the
@@ -362,6 +387,8 @@ class Run:
         began = self.clock()
         try:
             await self.engine.perform_step(step, self.automation, view, self.results, self.dry, text)
+            if self.dry:
+                self.dry_ran.add(node_id)
         except engine_module.StepError as exc:
             if failed is None or isinstance(exc, engine_module.Budget):
                 raise
