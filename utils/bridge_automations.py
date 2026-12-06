@@ -145,8 +145,13 @@ class AutomationRoutes:
                 continue
             item = sent[spot] if isinstance(sent[spot], dict) else {}
             rule = item.get("rule")
+            try:
+                if isinstance(rule, dict):
+                    store.check_shape(rule)
+            except model.RuleError as exc:
+                raise self.Error(400, f"{socket['label']}: {exc}") from None
             empty = not isinstance(rule, dict) or not [n for n in rule.get("nodes") or [] if isinstance(n, dict)]
-            if not empty and (rule.get("trigger") or {}).get("type") != builtins.socket_trigger(key, spot):
+            if not empty and store.socket_for(rule) != builtins.socket_trigger(key, spot):
                 raise self.Error(400, f"{socket['label']}: a customization stays in its spot.")
             plan.append((spot, socket, found.get(builtins.socket_trigger(key, spot)), None if empty else rule, item.get("version")))
         for spot, socket, existing, rule, version in plan:

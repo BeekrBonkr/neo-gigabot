@@ -87,3 +87,17 @@ def test_the_module_node_view_shows_settings_only_to_those_who_may_see_modules(s
         assert status == 200 and reply["knobs"]["automod_banned_words"] == ["secretword"]
 
     run(storage, opened)
+
+
+def test_a_malformed_trigger_is_a_400_not_a_bot_error(storage):
+    async def scenario(w, call):
+        status, _ = await call("POST", f"/v1/guilds/{GUILD}/automations", action="draft", name="Odd",
+                               rule={"v": 2, "trigger": "member_join", "nodes": [], "links": []})
+        assert status == 400
+        for bad in ({"trigger": "x", "nodes": [{"id": "s1"}]}, {"trigger": {"type": "x"}, "nodes": 5}, {"trigger": ["x"], "nodes": [{"id": "s1"}]}):
+            for action in ("draft", "publish"):
+                status, _ = await call("POST", f"/v1/guilds/{GUILD}/module-nodes/welcome", action=action, spots={"after": {"rule": bad}})
+                assert status == 400, (bad, action, status)
+        assert store.list_for_guild(w.storage, GUILD) == []
+
+    run(storage, scenario)

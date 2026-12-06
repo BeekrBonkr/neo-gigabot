@@ -243,8 +243,9 @@ def clean_name(name: Any) -> str:
 
 def socket_for(rule: Any) -> str:
     """The socket trigger a rule customizes ('' for an automation)."""
-    trigger = (rule or {}).get("trigger", {}).get("type") if isinstance(rule, dict) else None
-    return trigger if builtins.is_socket(trigger) else ""
+    trigger = rule.get("trigger") if isinstance(rule, dict) else None  # a draft is kept as sent: any shape (audit 4 F-179)
+    kind = trigger.get("type") if isinstance(trigger, dict) else None
+    return kind if isinstance(kind, str) and builtins.is_socket(kind) else ""
 
 
 def _place_checks(connection, guild_id: int, automation_id: int | None, socket: str) -> None:
@@ -389,6 +390,7 @@ def save_draft(storage_path: Path, guild_id: int, name: Any, rule: Any, user_id:
     name = clean_name(name)
     if not isinstance(rule, dict):
         raise model.RuleError("An automation must be a JSON object.")
+    check_shape(rule)
     draft = graph.ensure_v2(rule)
     text = json.dumps(draft)
     if len(text) > MAX_DRAFT_BYTES:
@@ -430,6 +432,14 @@ def save_draft(storage_path: Path, guild_id: int, name: Any, rule: Any, user_id:
     return get(storage_path, guild_id, automation_id)
 
 
+def check_shape(rule: dict[str, Any]) -> None:
+    """The parts a draft is read by: the trigger an object, the nodes a list (audit 4 F-179)."""
+    if rule.get("trigger") is not None and not isinstance(rule["trigger"], dict):
+        raise model.RuleError("The trigger must be a JSON object.", where="trigger")
+    if rule.get("nodes") is not None and not isinstance(rule["nodes"], list):
+        raise model.RuleError("The blocks must be a list.")
+
+
 def check_draft(rule: Any) -> None:
     """What save_draft() refuses before it writes anything, for checking
     several spots before storing any (audit 4 F-157)."""
@@ -437,6 +447,7 @@ def check_draft(rule: Any) -> None:
 
     if not isinstance(rule, dict):
         raise model.RuleError("An automation must be a JSON object.")
+    check_shape(rule)
     draft = graph.ensure_v2(rule)
     if len(json.dumps(draft)) > MAX_DRAFT_BYTES:
         raise AutomationError("This draft is too big to keep.")
