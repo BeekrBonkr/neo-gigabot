@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from test_automations_bridge import ADMIN, AUTH, GUILD, SAM, world
@@ -238,5 +239,25 @@ def test_emptying_a_published_spot_in_a_draft_keeps_its_version(storage):
         status, reply = await save(action="publish", spots={"after": {"rule": None, "version": version}})
         assert status == 200 and AFTER not in store.customizations(storage, GUILD)
         assert reply["spots"]["after"]["version"] is None
+
+    run(storage, scenario)
+
+
+@pytest.mark.parametrize("draft_extra", [
+    {"layout": {"trigger": ["a", "b"], "s1": [1, 2]}},
+    {"layout": ["not", "a", "dict"]},
+    {"links": [{"from": "trigger", "port": "next", "to": "s1", "toPort": "in"}, 7]},
+    {"links": [{"from": ["x"], "to": "s1"}]},
+    {"collapsed": 5},
+    {"collapsed": [["s1"]]},
+    {"nodes": [{"id": "s1", "type": "send_message", "options": {"content": "hi"}}, "junk"]},
+], ids=["string-layout", "list-layout", "non-dict-link", "list-link-end", "int-collapsed", "list-in-collapsed", "non-dict-node"])
+def test_a_malformed_module_draft_does_not_break_the_module_editor(storage, draft_extra):
+    async def scenario(w, save, get):
+        status, reply = await save(action="draft", spots={"after": {"rule": {**after_rule(), **draft_extra}}})
+        assert status == 200, reply  # kept as sent
+        status, page = await get()
+        assert status == 200, page
+        assert page["canvas"]["spots"]["after"]["version"]
 
     run(storage, scenario)

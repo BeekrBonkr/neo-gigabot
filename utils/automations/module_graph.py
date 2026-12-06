@@ -20,6 +20,7 @@ This is only for showing and editing: nothing here runs.
 from __future__ import annotations
 
 import copy
+import math
 import re
 from typing import Any
 
@@ -125,8 +126,11 @@ def compose(key: str, rules: dict[str, Any]) -> dict[str, Any]:
 
 
 def _place(rule: dict[str, Any], node_id: str, at: tuple[int, int], taken: set[str], nodes: list, links: list, layout: dict, collapsed: list) -> None:
+    # a draft is kept as sent, so every part is type-checked here: one odd draft must not break the editor (audit 4 F-159)
     rename = {graph.EVENT_ID: node_id}
-    for raw in rule.get("nodes", []):
+    for raw in _list(rule.get("nodes")):
+        if not isinstance(raw, dict):
+            continue
         old = raw.get("id")
         if not isinstance(old, str) or not _ID.match(old) or old == graph.EVENT_ID:
             continue
@@ -138,12 +142,23 @@ def _place(rule: dict[str, Any], node_id: str, at: tuple[int, int], taken: set[s
         taken.add(new)
         rename[old] = new
         nodes.append({**raw, "id": new})
-    own = rule.get("layout") or {}
-    origin = own.get(graph.EVENT_ID) if isinstance(own.get(graph.EVENT_ID), list) else [0, 0]
+    own = rule.get("layout") if isinstance(rule.get("layout"), dict) else {}
+    origin = own.get(graph.EVENT_ID) if _point(own.get(graph.EVENT_ID)) else [0, 0]
     for old, point in own.items():
-        if old in rename and old != graph.EVENT_ID and isinstance(point, list) and len(point) == 2:
+        if old in rename and old != graph.EVENT_ID and _point(point):
             layout[rename[old]] = [int(point[0] - origin[0] + at[0]), int(point[1] - origin[1] + at[1])]
-    for link in rule.get("links", []):
-        if link.get("from") in rename and link.get("to") in rename:
+    for link in _list(rule.get("links")):
+        if isinstance(link, dict) and isinstance(link.get("from"), str) and isinstance(link.get("to"), str) \
+                and link["from"] in rename and link["to"] in rename:
             links.append({**link, "from": rename[link["from"]], "to": rename[link["to"]]})
-    collapsed.extend(rename[c] for c in rule.get("collapsed", []) if c in rename and c != graph.EVENT_ID)
+    collapsed.extend(rename[c] for c in _list(rule.get("collapsed")) if isinstance(c, str) and c in rename and c != graph.EVENT_ID)
+
+
+def _list(value: Any) -> list:
+    return value if isinstance(value, list) else []
+
+
+def _point(value: Any) -> bool:
+    """[x, y] with finite numbers."""
+    return (isinstance(value, list) and len(value) == 2
+            and all(isinstance(n, (int, float)) and not isinstance(n, bool) and math.isfinite(n) for n in value))
