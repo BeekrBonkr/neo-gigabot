@@ -157,3 +157,28 @@ async def post_vars(w, user_id, **body):
     async with TestClient(TestServer(w.cog.build_app())) as client:
         response = await client.post(f"/v1/guilds/{GUILD}/automation-variables", headers=AUTH, json=body)
         return response.status, await response.json()
+
+
+# ---------- a variable used only inside {math:...} (audit 4 F-166) ----------
+
+def test_math_reads_a_stored_variable_used_only_inside_the_sum(storage):
+    executor = FakeExecutor()
+    engine = make_engine(storage, executor)
+    store.set_value(storage, 1, None, "score", "7")
+    store.save(storage, 1, "Stats", rule(steps=[{"type": "send_message", "options": {"content": "Score next: {math:var.score + 1}"}}]), 5)
+    asyncio.run(engine.process(event()))
+    assert executor.done == [("send_message", "Score next: 8")]
+
+
+def test_a_variable_used_only_in_a_sum_cannot_be_deleted(storage):
+    store.define_variable(storage, 1, "score", "server", "number", "0", 5)
+    store.save(storage, 1, "Stats", rule(steps=[{"type": "send_message", "options": {"content": "{math:var.score * 2}"}}]), 5)
+    with pytest.raises(store.AutomationError):
+        store.delete_variable(storage, 1, "score")
+
+
+def test_sums_name_their_variables_with_the_right_scope():
+    text = rule(steps=[send("{math:var.a + member.var.b * 2} {math:max(var.c, 1)} {math:local.d + 1}")])
+    assert store.variable_uses(text) == {"a": "server", "b": "member", "c": "server"}
+    assert {"a", "b", "c"} <= store.variable_names(text)
+

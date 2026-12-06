@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -496,6 +497,15 @@ def unfinished(entry: dict[str, Any]) -> str | None:
 
 
 VARIABLE_NODES = ("set_variable", "change_variable", "variable", "get_variable")
+_MATH_PART = re.compile(r"\{math:([^{}]{0,500})\}")
+_MATH_NAME = re.compile(r"(?<![a-z0-9_.])(member\.var|var)\.([a-z0-9_]+)", re.IGNORECASE)
+
+
+def _math_variables(text: str) -> list[tuple[str, str]]:
+    """(name, scope) of the stored variables read inside {math:...} sums, which
+    name them without braces: {math:var.x + member.var.y} (audit 4 F-166)."""
+    return [(found.group(2), "member" if found.group(1).lower() == "member.var" else "server")
+            for part in _MATH_PART.finditer(text) for found in _MATH_NAME.finditer(part.group(1))]
 
 
 def variable_uses(rule: dict[str, Any]) -> dict[str, str]:
@@ -513,6 +523,9 @@ def variable_uses(rule: dict[str, Any]) -> dict[str, str]:
             if end != -1 and model._NAME.match(text[at + len(prefix):end]):
                 found.setdefault(text[at + len(prefix):end], scope)
             start = at + 1
+    for name, scope in _math_variables(text):
+        if model._NAME.match(name):
+            found.setdefault(name, scope)
     return found
 
 
@@ -530,6 +543,7 @@ def variable_names(rule: dict[str, Any]) -> set[str]:
             if end != -1:
                 names.add(text[found + len(prefix):end])
             start = found + 1
+    names.update(name for name, _scope in _math_variables(text))
     return names
 
 
