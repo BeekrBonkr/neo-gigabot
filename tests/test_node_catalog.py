@@ -1,0 +1,439 @@
+"""Every node type the editor offers, straight from the catalogs (owner, 2026-12-06):
+model.TRIGGERS, model.CONDITIONS, model.STEPS, graph.OPERATORS and builtins.BUILTINS.
+
+- every type: an example of it validates, sits in a graph that compiles, and saves and loads unchanged;
+- every action: runs through the engine against a fake server and does what it says;
+- every condition: a case where it says yes and one where it says no.
+
+Events and module spots are in test_node_events.py. node_coverage.py lists, for every
+type, the test that shows what it does; test_every_node_type_has_a_test fails when a
+new type is added without one."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+import pytest
+
+from cogs.automations import build_event
+from nodeworld import World, command_use
+from node_coverage import COVERED, UNTESTABLE
+from utils.automations import builtins, graph, model, store
+from utils.warnings import count_warnings
+
+HERE = Path(__file__).resolve().parent
+CATALOGS = {"events": model.TRIGGERS, "conditions": model.CONDITIONS, "actions": model.STEPS, "operators": graph.OPERATORS,
+            "modules": builtins.BUILTINS}
+
+# ---------- example options from a type's fields ----------
+
+EXAMPLES = {"channel": "70", "channels": ["70"], "role": "1", "roles": ["1"], "text": "hello", "template": "Hi {member.name}",
+            "emoji": "👍", "name": "count", "timezone": "UTC", "duration": 60, "integer": 1, "number": 1, "decimal": 1}
+# a few fields need one particular kind of value
+SPECIAL = {("wait_until", "at"): "09:00", ("move_voice", "channel"): "80", ("weekday", "days"): ["mon"], ("time_between", "end"): 23,
+           ("music_volume", "percent"): 50, ("chance", "percent"): 50, ("run_command", "command"): "warn", ("music_play", "query"): "lofi",
+           ("run_automation", "automation"): "Other", ("button_pressed", "label"): "Press",
+           **{(t, "content"): "Hi {member.name}" for t in ("send_message", "reply", "dm_member")}}
+
+
+def example_options(node_type, spec):
+    options = {}
+    for spec_field in spec.get("fields", []):
+        key = (node_type, spec_field["key"])
+        if key in SPECIAL:
+            options[spec_field["key"]] = SPECIAL[key]
+        elif spec_field.get("required"):
+            options[spec_field["key"]] = EXAMPLES.get(spec_field["kind"], spec_field.get("default"))
+    return options
+
+
+def send(node_id="s", content="Hi {member.name}"):
+    return {"id": node_id, "type": "send_message", "options": {"channel": "70", "content": content}}
+
+
+def flow(a, b, port="next"):
+    return {"from": a, "port": port, "to": b, "toPort": "in"}
+
+
+def graph_with(kind, node_type):
+    """The smallest graph a node of this type belongs in."""
+    if kind == "events":
+        spec = model.TRIGGERS[node_type]
+        trigger = {"type": node_type, "options": example_options(node_type, spec)}
+        if builtins.is_gate(node_type):  # a gate only decides: one condition into Only if
+            return {"v": 2, "trigger": trigger, "nodes": [{"id": "c", "type": "chance", "options": {"percent": 50}}],
+                    "links": [{"from": "c", "port": "out", "to": "trigger", "toPort": "only_if"}]}
+        if node_type == "command_before":
+            return {"v": 2, "trigger": trigger, "nodes": [{"id": "b", "type": "block_command", "options": {}}], "links": [flow("trigger", "b")]}
+        return {"v": 2, "trigger": trigger, "nodes": [send()], "links": [flow("trigger", "s")]}
+    spec = CATALOGS[kind][node_type]
+    trigger_type = ("command_used" if node_type == "command_option" else "command_before" if node_type == "block_command"
+                    else "role_added" if spec.get("needs") == "role" else "message_sent")
+    node = {"id": "n", "type": node_type, "options": example_options(node_type, spec)}
+    if node_type == "run_command":
+        node["args"] = {"user": "{member}", "reason": "Too loud"}
+    trigger = {"type": trigger_type, "options": {}}
+    if kind == "conditions":
+        return {"v": 2, "trigger": trigger, "nodes": [node, send()],
+                "links": [{"from": "n", "port": "out", "to": "trigger", "toPort": "only_if"}, flow("trigger", "s")]}
+    if kind == "operators":
+        port = graph.outputs_of(node_type)[0]["port"]
+        return {"v": 2, "trigger": trigger, "nodes": [node, send()],
+                "links": [flow("trigger", "s"), {"from": "n", "port": port, "to": "s", "toPort": "content"}]}
+    if node_type == "block_command":
+        return {"v": 2, "trigger": trigger, "nodes": [node], "links": [flow("trigger", "n")]}
+    return {"v": 2, "trigger": trigger, "nodes": [node, send()], "links": [flow("trigger", "n"), flow("n", "s")]}
+
+
+ALL_TYPES = [(kind, key) for kind in ("events", "conditions", "actions", "operators") for key in CATALOGS[kind]]
+
+
+@pytest.mark.parametrize("kind, node_type", ALL_TYPES, ids=[f"{k}:{t}" for k, t in ALL_TYPES])
+def test_every_type_validates_compiles_and_saves_unchanged(storage, kind, node_type):
+    world = World(storage)
+    rule = graph_with(kind, node_type)
+    if node_type == "run_automation":
+        other = world.save({"v": 2, "trigger": {"type": "signal_received", "options": {"signal": "x"}}, "nodes": [send()], "links": [flow("trigger", "s")]}, "Other")
+        rule["nodes"][0]["options"]["automation"] = str(other["id"])
+    if node_type == "run_command":
+        from command_tree import bind_real_tree
+
+        bind_real_tree()
+    cleaned, problems = graph.check(rule)
+    errors = [p for p in problems if p["level"] == "error"]
+    assert not errors, errors
+    assert graph.flow_order(cleaned) is not None  # compiles into the order it runs in
+    name = builtins.addon_name(*builtins.parse_trigger(node_type)) if builtins.is_socket(node_type) else "Node"
+    saved = world.save(rule, name)
+    loaded = store.get(storage, world.guild.id, saved["id"])
+    assert loaded["rule"] == cleaned, "the rule changed on its way through the database"
+    assert graph.check(loaded["rule"])[0] == cleaned  # and checking it again changes nothing
+
+
+@pytest.mark.parametrize("key", list(builtins.BUILTINS))
+def test_every_module_layout_has_its_spots_and_blocks(key):
+    spec = builtins.BUILTINS[key]
+    assert spec["sockets"], f"{key} has no spots"
+    for socket_id in spec["sockets"]:
+        assert builtins.socket_trigger(key, socket_id) in model.TRIGGERS
+    for block in spec["blocks"]:
+        assert block["label"] and block.get("about"), f"{key}: a block without a name or an explanation"
+
+
+# ---------- the guard ----------
+
+def _test_exists(reference):
+    """'file.py::test_name' or 'file.py::test_name[case]': the test is really there."""
+    file_name, _, test = reference.partition("::")
+    test, _, case = test.partition("[")
+    source = (HERE / file_name).read_text()
+    if f"def {test}(" not in source:
+        return False
+    if case:
+        case = case.rstrip("]")
+        return f'"{case}"' in source or f"'{case}'" in source
+    return True
+
+
+def test_every_node_type_has_a_test():
+    """Adding a node type without a test that shows what it does fails here.
+    Add it to node_coverage.py COVERED with its test, or to UNTESTABLE with why."""
+    for kind, catalog in CATALOGS.items():
+        listed = set(COVERED[kind]) | set(UNTESTABLE.get(kind, {}))
+        missing = sorted(set(catalog) - listed)
+        assert not missing, (f"These {kind} have no test: {', '.join(missing)}. Write one that shows what each does, then list it in "
+                             f"tests/node_coverage.py COVERED['{kind}'] (or in UNTESTABLE with the reason it can't be faked).")
+        stale = sorted(listed - set(catalog))
+        assert not stale, f"tests/node_coverage.py lists {kind} that no longer exist: {', '.join(stale)}"
+    for kind, table in COVERED.items():
+        for node_type, references in table.items():
+            for reference in ([references] if isinstance(references, str) else references):
+                assert _test_exists(reference), f"{kind} {node_type}: {reference} doesn't exist"
+    for kind, table in UNTESTABLE.items():
+        for node_type, why in table.items():
+            assert len(why) > 20, f"{kind} {node_type}: say why it can't be tested"
+
+
+# ---------- actions: each one does what it says ----------
+
+def run_action(world, step_type, options=None, *, message=None, member=None, trigger="message_sent", setup=None):
+    """Saves an automation whose one block is this action and sets it off; returns the run."""
+    message = message if message is not None else world.message()
+    node = {"id": "a", "type": step_type, "options": options or {}}
+    world.save({"v": 2, "trigger": {"type": trigger, "options": {}}, "nodes": [node], "links": [flow("trigger", "a")]})
+    if setup:
+        setup(world)
+    event = build_event(trigger, world.guild, member=member or world.sam, channel=world.channel, message=message)
+    results = world.process(event)
+    assert results and results[0]["status"] == "ok", results
+    return results[0]
+
+
+def own_message(world):
+    return world.message(author=world.guild.me)
+
+
+def in_voice(world):
+    world.sam.voice = NS(channel=world.voice)
+
+
+def timed_out(world):
+    world.sam.timed_out_until = datetime.now(timezone.utc) + timedelta(hours=1)
+
+
+def has_low(world):
+    world.sam.roles.append(world.low)
+
+
+# type -> (options, how to set it up, what it must have done)
+ACTION_CASES = {
+    "send_message": ({"channel": "70", "content": "Hi {member.name}"}, None, lambda w, m: w.channel.sent == ["Hi sam"]),
+    "reply": ({"content": "Got it"}, None, lambda w, m: m.calls == [("reply", "Got it")]),
+    "dm_member": ({"content": "Welcome"}, None, lambda w, m: w.sam.dms == ["Welcome"]),
+    "react": ({"emoji": "👍"}, None, lambda w, m: m.calls == [("react", "👍")]),
+    "delete_message": ({}, None, lambda w, m: m.calls == [("delete",)]),
+    "pin_message": ({}, None, lambda w, m: m.calls == [("pin",)]),
+    "unpin_message": ({}, None, lambda w, m: m.calls == [("unpin",)]),
+    "edit_message": ({"content": "fixed"}, "own", lambda w, m: m.calls == [("edit", "fixed")]),
+    "remove_reactions": ({"emoji": "👀"}, None, lambda w, m: m.calls == [("clear", "👀")]),
+    "create_thread": ({"name": "About {member.name}"}, None, lambda w, m: m.calls == [("thread", "About sam")]),
+    "publish_message": ({}, None, lambda w, m: m.calls == [("publish",)]),
+    "add_role": ({"role": "1"}, None, lambda w, m: w.low in w.sam.roles),
+    "remove_role": ({"role": "1"}, has_low, lambda w, m: w.low not in w.sam.roles),
+    "set_nickname": ({"nickname": "Sammy"}, None, lambda w, m: w.sam.nick == "Sammy"),
+    "lock": ({}, None, lambda w, m: w.channel.calls == [("permissions", 4242, False)]),
+    "unlock": ({}, None, lambda w, m: w.channel.calls == [("permissions", 4242, None)]),
+    "slowmode": ({"seconds": 30}, None, lambda w, m: w.channel.slowmode_delay == 30),
+    "purge": ({"count": 5}, None, lambda w, m: w.channel.calls == [("purge", 5)]),
+    "rename_channel": ({"name": "news"}, None, lambda w, m: w.channel.name == "news"),
+    "warn_member": ({"reason": "Spam"}, None, lambda w, m: count_warnings(w.storage, w.guild.id, w.sam.id) == 1),
+    "remove_timeout": ({}, timed_out, lambda w, m: w.sam.calls == [("timeout", None)] and w.sam.timed_out_until is None),
+    "move_voice": ({"channel": "80"}, in_voice, lambda w, m: w.sam.calls == [("move", 80)]),
+    "voice_mute": ({"mute": True}, in_voice, lambda w, m: w.sam.calls == [("edit", {"mute": True, "deafen": False})]),
+    "disconnect_voice": ({}, in_voice, lambda w, m: w.sam.calls == [("move", None)]),
+    "set_topic": ({"topic": "Today: {member.name}"}, None, lambda w, m: w.channel.topic == "Today: sam"),
+    "send_to_log": ({"content": "{member.name} did it"}, None, lambda w, m: w.log.sent == ["sam did it"]),
+    "timeout_member": ({"seconds": 600}, None, lambda w, m: w.sam.calls == [("timeout", timedelta(seconds=600))]),
+    "kick_member": ({"reason": "Bye"}, None, lambda w, m: w.sam.kicked),
+}
+
+
+@pytest.mark.parametrize("step_type", list(ACTION_CASES))
+def test_action_effect(storage, step_type):
+    world = World(storage)
+    options, setup, did = ACTION_CASES[step_type]
+    message = own_message(world) if setup == "own" else world.message()
+    result = run_action(world, step_type, options, message=message, setup=None if setup == "own" else setup)
+    assert did(world, message), result
+
+
+# ---------- the music blocks: each asks the Music cog for the right thing ----------
+
+class MusicSpy:
+    def __init__(self):
+        self.calls = []
+
+    async def automation_join(self, guild, channel, *, session, when_busy, announce_channel_id):
+        self.calls.append(("join", channel.id, when_busy, announce_channel_id))
+        return f"Joined {channel.name}"
+
+    def get_state(self, guild_id):
+        return NS(queue=[])
+
+    def effective_queue_limit(self, guild_id):
+        return 50
+
+    async def automation_tracks(self, guild, user_id, *, query, playlist, room):
+        self.calls.append(("search", query, playlist))
+        return [NS(title=query)], None
+
+    async def automation_play(self, guild, tracks, *, when, shuffle, requester):
+        self.calls.append(("play", [t.title for t in tracks], when, requester))
+        return "Queued"
+
+    async def automation_control(self, guild, action, value=None):
+        self.calls.append(("control", action, value))
+        return "Done"
+
+
+MUSIC_CASES = {
+    "music_join": ({"channel": "80"}, [("join", 80, "idle", 80)]),
+    "music_play": ({"query": "lofi {member.name}", "when": "next"}, [("search", "lofi sam", ""), ("play", ["lofi sam"], "next", "Automation: Test")]),
+    "music_control": ({"action": "pause"}, [("control", "pause", None)]),
+    "music_volume": ({"percent": 40}, [("control", "volume", 40)]),
+    "music_loop": ({"mode": "queue"}, [("control", "loop", "queue")]),
+    "music_autoplay": ({"mode": "on"}, [("control", "autoplay", "on")]),
+    "music_leave": ({}, [("control", "leave", None)]),
+}
+
+
+@pytest.mark.parametrize("step_type", list(MUSIC_CASES))
+def test_music_block_effect(storage, step_type):
+    world = World(storage)
+    world.cogs["Music"] = spy = MusicSpy()
+    options, wanted = MUSIC_CASES[step_type]
+    run_action(world, step_type, options)
+    assert spy.calls == wanted
+
+
+# ---------- flow blocks ----------
+
+def run_graph(world, nodes, links, *, trigger="message_sent", trigger_options=None, event=None, name="Test"):
+    world.save({"v": 2, "trigger": {"type": trigger, "options": trigger_options or {}}, "nodes": nodes, "links": links}, name)
+    event = event or build_event(trigger, world.guild, member=world.sam, channel=world.channel, message=world.message())
+    return world.process(event)
+
+
+FLOW_CASES = ("if", "wait", "wait_until", "run_automation", "fire_signal", "set_variable", "change_variable", "stop", "block_command")
+
+
+@pytest.mark.parametrize("step_type", FLOW_CASES)
+def test_flow_block_effect(storage, step_type):
+    world = World(storage)
+    sent = world.channel.sent
+    if step_type == "if":
+        nodes = [{"id": "i", "type": "if", "options": {}}, {"id": "c", "type": "is_bot", "options": {"value": False}}, send("y", "yes"), send("n", "no")]
+        links = [flow("trigger", "i"), {"from": "c", "port": "out", "to": "i", "toPort": "condition"}, flow("i", "y", "then"), flow("i", "n", "else")]
+        run_graph(world, nodes, links)
+        assert sent == ["yes"]
+    elif step_type in ("wait", "wait_until"):
+        options = {"seconds": 60} if step_type == "wait" else {"at": "09:00"}
+        results = run_graph(world, [{"id": "w", "type": step_type, "options": options}, send("s", "later")], [flow("trigger", "w"), flow("w", "s")])
+        assert sent == [] and results[0]["status"] == "waiting", results  # the rest is put aside, not lost
+        assert store.due_pending(world.storage, datetime.now(timezone.utc) + timedelta(days=2))
+    elif step_type == "run_automation":
+        run_graph(world, [send("s", "from the other one")], [flow("trigger", "s")], trigger="signal_received", trigger_options={"signal": "x"}, name="Other")
+        other = store.find(world.storage, world.guild.id, "Other")
+        results = run_graph(world, [{"id": "r", "type": "run_automation", "options": {"automation": str(other["id"])}}], [flow("trigger", "r")])
+        assert results[-1]["status"] == "ok" and sent == ["from the other one"], results
+    elif step_type == "fire_signal":
+        run_graph(world, [send("s", "heard {signal.value}")], [flow("trigger", "s")], trigger="signal_received", trigger_options={"signal": "ping"}, name="Ear")
+        run_graph(world, [{"id": "f", "type": "fire_signal", "options": {"signal": "ping", "value": "it"}}], [flow("trigger", "f")])
+        assert sent == ["heard it"], sent
+    elif step_type in ("set_variable", "change_variable"):
+        nodes = [{"id": "v", "type": "set_variable", "options": {"name": "count", "value": "4", "scope": "server"}}, send("s", "{var.count}")]
+        links = [flow("trigger", "v")]
+        if step_type == "change_variable":
+            nodes.insert(1, {"id": "c", "type": "change_variable", "options": {"name": "count", "amount": 3, "scope": "server"}})
+            links += [flow("v", "c"), flow("c", "s")]
+        else:
+            links.append(flow("v", "s"))
+        run_graph(world, nodes, links)
+        assert sent == (["7"] if step_type == "change_variable" else ["4"]), sent
+    elif step_type == "stop":
+        run_graph(world, [send("a", "before"), {"id": "x", "type": "stop", "options": {}}, send("b", "after")],
+                  [flow("trigger", "a"), flow("a", "x"), flow("x", "b")])
+        assert sent == ["before"]
+    else:  # block_command: "A command is about to run" says no
+        world.save({"v": 2, "trigger": {"type": "command_before", "options": {}}, "nodes": [{"id": "b", "type": "block_command", "options": {"message": "Not now"}}],
+                    "links": [flow("trigger", "b")]})
+        interaction, command = command_use(world, "say")
+        blocked = asyncio.run(world.cog.before_command(interaction, command))
+        assert blocked and interaction.response.sent[0][1]["embed"].description == "Not now"
+
+
+# ---------- conditions: a yes case and a no case each ----------
+
+def facts_event(world, *, content="hello there", channel=None, member=None, attachments=0):
+    message = world.message(content)
+    message.attachments = [object()] * attachments
+    return build_event("message_sent", world.guild, member=member or world.sam, channel=channel or world.channel, message=message)
+
+
+def boosting(world):
+    world.sam.premium_since = datetime.now(timezone.utc)
+
+
+def new_account(world):
+    world.sam.created_at = datetime.now(timezone.utc) - timedelta(hours=2)
+
+
+def joined_long_ago(world):
+    world.sam.joined_at = datetime.now(timezone.utc) - timedelta(days=90)
+
+
+def store_count(world):
+    store.set_value(world.storage, world.guild.id, None, "count", "5")
+
+
+# type -> (options, setup for yes, setup for no); event changes go through the fake server
+CONDITION_CASES = {
+    "has_role": ({"roles": ["1"]}, has_low, None),
+    "lacks_role": ({"roles": ["1"]}, None, has_low),
+    "account_age": ({"days": 30, "compare": "older"}, None, new_account),
+    "member_age": ({"days": 30, "compare": "older"}, joined_long_ago, None),
+    "is_bot": ({"value": False}, None, lambda w: setattr(w.sam, "bot", True)),
+    "is_boosting": ({"value": True}, boosting, None),
+    "in_channel": ({"channels": ["70"]}, None, "elsewhere"),
+    "not_in_channel": ({"channels": ["90"]}, None, "elsewhere"),
+    "message_text": ({"text": "hello", "match": "contains"}, None, "bye"),
+    "message_has": ({"what": "attachment", "value": True}, "attachment", None),
+    "message_length": ({"length": 5, "compare": "longer"}, None, "bye"),
+    "time_between": ({"start": 0, "end": 24}, None, "closed"),
+    "weekday": ({"days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]}, None, "never"),
+    "variable": ({"name": "count", "compare": "eq", "value": "5", "scope": "server"}, store_count, None),
+    "command_option": ({"name": "text", "compare": "eq", "value": "hi"}, "command", None),
+    "chance": ({"percent": 99}, None, "never"),
+}
+
+
+@pytest.mark.parametrize("answer", ["yes", "no"])
+@pytest.mark.parametrize("condition", list(CONDITION_CASES))
+def test_condition_says_yes_and_no(storage, monkeypatch, condition, answer):
+    world = World(storage)
+    options, yes_setup, no_setup = CONDITION_CASES[condition]
+    setup = yes_setup if answer == "yes" else no_setup
+    options = dict(options)
+    trigger, event_kwargs = "message_sent", {}
+    if setup == "elsewhere":
+        event_kwargs["channel"] = world.log
+    elif setup == "bye":
+        event_kwargs["content"] = "bye"
+    elif setup == "attachment":
+        event_kwargs["attachments"] = 1
+    elif setup == "closed":  # an hour that is still to come
+        hour = datetime.now(timezone.utc).hour
+        options = {"start": (hour + 2) % 24, "end": (hour + 3) % 24}
+    elif setup == "never":
+        options = {"days": []} if condition == "weekday" else {"percent": 1}
+        if condition == "weekday":
+            options = {"days": ["mon"]} if datetime.now(timezone.utc).weekday() != 0 else {"days": ["tue"]}
+    elif callable(setup):
+        setup(world)
+    if condition == "chance":  # every roll is 50
+        world.cog.engine.rng = NS(randint=lambda a, b: 50, random=lambda: 0.5)
+    if condition == "command_option":
+        trigger = "command_used"
+    node = {"id": "c", "type": condition, "options": options}
+    world.save({"v": 2, "trigger": {"type": trigger, "options": {}}, "nodes": [node, send("s", "passed")],
+                "links": [{"from": "c", "port": "out", "to": "trigger", "toPort": "only_if"}, flow("trigger", "s")]})
+    if trigger == "command_used":
+        event = world.cog.command_event("command_used", *command_use(world, "say", [("text", "hi" if answer == "yes" else "bye")]))
+    else:
+        event = facts_event(world, **event_kwargs)
+    world.process(event)
+    assert world.channel.sent == (["passed"] if answer == "yes" else []), (condition, answer)
+
+
+# ---------- operators the operator tests don't run through a graph ----------
+
+# type -> (options, what the message says when its output is wired into the text)
+OPERATOR_CASES = {
+    "and": ({"inputs": 2, "in1": True, "in2": True}, "yes"),
+    "or": ({"inputs": 2, "in1": False, "in2": False}, "no"),
+    "not": ({"in1": False}, "yes"),
+    "find_member": ({"query": "SAM"}, "<@20>"),
+    "find_channel": ({"query": "#log"}, "<#90>"),
+}
+
+
+@pytest.mark.parametrize("node_type", list(OPERATOR_CASES))
+def test_operator_output(storage, node_type):
+    world = World(storage)
+    options, wanted = OPERATOR_CASES[node_type]
+    run_graph(world, [{"id": "o", "type": node_type, "options": options}, send("s", "x")],
+              [flow("trigger", "s"), {"from": "o", "port": "out", "to": "s", "toPort": "content"}])
+    assert world.channel.sent == [wanted]
