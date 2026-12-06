@@ -169,8 +169,22 @@ class AutomationRoutes:
                     unconfirmed = [warning for warning in model.dangers(rule) if not body.get("confirmed")]
                     if unconfirmed:
                         raise self.Error(409, f"Confirm this first: {unconfirmed[0]}", field="confirm")
+                    try:
+                        store.check_calls(self.storage, guild.id, rule)
+                    except store.AutomationError as exc:
+                        raise self.Error(400, f"{socket['label']}: {exc}") from None
                 checked.append((spot, socket, existing, rule, version))
             plan = checked
+        else:
+            for spot, socket, existing, rule, version in plan:  # a draft too is refused whole, before any spot is stored (audit 4 F-157)
+                try:
+                    if rule is not None:
+                        store.check_draft(rule)
+                except model.RuleError as exc:
+                    raise self.Error(400, f"{socket['label']}: {exc}", field=f"{spot}|{exc.where or ''}") from None
+                except store.AutomationError as exc:
+                    raise self.Error(400, f"{socket['label']}: {exc}") from None
+        plan.sort(key=lambda item: item[3] is None)  # clearing a spot can't be undone, so it comes after every save
         done, out = [], {}
         for spot, socket, existing, rule, version in plan:
             name = builtins.addon_name(key, spot)

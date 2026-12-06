@@ -186,3 +186,41 @@ def test_a_stale_page_cannot_clear_a_spot_changed_since(storage):
         assert status == 409 and texts == ["newer"]
 
     run(storage, scenario)
+
+
+# ---------- all or nothing (audit 4 F-157) ----------
+
+def test_a_refused_module_draft_changes_nothing(storage):
+    async def scenario(w, save, get):
+        await save(action="draft", spots={"gate": {"rule": gate_rule()}, "after": {"rule": after_rule("a")}})
+        _, page = await get()
+        gate_v, after_v = page["canvas"]["spots"]["gate"]["version"], page["canvas"]["spots"]["after"]["version"]
+        await save(action="draft", spots={"after": {"rule": after_rule("someone else"), "version": after_v}})
+        before = store.customizations(storage, GUILD)[GATE]["draft"]
+        changed = {**gate_rule(), "nodes": [{"id": "c1", "type": "is_bot", "options": {"value": True}}]}
+        status, reply = await save(action="draft", spots={"gate": {"rule": changed, "version": gate_v},
+                                                          "after": {"rule": after_rule("mine"), "version": after_v}})
+        assert status == 409
+        assert store.customizations(storage, GUILD)[GATE]["draft"] == before
+        too_big = after_rule("x" * (store.MAX_DRAFT_BYTES + 1))
+        status, reply = await save(action="draft", spots={"gate": {"rule": changed, "version": gate_v},
+                                                          "after": {"rule": too_big, "version": store.customizations(storage, GUILD)[AFTER]["version"]}})
+        assert status == 400 and store.customizations(storage, GUILD)[GATE]["draft"] == before
+
+    run(storage, scenario)
+
+
+def test_a_publish_refused_halfway_stores_nothing(storage):
+    async def scenario(w, save, get):
+        status, reply = await save(action="publish", spots={"gate": {"rule": gate_rule()}})
+        assert status == 200
+        gate_id = store.customizations(storage, GUILD)[GATE]["id"]
+        calls_the_gate = {"v": 2, "trigger": {"type": AFTER, "options": {}},
+                          "nodes": [{"id": "r1", "type": "run_automation", "options": {"automation": str(gate_id)}}],
+                          "links": [{"from": "trigger", "port": "next", "to": "r1", "toPort": "in"}]}
+        status, reply = await save(action="publish", spots={"gate": {"rule": None, "version": reply["spots"]["gate"]["version"]},
+                                                            "after": {"rule": calls_the_gate}})
+        assert status == 400, reply
+        assert GATE in store.customizations(storage, GUILD) and AFTER not in store.customizations(storage, GUILD)
+
+    run(storage, scenario)

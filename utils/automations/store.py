@@ -275,6 +275,13 @@ def _call_checks(connection, guild_id: int, rule: dict[str, Any]) -> None:
             raise AutomationError("Call automation: choose an automation. A module's nodes can't be called.")
 
 
+def check_calls(storage_path: Path, guild_id: int, rule: dict[str, Any]) -> None:
+    """save()'s Call automation check on its own, for checking several spots before storing any."""
+    ensure_tables(storage_path)
+    with connect(storage_path) as connection:
+        _call_checks(connection, guild_id, rule)
+
+
 def customizations(storage_path: Path, guild_id: int) -> dict[str, dict[str, Any]]:
     """socket trigger -> that spot's customization, for one server."""
     return {entry["builtin"]: entry for entry in list_for_guild(storage_path, guild_id) if entry["builtin"]}
@@ -421,6 +428,19 @@ def save_draft(storage_path: Path, guild_id: int, name: Any, rule: Any, user_id:
         raise AutomationError(f"There is already an automation called \"{name}\".") from None
     _drop_index(storage_path)
     return get(storage_path, guild_id, automation_id)
+
+
+def check_draft(rule: Any) -> None:
+    """What save_draft() refuses before it writes anything, for checking
+    several spots before storing any (audit 4 F-157)."""
+    from utils.automations import graph
+
+    if not isinstance(rule, dict):
+        raise model.RuleError("An automation must be a JSON object.")
+    draft = graph.ensure_v2(rule)
+    if len(json.dumps(draft)) > MAX_DRAFT_BYTES:
+        raise AutomationError("This draft is too big to keep.")
+    graph.check(draft)
 
 
 def discard_draft(storage_path: Path, guild_id: int, automation_id: int, *, expected_version: str | None = None) -> dict[str, Any] | None:
