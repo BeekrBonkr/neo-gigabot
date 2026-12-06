@@ -6,6 +6,9 @@ that server: settings, cases, warnings, tags, automations, schedules, stickies,
 starboard, suggestions, appeals, role menus, logs, sticky roles and the scam
 flags it reported. Adding the bot back clears the note.
 
+A server the bot left because of a ban keeps its data with no note while the
+ban stands; lifting the ban starts its grace period (ban_lifted).
+
 Kept on purpose: personal playlists (they belong to users, not servers) and
 garden data. A server's forms have their own sweep with the same grace period
 (utils/forms.py delete_departed).
@@ -25,6 +28,9 @@ LOGGER = logging.getLogger(__name__)
 GRACE_DAYS = 30
 
 CREATE_SQL = "CREATE TABLE IF NOT EXISTS guild_departures (guild_id INTEGER PRIMARY KEY, left_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+# Servers the bot left because of a ban (theirs or their owner's): no departure
+# note while the ban stands, and the grace period starts when it is lifted.
+HELD_SQL = "CREATE TABLE IF NOT EXISTS guild_departures_held (guild_id INTEGER PRIMARY KEY, owner_id INTEGER)"
 
 # Tables in settings.db that hold one server's data, each keyed by guild_id.
 # Missing tables (a feature never used on this install) are skipped.
@@ -61,6 +67,7 @@ SCAM_DB_TABLES = ("scam_flags", "scam_alerts", "scam_post_guilds")
 def ensure_table(storage_path: Path) -> None:
     with connect(storage_path) as connection:
         connection.execute(CREATE_SQL)
+        connection.execute(HELD_SQL)
 
 
 def bot_left(storage_path: Path, guild_id: int) -> None:
@@ -74,6 +81,40 @@ def bot_returned(storage_path: Path, guild_id: int) -> None:
     ensure_table(storage_path)
     with connect(storage_path) as connection:
         connection.execute("DELETE FROM guild_departures WHERE guild_id = ?", (int(guild_id),))
+        connection.execute("DELETE FROM guild_departures_held WHERE guild_id = ?", (int(guild_id),))
+
+
+def left_for_a_ban(storage_path: Path, guild_id: int, owner_id: int | None) -> None:
+    """The bot left this server because of a ban: its data is kept, with no
+    departure note, until the ban is lifted (ban_lifted)."""
+    ensure_table(storage_path)
+    with connect(storage_path) as connection:
+        connection.execute("INSERT OR REPLACE INTO guild_departures_held (guild_id, owner_id) VALUES (?, ?)",
+                           (int(guild_id), None if owner_id is None else int(owner_id)))
+
+
+def ban_lifted(storage_path: Path, kind: str, target_id: int) -> list[int]:
+    """A ban was lifted: the servers the bot left because of it get their
+    departure notes (settings and forms) now, so their data goes after the
+    grace period unless the bot is added back. A server still covered by
+    another ban stays held. Returns the servers whose grace period started."""
+    from utils import forms
+
+    ensure_table(storage_path)
+    column = "guild_id" if kind == "server" else "owner_id"
+    with connect(storage_path) as connection:
+        held = [(int(row["guild_id"]), row["owner_id"])
+                for row in connection.execute(f"SELECT guild_id, owner_id FROM guild_departures_held WHERE {column} = ?", (int(target_id),))]  # noqa: S608
+    started = []
+    for guild_id, owner_id in held:
+        if bans.server_ban(storage_path, guild_id, owner_id):
+            continue
+        bot_left(storage_path, guild_id)
+        forms.bot_left(storage_path, guild_id)
+        with connect(storage_path) as connection:
+            connection.execute("DELETE FROM guild_departures_held WHERE guild_id = ?", (guild_id,))
+        started.append(guild_id)
+    return started
 
 
 def departed(storage_path: Path) -> dict[int, str]:

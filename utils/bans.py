@@ -14,11 +14,14 @@ write the table.
 
 from __future__ import annotations
 
+import logging
 import time
 from pathlib import Path
 from typing import Any
 
 from utils.db import connect
+
+LOGGER = logging.getLogger(__name__)
 
 KINDS = ("server", "user")
 SOURCES = ("owner", "content_filter")
@@ -105,6 +108,12 @@ def lift(storage_path: Path, kind: str, target_id: Any) -> dict[str, Any] | None
     with connect(storage_path) as connection:
         connection.execute("DELETE FROM bot_bans WHERE kind = ? AND target_id = ?", (kind, target))
     _cache[str(storage_path)].pop((kind, target), None)
+    from utils import departures  # imports this module
+
+    try:  # servers left because of it start the usual grace period now
+        departures.ban_lifted(storage_path, kind, target)
+    except Exception:  # noqa: BLE001 - the ban is lifted all the same
+        LOGGER.exception("Could not start the grace period of servers left because of %s ban %s", kind, target)
     return found
 
 

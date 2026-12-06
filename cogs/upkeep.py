@@ -39,7 +39,10 @@ class Upkeep(commands.Cog):
     @commands.Cog.listener()
     async def on_guild_remove(self, guild: discord.Guild) -> None:
         if bans.server_ban(self.bot.storage_path, guild.id, getattr(guild, "owner_id", None)):
-            return  # left because of a ban: its data is kept, so lifting the ban gives it back (owner decision 2026-12-03)
+            # left because of a ban: its data is kept, so lifting the ban gives it back (owner decision 2026-12-03);
+            # the 30 days start when the ban is lifted (departures.ban_lifted)
+            departures.left_for_a_ban(self.bot.storage_path, guild.id, getattr(guild, "owner_id", None))
+            return
         departures.bot_left(self.bot.storage_path, guild.id)
 
     @commands.Cog.listener()

@@ -264,3 +264,37 @@ def test_a_banned_servers_forms_are_kept(storage):
     assert forms.get_form(storage, SERVER, form["id"]) is not None
     bans.lift(storage, "server", SERVER)  # lifted while the bot is still out: the note left counts down again
     assert forms.delete_departed(storage, present=set()) == [SERVER]
+
+
+def test_lifting_a_ban_starts_the_grace_period(storage):
+    from cogs.upkeep import Upkeep
+    from utils import forms
+    from utils.settings import create_guild_settings
+
+    create_guild_settings(storage, SERVER)
+    bans.ban(storage, "server", SERVER, reason="Raids")
+    cog = Upkeep.__new__(Upkeep)
+    cog.bot = NS(storage_path=storage)
+    asyncio.run(cog.on_guild_remove(NS(id=SERVER, owner_id=GOOD)))  # left because of the ban: no note, data kept
+    assert SERVER not in departures.departed(storage)
+    bans.lift(storage, "server", SERVER)
+    assert SERVER in departures.departed(storage)
+    with departures.connect(storage) as connection:  # the forms count down too
+        assert connection.execute("SELECT 1 FROM form_departures WHERE guild_id = ?", (SERVER,)).fetchone()
+    forms.bot_returned(storage, SERVER)
+
+
+def test_lifting_a_banned_owners_ban_starts_the_grace_period_of_their_servers(storage):
+    from cogs.upkeep import Upkeep
+
+    bans.ban(storage, "user", BAD, reason="Spam")
+    bans.ban(storage, "server", OTHER_SERVER, reason="Raids")
+    cog = Upkeep.__new__(Upkeep)
+    cog.bot = NS(storage_path=storage)
+    asyncio.run(cog.on_guild_remove(NS(id=SERVER, owner_id=BAD)))
+    asyncio.run(cog.on_guild_remove(NS(id=OTHER_SERVER, owner_id=BAD)))  # banned twice over
+    assert departures.departed(storage) == {}
+    bans.lift(storage, "user", BAD)
+    assert set(departures.departed(storage)) == {SERVER}  # the other is still banned on its own
+    bans.lift(storage, "server", OTHER_SERVER)
+    assert set(departures.departed(storage)) == {SERVER, OTHER_SERVER}
