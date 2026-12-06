@@ -8,6 +8,7 @@ the run log and a test run. The engine itself is in utils/automations/.
 from __future__ import annotations
 
 import asyncio
+import heapq
 import logging
 import re
 import time
@@ -986,7 +987,10 @@ class Automations(commands.Cog):
         self.executor = DiscordExecutor(bot)
         self.engine = Engine(bot.storage_path, self.executor)
         self.engine.on_wait = self._wake_at
-        self._wakeups: set[asyncio.Task] = set()
+        self._wake_times: list[datetime] = []  # when short waits end (a heap); one task wakes for all of them
+        self._wake_task: asyncio.Task | None = None
+        self._wake_changed: asyncio.Event | None = None
+        self._resume_runs: dict[int, asyncio.Task] = {}  # a server's resumed waits still going
         self._schedule_runs: dict[int, asyncio.Task] = {}  # a server's scheduled runs still going
         self._online_task: asyncio.Task | None = None
         self._online_at = -1e9  # when "The bot comes online" last went out (monotonic)
@@ -1002,6 +1006,8 @@ class Automations(commands.Cog):
         self.bot.remove_dynamic_items(AutomationButton)
         self._waits.cancel()
         self._schedules.cancel()
+        if self._wake_task is not None:
+            self._wake_task.cancel()
         if self._online_task is not None:
             self._online_task.cancel()
         self.engine.stop()
@@ -1034,26 +1040,41 @@ class Automations(commands.Cog):
     WAIT_LOOP_SECONDS = 30
 
     def _wake_at(self, run_at: datetime) -> None:
-        """A wait that ends before the loop next looks gets a wake-up of its own,
-        so a 5 second wait takes 5 seconds. Only in memory: after a restart the
-        loop picks it up. Resuming twice is safe (drop_pending claims each wait)."""
-        delay = (run_at - datetime.now(timezone.utc)).total_seconds()
-        if delay >= self.WAIT_LOOP_SECONDS:
+        """A wait that ends before the loop next looks gets the bot woken up on
+        time, so a 5 second wait takes 5 seconds. One task wakes for every short
+        wait (not one task each). Only in memory: after a restart the loop picks
+        them up. Resuming twice is safe (drop_pending claims each wait)."""
+        if (run_at - datetime.now(timezone.utc)).total_seconds() >= self.WAIT_LOOP_SECONDS:
             return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return  # no running event loop: the loop picks it up
+        heapq.heappush(self._wake_times, run_at)
+        if self._wake_task is None or self._wake_task.done():
+            self._wake_changed = asyncio.Event()
+            self._wake_task = loop.create_task(self._wake_up())
+        elif self._wake_changed is not None:
+            self._wake_changed.set()  # it may be sooner than the one being slept for
 
-        async def wake() -> None:
-            await asyncio.sleep(max(0.0, delay) + 0.05)
+    async def _wake_up(self) -> None:
+        changed = self._wake_changed
+        while self._wake_times:
+            delay = (self._wake_times[0] - datetime.now(timezone.utc)).total_seconds() + 0.05
+            if delay > 0:
+                changed.clear()
+                try:
+                    await asyncio.wait_for(changed.wait(), timeout=delay)
+                    continue  # a new wait came in: look at the soonest again
+                except asyncio.TimeoutError:
+                    pass
+            now = datetime.now(timezone.utc)
+            while self._wake_times and self._wake_times[0] <= now:
+                heapq.heappop(self._wake_times)
             try:
                 await self.resume_due()
             except Exception:  # noqa: BLE001 - the loop tries again
                 LOGGER.exception("Resuming a short automation wait failed")
-
-        try:
-            task = asyncio.get_running_loop().create_task(wake())
-        except RuntimeError:
-            return  # no running event loop: the loop picks it up
-        self._wakeups.add(task)
-        task.add_done_callback(self._wakeups.discard)
 
     @tasks.loop(seconds=WAIT_LOOP_SECONDS)
     async def _waits(self) -> None:
@@ -1163,8 +1184,36 @@ class Automations(commands.Cog):
                      summary=(saved.get("summary") or "") + " (after a wait)")
 
     async def resume_due(self, now: datetime | None = None) -> int:
-        resumed = 0
+        """Go on with the waits that are over. Each server's go in a task of
+        their own, in order, so one server's slow run (a rate limit slept out,
+        a slow Call chain) never holds up another server's waits (audit 4
+        F-169). A server whose earlier waits are still going is left to them;
+        its newer ones are picked up next time."""
+        due: dict[int, list[dict[str, Any]]] = {}
         for pending in store.due_pending(self.bot.storage_path, now):
+            due.setdefault(pending["guild_id"], []).append(pending)
+        started = []
+        for guild_id, waits in due.items():
+            previous = self._resume_runs.get(guild_id)
+            if previous is not None and not previous.done():
+                continue
+            task = asyncio.get_running_loop().create_task(self._resume_server(waits))
+            self._resume_runs[guild_id] = task
+            task.add_done_callback(lambda done, g=guild_id: self._forget_resume_run(g, done))
+            started.append(task)
+        if not started:
+            return 0
+        done, _ = await asyncio.wait(started, timeout=SCHEDULE_WAIT_SECONDS)
+        return sum(task.result() for task in done if not task.cancelled() and task.exception() is None)
+
+    def _forget_resume_run(self, guild_id: int, task: asyncio.Task) -> None:
+        if self._resume_runs.get(guild_id) is task:
+            del self._resume_runs[guild_id]
+
+    async def _resume_server(self, waits: list[dict[str, Any]]) -> int:
+        """One server's waits that are over, in order; how many went on."""
+        resumed = 0
+        for pending in waits:
             # Each wait leaves the table only as it is handed on, and one that
             # fails is logged without holding up the rest (audit F-106).
             if not store.drop_pending(self.bot.storage_path, pending["id"]):
