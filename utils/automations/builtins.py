@@ -305,6 +305,12 @@ def is_socket(trigger_type: Any) -> bool:
     return parse_trigger(trigger_type) is not None
 
 
+def module_of(automation: Any) -> dict[str, Any] | None:
+    """The module a customization belongs to (its BUILTINS entry), None for an automation."""
+    found = parse_trigger(automation.get("builtin")) if isinstance(automation, dict) else None
+    return BUILTINS[found[0]] if found else None
+
+
 def addon_name(builtin: str, socket: str) -> str:
     """The name a socket's customization gets (names are unique per server, automations included)."""
     return f"{BUILTINS[builtin]['name']} module: {BUILTINS[builtin]['sockets'][socket]['label'].lower()}"

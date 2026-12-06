@@ -392,12 +392,19 @@ class DiscordExecutor:
         channel = guild.get_channel(channel_id) if channel_id else None
         if channel is None:
             return
-        where = site_link(self.bot, "the website", f"/app/{guild.id}/automations/{automation['id']}")
+        module = builtins.module_of(automation)
+        if module is not None:  # a module customization: never called an automation (audit 4 UX-74)
+            where = site_link(self.bot, "the website", f"/app/{guild.id}/settings/{module['settings']}/nodes")
+            title = f"{module['name']} Module Customization Needs a Permission"
+            change = f", or change the module's nodes on {where}." if where else ", or change the module's nodes."
+        else:
+            where = site_link(self.bot, "the website", f"/app/{guild.id}/automations/{automation['id']}")
+            title = "Automation Needs a Permission"
+            change = f", or change the automation on {where}." if where else ", or change the automation."
         text = (f"**{_plain(automation['name'])}** couldn't do a block: {problem}\nGive the bot that permission"
-                + (f", or change the automation on {where}." if where else ", or change the automation.")
-                + " (Said at most once a day; every failure is in its run log.)")
+                + change + " (Said at most once a day; every failure is in its run log.)")
         try:
-            await channel.send(embed=self.bot.embeds.warning_embed("Automation Needs a Permission", text))
+            await channel.send(embed=self.bot.embeds.warning_embed(title, text))
         except discord.HTTPException:
             LOGGER.info("Could not post the missing-permission note for automation %s", automation["id"])
 
@@ -409,10 +416,18 @@ class DiscordExecutor:
         channel = guild.get_channel(channel_id) if channel_id else None
         if channel is None:
             return
-        where = site_link(self.bot, "the website", f"/app/{guild.id}/automations")
-        text = f"**{_plain(automation['name'])}** was paused: {reason}\nFix it and switch it back on with `/automation toggle`" + (f" or on {where}." if where else ".")
+        module = builtins.module_of(automation)
+        if module is not None:  # /automation toggle can't see customizations; publishing clears the pause (audit 4 UX-74)
+            where = site_link(self.bot, "the website", f"/app/{guild.id}/settings/{module['settings']}/nodes")
+            title = f"{module['name']} Module Customization Paused"
+            text = (f"**{_plain(automation['name'])}** was paused: {reason}\nPublish the module's nodes again"
+                    + (f" on {where}" if where else " on the website") + " to switch it back on.")
+        else:
+            where = site_link(self.bot, "the website", f"/app/{guild.id}/automations")
+            title = "Automation Paused"
+            text = f"**{_plain(automation['name'])}** was paused: {reason}\nFix it and switch it back on with `/automation toggle`" + (f" or on {where}." if where else ".")
         try:
-            await channel.send(embed=self.bot.embeds.warning_embed("Automation Paused", text))
+            await channel.send(embed=self.bot.embeds.warning_embed(title, text))
         except discord.HTTPException:
             pass
 
