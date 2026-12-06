@@ -339,3 +339,33 @@ def test_a_minors_related_refusal_says_nothing_more():
     assert str(ContentRefused(verdict=Verdict(True, "minor", 0.9, 10.0, sure=True))) == "I can't process that."
     assert str(ContentRefused()) == "I can't process that."
     assert "channel marked NSFW" in str(ContentRefused(verdict=Verdict(True, "classifier", 0.9)))
+
+
+def test_automations_dont_dm_members_adult_links():
+    """A DM an automation sends a member (on join, say) is the server's message,
+    not the person's own DM: never treated as age-restricted (owner decision)."""
+    from cogs.automations import DiscordExecutor
+    from utils.automations.engine import StepError
+
+    member = NS(id=5, bot=False, guild=NS(id=10), display_name="New member")  # where reply="dm" sends
+    with pytest.raises(StepError):
+        DiscordExecutor._no_adult_links(member, "welcome! https://pornhub.com/x")
+    DiscordExecutor._no_adult_links(member, "welcome! https://youtube.com/watch?v=1")
+
+
+def test_the_dm_member_block_refuses_adult_links():
+    from cogs.automations import DiscordExecutor
+    from utils.automations.engine import StepError
+
+    sent = []
+
+    async def send(**parts):
+        sent.append(parts)
+
+    member = NS(id=5, bot=False, guild=NS(id=10), display_name="New member", send=send)
+    executor = DiscordExecutor.__new__(DiscordExecutor)
+    event = NS(objects={"guild": NS(id=10), "member": member})
+    step = {"type": "dm_member", "options": {"content": "hi https://www.xvideos.com/video1"}}
+    with pytest.raises(StepError, match="adult site"):
+        asyncio.run(executor.perform(step, event, {"name": "Welcome"}, lambda value: value))
+    assert sent == []

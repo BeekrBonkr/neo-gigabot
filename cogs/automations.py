@@ -443,8 +443,11 @@ class DiscordExecutor:
 
     @staticmethod
     def _no_adult_links(channel: Any, *texts: Any) -> None:
-        """Refuse to post a link to an adult site outside an NSFW channel (utils/content_filter.py)."""
-        if content_filter.channel_allows_adult(channel):
+        """Refuse to post a link to an adult site outside an NSFW channel (utils/content_filter.py).
+        A DM to a member (`channel` is the member) is sent by the server, to anyone
+        who joins, say, so it is never treated as age-restricted (owner decision 2026-12-05)."""
+        to_member = isinstance(channel, (discord.Member, discord.User)) or hasattr(channel, "display_name")
+        if not to_member and content_filter.channel_allows_adult(channel):
             return
         for value in texts:
             if isinstance(value, discord.Embed):
@@ -781,6 +784,7 @@ class DiscordExecutor:
                 if member is None or getattr(member, "bot", False):
                     raise StepError("There is no member to DM.")
                 parts = self._message_parts(step, text)
+                self._no_adult_links(member, parts["content"], parts["embed"])
                 event.objects["sent"] = await member.send(**parts, allowed_mentions=discord.AllowedMentions.none())
                 return f"Sent a DM to {member.display_name}"
             if kind == "react":
