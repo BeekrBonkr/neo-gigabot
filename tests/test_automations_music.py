@@ -435,7 +435,7 @@ def test_a_dry_run_describes_the_music_blocks(storage):
 
 # ---------- events ----------
 
-def test_music_events_are_never_the_bots_own_but_count_one_level_deep():
+def test_music_events_are_never_the_bots_own_and_a_members_song_is_theirs():
     sent = []
     bot = NS(dispatch=lambda *args, **kwargs: sent.append((args, kwargs)))
     guild = NS(id=1, get_member=lambda mid: NS(id=mid, roles=[]) if mid == 5 else None)
@@ -446,10 +446,15 @@ def test_music_events_are_never_the_bots_own_but_count_one_level_deep():
     hooks.music_left(bot, guild, "vc", "idle")
     kinds = [args[1] for args, _ in sent]
     assert kinds == ["music_track_started", "music_queue_ended", "music_left"]
-    assert all(kwargs["by_bot"] is False and kwargs["depth"] == 1 for _, kwargs in sent)
+    assert all(kwargs["by_bot"] is False for _, kwargs in sent)
+    # a song a member asked for gets their throttle; the rest count one level deep (audit 4 F-165)
+    assert [kwargs["depth"] for _, kwargs in sent] == [0, 1, 1]
     started = sent[0][1]
     assert started["member"].id == 5 and started["values"]["track.title"] == "Song \\*x\\*" and started["values"]["track.live"] == "no"
     assert sent[2][1]["facts"] == {"music_reason": "idle"}
+    sent.clear()
+    hooks.music_track_started(bot, guild, "vc", Track(title="Queued by an automation", webpage_url="https://youtu.be/a"))
+    assert sent[0][1]["depth"] == 1 and sent[0][1]["member"] is None
 
 
 def test_the_leave_reason_and_startup_filters():
@@ -558,3 +563,30 @@ def test_the_startup_help_says_it_also_runs_after_a_reconnect():
     assert "starts or reconnects" in model.TRIGGERS["bot_online"]["help"]
     follow = next(t for t in templates.TEMPLATES if t["key"] == "follow-into-voice")
     assert "restarts" not in follow["description"]
+
+
+def test_members_skipping_through_a_queue_dont_pause_the_music_after_spot(storage):
+    """Audit 4 F-165: song starts a member asked for are throttled per member, never counted as a loop."""
+    from utils.automations import builtins, store
+    from utils.automations.engine import Engine, Event
+
+    after = builtins.socket_trigger("music", "after")
+    entry = store.save(storage, 1, builtins.addon_name("music", "after"), {"trigger": {"type": after}, "steps": [
+        {"type": "send_message", "options": {"channel": "70", "content": "Now: {track.title}"}}]}, 7)
+    done = []
+    executor = NS(perform=lambda *a: _done(done), describe=lambda *a: "", editor_problem=lambda *a: None, paused=_paused)
+    engine = Engine(storage, executor)
+    for n in range(40):
+        member = 5 + n % 3  # three members skipping
+        asyncio.run(engine.process(Event(guild_id=1, type=after, facts={"member_id": member, "member_role_ids": []}, values={}, depth=0, summary="")))
+    assert store.get(storage, 1, entry["id"])["active"]
+    assert len(done) == 15  # five a minute for each of the three
+
+
+async def _done(done):
+    done.append(1)
+    return "sent"
+
+
+async def _paused(automation, reason):
+    raise AssertionError(f"paused: {reason}")

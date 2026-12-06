@@ -113,12 +113,15 @@ def command_used(bot: Any, interaction: Any, command: Any, error: str | None = N
 def _music(bot: Any, kind: str, guild: Any, **kwargs: Any) -> None:
     """The music player can be running inside the task of the automation step
     that started it, so RUNNING can't say whose these are. They never count as
-    the bot's own (automations see them without "bot actions"), but always one
-    level deep, so an automation that keeps refilling its own queue counts as a
-    loop and is paused instead of spinning."""
+    the bot's own (automations see them without "bot actions"). A song a member
+    asked for is theirs: it gets the member's throttle (extra runs are dropped
+    quietly), so members skipping through a queue can't get an automation paused
+    (audit 4 F-165). Everything else counts one level deep, so an automation that
+    keeps refilling its own queue counts as a loop and is paused instead of spinning."""
     dispatch = getattr(bot, "dispatch", None)
     if dispatch is not None and guild is not None:
-        dispatch("automation_hook", kind, guild, by_bot=False, depth=1, **kwargs)
+        depth = 0 if kwargs.get("member") is not None else 1
+        dispatch("automation_hook", kind, guild, by_bot=False, depth=depth, **kwargs)
 
 
 def track_details(guild: Any, track: Any) -> dict[str, Any]:
