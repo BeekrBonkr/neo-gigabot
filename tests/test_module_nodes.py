@@ -230,3 +230,33 @@ def test_a_call_to_a_customization_stored_before_the_check_is_refused_when_it_ru
     run = engine(storage)
     outcome = asyncio.run(run.run(store.get(storage, 1, caller["id"]), event("member_join")))
     assert "send_message" not in run.executor.done and outcome["status"] != "ok"
+
+
+def test_a_spot_cannot_run_automations_while_the_automations_module_is_off(storage):
+    from utils.settings import update_guild_settings
+
+    update_guild_settings(storage, 1, {"automations_enabled": False})
+    target = store.save(storage, 1, "Target", _v2("member_join", [{"id": "s1", "type": "send_message", "options": {"channel": "70", "content": "automation ran"}}],
+                                                 [{"from": "trigger", "port": "next", "to": "s1", "toPort": "in"}]), 7)
+    store.save(storage, 1, builtins.addon_name("welcome", "after"), _call_rule(AFTER, target["id"]), 7)
+    run = engine(storage)
+    asyncio.run(run.process(event(AFTER)))
+    assert "send_message" not in run.executor.done
+    update_guild_settings(storage, 1, {"automations_enabled": True})
+    asyncio.run(run.process(event(AFTER)))
+    assert run.executor.done == ["send_message"]  # with the module on, the call goes through
+
+
+def test_a_spots_broadcast_reaches_no_automation_while_the_automations_module_is_off(storage):
+    from utils.settings import update_guild_settings
+
+    update_guild_settings(storage, 1, {"automations_enabled": False})
+    listener = {"v": 2, "trigger": {"type": "signal_received", "options": {"signal": "ping"}},
+                "nodes": [{"id": "s1", "type": "send_message", "options": {"channel": "70", "content": "heard"}}],
+                "links": [{"from": "trigger", "port": "next", "to": "s1", "toPort": "in"}]}
+    store.save(storage, 1, "Listener", listener, 7)
+    store.save(storage, 1, builtins.addon_name("welcome", "after"),
+               _v2(AFTER, [{"id": "f1", "type": "fire_signal", "options": {"signal": "ping"}}], [{"from": "trigger", "port": "next", "to": "f1", "toPort": "in"}]), 7)
+    run = engine(storage)
+    asyncio.run(run.process(event(AFTER)))
+    assert "send_message" not in run.executor.done

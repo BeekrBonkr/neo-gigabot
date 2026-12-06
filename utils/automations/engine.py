@@ -825,6 +825,14 @@ def _child(event: Event, kind: str, extra_values: dict[str, Any] | None = None, 
                  objects=dict(event.objects), by_bot=False, depth=event.depth + 1, summary=summary or event.summary)
 
 
+def _automations_on(engine: Engine, automation: dict[str, Any], event: Event) -> bool:
+    """Whether the Automations switch lets this run call or broadcast to automations.
+    Only a module's spot can be running with it off: an automation never starts then."""
+    from utils.modules import module_enabled
+
+    return not automation.get("builtin") or module_enabled(engine.storage_path, event.guild_id, "automations")
+
+
 async def _flow_run(engine: Engine, step, automation, event, results, dry, rest, text) -> None:
     label = model.STEPS["run_automation"]["label"]  # the editor's name, "Call automation" (audit 3 UX-67)
     target = store.get(engine.storage_path, event.guild_id, int(step["options"]["automation"]))
@@ -839,6 +847,9 @@ async def _flow_run(engine: Engine, step, automation, event, results, dry, rest,
         return
     if not target["active"]:
         results.append({"type": "run_automation", "label": label, "ok": False, "result": f"{target['name']} is switched off or paused."})
+        raise StepError("off")
+    if not _automations_on(engine, automation, event):  # a spot ignores the Automations switch; what it calls doesn't (audit 4 F-153)
+        results.append({"type": "run_automation", "label": label, "ok": False, "result": "Not run: the Automations module is switched off."})
         raise StepError("off")
     if event.depth + 1 >= model.LIMITS["chain_depth"]:
         results.append({"type": "run_automation", "label": label, "ok": False, "result": f"Stopped: automations started each other {model.LIMITS['chain_depth']} levels deep."})
@@ -863,6 +874,9 @@ async def _flow_signal(engine: Engine, step, automation, event, results, dry, re
     if event.depth + 1 >= model.LIMITS["chain_depth"]:
         results.append({"type": "fire_signal", "label": label, "ok": False, "result": f"Stopped: automations started each other {model.LIMITS['chain_depth']} levels deep."})
         raise StepError("depth")
+    if not _automations_on(engine, automation, event):  # the listeners are automations, which the switch stops (audit 4 F-153)
+        results.append({"type": "fire_signal", "label": label, "ok": False, "result": f"Not broadcast {name}: the Automations module is switched off."})
+        return
     child = _child(event, "signal_received", {"signal.name": name, "signal.value": value}, {"signal": name}, summary=f"Broadcast {name} from {automation['name']}")
     outcomes = await engine.process(child)
     ran = sum(1 for o in outcomes if o["status"] in ("ok", "waiting"))
