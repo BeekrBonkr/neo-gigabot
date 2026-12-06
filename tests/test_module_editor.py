@@ -318,3 +318,24 @@ def test_music_has_a_tree_per_event_and_old_spots_keep_their_keys():
     assert "music_track_skipped" in model.TRIGGERS and "music_queue_cleared" in model.TRIGGERS
     xs = {canvas["rule"]["layout"][lane["node"]][0] for lane in canvas["lanes"]}
     assert len(xs) == len(canvas["lanes"])  # side by side
+
+
+def test_a_module_dry_run_goes_through_every_event_in_order_and_sends_nothing(storage):
+    """B-01 (owner: the whole module at once): the gate is asked, the blocks say whether they'd act, After spots dry-run."""
+    async def scenario(w, save, get):
+        status, reply = await save(action="dryrun", rules={"after": after_rule(), "gate": gate_rule()})
+        assert status == 200, reply
+        lane = reply["lanes"][0]
+        kinds = [(i["kind"], i.get("acts")) for i in lane["items"]]
+        assert kinds[0] == ("gate", True) and kinds[1] == ("block", True)
+        assert lane["items"][2]["result"] == "Would run" and lane["items"][2]["run"]["detail"]["steps"][0]["result"].startswith("Would post")
+        assert store.customizations(storage, GUILD) == {}  # nothing stored
+        stand_down = gate_rule()
+        stand_down["nodes"][0]["options"]["value"] = True  # "is a bot": a person isn't
+        status, reply = await save(action="dryrun", rules={"after": after_rule(), "gate": stand_down})
+        items = reply["lanes"][0]["items"]
+        assert items[0]["result"] == "The module would stand down" and not items[1]["acts"] and items[2].get("skipped")
+        status, reply = await save(action="dryrun", rules={})
+        assert reply["lanes"][0]["items"][0]["empty"] and reply["lanes"][0]["acts"]
+
+    run(storage, scenario)

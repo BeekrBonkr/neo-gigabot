@@ -14,7 +14,7 @@ from typing import Any
 import discord
 from aiohttp import web
 
-from utils.automations import access, builtins, graph, model, module_graph, store, templates
+from utils.automations import access, builtins, graph, model, module_graph, store, templates, variables
 from utils.automations import commands as command_catalog
 from utils.automations.engine import Engine
 from utils.automations.variables import available
@@ -135,6 +135,8 @@ class AutomationRoutes:
         if key not in builtins.BUILTINS:
             raise self.Error(404, "That module has no node view yet.")
         action = str(body.get("action", ""))
+        if action == "dryrun":
+            return web.json_response(await self._module_dryrun(guild, member, key, body))
         if action not in ("draft", "publish"):
             raise self.Error(400, "Unknown action.")
         spec = builtins.BUILTINS[key]
@@ -276,6 +278,63 @@ class AutomationRoutes:
         except store.AutomationError as exc:
             raise self.Error(400, str(exc), field="variable") from None
         raise self.Error(400, "Unknown action.")
+
+    async def _module_dryrun(self, guild: Any, member: Any, key: str, body: dict[str, Any]) -> dict[str, Any]:
+        """The whole module on a sample event (owner, B-01): each event's tree in order, its gate asked, what
+        the module would do, and its After spots run with dry=True, so nothing is posted, given or taken.
+        The rules are the page's (spot id -> rule or None), saved or not."""
+        from cogs.automations import DiscordExecutor, sample_event  # loaded by then, like the automations dry run
+
+        spec = builtins.BUILTINS[key]
+        sent = body.get("rules") if isinstance(body.get("rules"), dict) else {}
+        channel_raw = str(body.get("channel_id", ""))
+        channel = guild.get_channel(int(channel_raw)) if is_digits(channel_raw) else None
+        if channel is None:
+            channel = next((c for c in getattr(guild, "text_channels", []) if c.permissions_for(member).view_channel), None)
+        engine = Engine(self.storage, DiscordExecutor(self.bot))
+        blocks = {b["id"]: b for b in spec["blocks"]}
+        lanes = []
+        for lane in module_graph.lanes(key):
+            acts = True
+            items = []
+            for item in lane["chain"]:
+                if item in blocks:
+                    items.append({"kind": "block", "label": blocks[item]["label"], "acts": acts,
+                                  "result": "The module would do this" if acts else "Skipped: the gate stood the module down"})
+                    continue
+                socket = spec["sockets"][item]
+                raw = sent.get(item)
+                entry = {"kind": socket["kind"], "spot": item, "label": socket["label"]}
+                if not isinstance(raw, dict) or not [n for n in raw.get("nodes") or [] if isinstance(n, dict) and n.get("type") != "comment"]:
+                    entry.update(empty=True, result="Nothing here" if socket["kind"] == "after" else "No conditions: the module acts")
+                    items.append(entry)
+                    continue
+                if socket["kind"] == "after" and not acts:
+                    entry.update(skipped=True, result="Skipped: the gate stood the module down")
+                    items.append(entry)
+                    continue
+                try:
+                    rule = model.validate_rule(raw)
+                except model.RuleError as exc:
+                    entry.update(error=str(exc), result=f"Can't run: {exc}")
+                    items.append(entry)
+                    continue
+                automation = {"id": 0, "guild_id": guild.id, "name": builtins.addon_name(key, item), "updated_by": member.id, "rule": rule}
+                event = sample_event(automation, guild, member, channel)
+                for provided in socket["provides"]:  # what only the module fills in, with sample values
+                    for name, _, sample in variables.CATALOG.get(provided, []):
+                        event.values.setdefault(name, sample)
+                result = await engine.run(automation, event, dry=True) or {}
+                if socket["kind"] == "gate":
+                    passed = result.get("status") != "skipped"
+                    acts = passed if socket.get("mode", "only_if") == "only_if" else not passed
+                    entry.update(acts=acts, result="The module would act" if acts else "The module would stand down")
+                else:
+                    entry.update(result="Would run" if result.get("status") != "skipped" else "Its Only if said no")
+                entry["run"] = result
+                items.append(entry)
+            lanes.append({"id": lane["id"], "label": lane["label"], "acts": acts, "items": items})
+        return {"ok": True, "module": spec["name"], "lanes": lanes}
 
     def _rule_or_error(self, raw: Any) -> dict[str, Any]:
         try:

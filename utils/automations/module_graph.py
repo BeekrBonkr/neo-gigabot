@@ -69,7 +69,7 @@ def lanes(key: str) -> list[dict[str, Any]]:
     without "lanes" has one: its whole chain, named after its events."""
     spec = builtins.BUILTINS[key]
     raw = spec.get("lanes") or [{"id": "main", "label": "; ".join(spec["events"]), "chain": [item for _, item in chain(key)]}]
-    return [{"id": lane["id"], "label": lane["label"],
+    return [{"id": lane["id"], "label": lane["label"], "chain": list(lane["chain"]),
              "blocks": [item for item in lane["chain"] if item not in spec["sockets"]],
              "spots": [item for item in lane["chain"] if item in spec["sockets"]]} for lane in raw]
 
