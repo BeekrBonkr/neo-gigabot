@@ -333,6 +333,8 @@ class Run:
                 await flow_block(self.engine, step, self.automation, self.event, self.results, self.dry, None, text)
             finally:
                 self.awaited += self.clock() - began
+            for port, (_type, key) in graph.STEP_GIVES.get(node_type, {}).items():
+                self.outputs[(node_id, port)] = self.event.objects.get(key)
             return self._branch(node_id, self.event.objects.pop("branch", None), nxt, stack)
         failed = self.flow_out.get((node_id, "failed"))  # where to go when this block fails, if anywhere
         empty = self._empty_wired_target(node, options)

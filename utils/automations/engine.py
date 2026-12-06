@@ -970,9 +970,38 @@ async def _flow_block(engine: Engine, step, automation, event, results, dry, res
     raise Stop
 
 
+async def _flow_cooldown(engine: Engine, step, automation, event, results, dry, rest, text) -> None:
+    """Cooldown: Ready (and start it) unless this member, channel or server came through lately; then On cooldown."""
+    from utils.automations.variables import ago
+
+    options, label = step["options"], model.STEPS["cooldown"]["label"]
+    per = options.get("per", "member")
+    who = {"member": event.facts.get("member_id"), "channel": event.facts.get("channel_id"), "server": 0}.get(per)
+    if who is None:
+        results.append({"type": "cooldown", "label": label, "ok": False, "result": f"There is no {per} to keep a cooldown for."})
+        raise StepError(per)
+    now = engine.now()
+    until = None if automation.get("id") is None else store.cooldown_until(engine.storage_path, automation["id"], step["id"], str(who))
+    left = max(0, int((until - now).total_seconds() + 0.999)) if until else 0
+    event.objects["cooldown_left"] = left
+    event.values["cooldown.left"] = ago(left) if left else "0 seconds"
+    whom = {"member": "this member", "channel": "this channel", "server": "the server"}[per]
+    if left:
+        event.objects["branch"] = "cooling"
+        results.append({"type": "cooldown", "label": label, "ok": True, "result": f"On cooldown for {whom}: {ago(left)} left"})
+        return
+    event.objects["branch"] = "ready"
+    if dry:
+        results.append({"type": "cooldown", "label": label, "ok": True, "result": f"Ready; would start a {ago(options['seconds'])} cooldown for {whom}"})
+        return
+    store.arm_cooldown(engine.storage_path, automation["id"], step["id"], str(who), now + timedelta(seconds=int(options["seconds"])))
+    results.append({"type": "cooldown", "label": label, "ok": True, "result": f"Ready; {whom} is on cooldown for {ago(options['seconds'])} now"})
+
+
 # Blocks the engine carries out itself (chaining, variables, blocking): type -> coroutine function.
 # If, Wait and Stop are the graph runner's own (flow.py).
 FLOW_STEPS: dict[str, Any] = {
     "run_automation": _flow_run, "fire_signal": _flow_signal,
     "set_variable": _flow_value, "change_variable": _flow_value, "block_command": _flow_block,
+    "cooldown": _flow_cooldown,
 }

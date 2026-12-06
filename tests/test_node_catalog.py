@@ -491,3 +491,70 @@ def test_toggle_role_dry_run_says_which_way(storage):
     result = asyncio.run(world.cog.engine.run(automation, event, dry=True))
     assert "then run Removed" in result["detail"]["steps"][0]["result"] and world.low in world.sam.roles
     assert result["detail"]["steps"][1]["result"].startswith("Would post")
+
+
+# ---------- Cooldown block (N-05) ----------
+
+def _cooldown_rule(per="member", seconds=600):
+    nodes = [{"id": "c", "type": "cooldown", "options": {"per": per, "seconds": seconds}},
+             send("r", "ready"), send("w", "wait {cooldown.left}"), send("n", "next")]
+    links = [flow("trigger", "c"), flow("c", "r", "ready"), flow("c", "w", "cooling"), flow("c", "n")]
+    return {"v": 2, "trigger": {"type": "message_sent", "options": {}}, "nodes": nodes, "links": links}
+
+
+def _said(world, member=None):
+    return build_event("message_sent", world.guild, member=member or world.sam, channel=world.channel, message=world.message(author=member))
+
+
+def test_cooldown_effect(storage):
+    world = World(storage)
+    world.save(_cooldown_rule())
+    world.process(_said(world))
+    world.process(_said(world))
+    assert world.channel.sent == ["ready", "next", "wait 10 minutes", "next"]
+    world.process(_said(world, world.mod))  # another member isn't cooling
+    assert world.channel.sent[-2:] == ["ready", "next"]
+    # it is stored: a restarted bot (a new cog on the same database) still knows
+    again = World(storage)
+    again.process(_said(again))
+    assert again.channel.sent == ["wait 10 minutes", "next"]
+    # once it is over, ready again
+    later = World(storage)
+    later.cog.engine.now = lambda: datetime.now(timezone.utc) + timedelta(minutes=11)
+    later.process(_said(later))
+    assert later.channel.sent == ["ready", "next"]
+
+
+def test_cooldown_for_the_whole_server_and_its_left_output(storage):
+    world = World(storage)
+    rule = _cooldown_rule("server", 3600)
+    rule["nodes"][2]["options"]["content"] = "left {local.x}"
+    rule["nodes"].append({"id": "v", "type": "set_variable", "options": {"name": "x", "scope": "local"}})
+    rule["links"] = [flow("trigger", "c"), flow("c", "r", "ready"), flow("c", "v", "cooling"), flow("v", "w"),
+                     {"from": "c", "port": "left", "to": "v", "toPort": "value"}]
+    world.save(rule)
+    world.process(_said(world))
+    world.process(_said(world, world.mod))
+    assert world.channel.sent[0] == "ready"
+    assert world.channel.sent[1].startswith("left ") and 3500 < int(world.channel.sent[1].split()[1]) <= 3600
+
+
+def test_cooldown_dry_run_does_not_start_it(storage):
+    world = World(storage)
+    world.save(_cooldown_rule())
+    automation = store.find(world.storage, world.guild.id, "Test")
+    result = asyncio.run(world.cog.engine.run(automation, _said(world), dry=True))
+    assert "would start" in result["detail"]["steps"][0]["result"]
+    world.process(_said(world))
+    assert world.channel.sent[0] == "ready"
+
+
+def test_cooldown_needs_what_it_counts_for():
+    rule = _cooldown_rule("channel")
+    rule["trigger"]["type"] = "member_join"
+    rule["nodes"] = rule["nodes"][:1] + [{"id": "r", "type": "dm_member", "options": {"content": "hi"}}]
+    rule["links"] = [flow("trigger", "c"), flow("c", "r", "ready")]
+    _cleaned, problems = graph.check(rule)
+    assert any(p["field"] == "per" for p in problems)
+    rule["nodes"][0]["options"]["per"] = "server"
+    assert not [p for p in graph.check(rule)[1] if p["level"] == "error"]

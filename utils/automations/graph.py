@@ -67,7 +67,10 @@ STEP_GIVES = {
     "send_message": {"sent": ("message", "sent")},
     "reply": {"sent": ("message", "sent")},
     "dm_member": {"sent": ("message", "sent")},
+    "cooldown": {"left": ("number", "cooldown_left")},  # seconds left (0 when ready)
 }
+# What the editor writes beside a block's data output, when the type's name alone ("Number") says too little.
+STEP_GIVES_LABELS = {("cooldown", "left"): "Left (seconds)"}
 
 # ---------- operators ----------
 # Built-in reporters that aren't conditions. `group` places them in the
@@ -309,7 +312,8 @@ def outputs_of(node_type: str) -> list[dict[str, Any]]:
         found.append({"port": "out", "type": spec.get("output", "boolean")})
     else:
         for port, (socket_type, _key) in STEP_GIVES.get(node_type, {}).items():
-            found.append({"port": port, "type": socket_type})
+            label = STEP_GIVES_LABELS.get((node_type, port))
+            found.append({"port": port, "type": socket_type, **({"label": label} if label else {})})
     return found
 
 
@@ -334,7 +338,7 @@ def category_of(node_type: str) -> str:
 # every weight doubled from the plan's numbers, the cap stayed at 100.)
 WEIGHTS: dict[str, int] = {
     "if": 2, "block_command": 2,
-    "wait": 4, "wait_until": 4, "fire_signal": 4, "stop": 4, "set_variable": 4, "change_variable": 4,
+    "wait": 4, "wait_until": 4, "fire_signal": 4, "stop": 4, "set_variable": 4, "change_variable": 4, "cooldown": 4,
     "run_automation": 10, "run_command": 10, "lock": 10, "unlock": 10, "slowmode": 10, "create_thread": 10,
     "move_voice": 10, "disconnect_voice": 10, "set_topic": 10,
     "find_member": 10, "find_channel": 10, "find_role": 10,  # each may read the whole member list (audit 3 F-128)
@@ -727,6 +731,8 @@ def _check_node(node: dict[str, Any], raw: dict[str, Any], spec: dict[str, Any],
             problems.add("Name the playlist to play.", node_id, "playlist")
         elif options.get("source") != "playlist" and not options.get("query") and "query" not in wired:
             problems.add("Write what to search for, or paste a link.", node_id, "query")
+    if node_type == "cooldown" and options.get("per") in ("member", "channel") and options["per"] not in have:
+        problems.add(f"This event has no {options['per']} to keep a cooldown for: pick another, or \"The whole server\".", node_id, "per")
     if options.get("scope") == "member" and "member" not in have:
         problems.add("This trigger has no member to keep a value for.", node_id, "scope")
     if node_type in ("send_message", "reply", "dm_member") and not (

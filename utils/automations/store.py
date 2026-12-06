@@ -80,6 +80,13 @@ CREATE TABLE IF NOT EXISTS automation_pending (
     event TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS automation_pending_due ON automation_pending (run_at);
+CREATE TABLE IF NOT EXISTS automation_cooldowns (
+    automation_id INTEGER NOT NULL,
+    node_id TEXT NOT NULL,
+    who TEXT NOT NULL,           -- member or channel ID, or '0' for the whole server
+    until TEXT NOT NULL,
+    PRIMARY KEY (automation_id, node_id, who)
+);
 CREATE TABLE IF NOT EXISTS automation_migrations (
     guild_id INTEGER NOT NULL,
     key TEXT NOT NULL,
@@ -597,11 +604,38 @@ def delete(storage_path: Path, guild_id: int, automation_id: int) -> dict[str, A
         connection.execute("DELETE FROM automation_runs WHERE automation_id = ?", (int(automation_id),))
         connection.execute("DELETE FROM automation_pending WHERE automation_id = ?", (int(automation_id),))
         connection.execute("DELETE FROM automation_schedule WHERE automation_id = ?", (int(automation_id),))
+        connection.execute("DELETE FROM automation_cooldowns WHERE automation_id = ?", (int(automation_id),))
         for name in orphans:
             connection.execute("DELETE FROM automation_vars WHERE guild_id = ? AND name = ?", (int(guild_id), name))
             connection.execute("DELETE FROM automation_var_defs WHERE guild_id = ? AND name = ? AND auto = 1", (int(guild_id), name))
     _drop_index(storage_path)
     return entry
+
+
+# ---------- Cooldown blocks (kept across restarts) ----------
+
+_cooldown_writes = 0
+
+
+def cooldown_until(storage_path: Path, automation_id: int, node_id: str, who: str) -> datetime | None:
+    """When a Cooldown block is ready again for this member, channel or server ('0'); None when it is ready."""
+    ensure_tables(storage_path)
+    with connect(storage_path) as connection:
+        row = connection.execute("SELECT until FROM automation_cooldowns WHERE automation_id = ? AND node_id = ? AND who = ?",
+                                 (int(automation_id), str(node_id), str(who))).fetchone()
+    return _moment(row[0]) if row else None
+
+
+def arm_cooldown(storage_path: Path, automation_id: int, node_id: str, who: str, until: datetime) -> None:
+    """Start a Cooldown block's wait; ones that are over are cleared now and then."""
+    ensure_tables(storage_path)
+    with connect(storage_path) as connection:
+        connection.execute("INSERT OR REPLACE INTO automation_cooldowns (automation_id, node_id, who, until) VALUES (?, ?, ?, ?)",
+                           (int(automation_id), str(node_id), str(who), _iso(until)))
+        global _cooldown_writes
+        _cooldown_writes += 1
+        if _cooldown_writes % 50 == 0:
+            connection.execute("DELETE FROM automation_cooldowns WHERE until <= ?", (_iso(datetime.now(timezone.utc)),))
 
 
 # ---------- stored values ----------

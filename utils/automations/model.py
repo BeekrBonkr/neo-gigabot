@@ -395,6 +395,11 @@ STEPS: dict[str, dict[str, Any]] = {
                                    field("scope", "Keep it", "choice", default="server", choices=list(VARIABLE_SCOPES)),
                                    field("amount", "Add (use a minus sign to take away)", "integer", required=True, min=-1000000, max=1000000, default=1)]},
     "stop": {"label": "Stop here", "group": "Flow", "bot": [], "editor": [], "fields": []},
+    "cooldown": {"label": "Only if not done lately (cooldown)", "group": "Flow", "bot": [], "editor": [],
+                 "fields": [field("per", "For whom", "choice", default="member", choices=["member", "channel", "server"],
+                                  choice_labels={"member": "Each member", "channel": "Each channel", "server": "The whole server"}),
+                            field("seconds", "How long", "duration", required=True, min=1, max=MAX_COOLDOWN_SECONDS, default=3600)],
+                 "branches": [{"port": "ready", "label": "Ready"}, {"port": "cooling", "label": "On cooldown"}]},
     "run_command": {"label": "Run a command", "group": "Commands", "bot": [], "editor": [],
                     "fields": [field("command", "Command", "command", required=True, runnable=True,
                                      help="It runs as whoever saved this automation, with their permissions. Only commands that work without a person can be picked."),
@@ -549,6 +554,7 @@ _NODE_HELP = {
     # ---- control and variables ----
     "if": "Runs the then branch when the condition is yes, and the else branch when it's no.",
     "stop": "Ends this run here; nothing after it runs.",
+    "cooldown": "Runs Ready the first time and starts the cooldown, then On cooldown until it is over, for each member, each channel or the whole server; it is kept across restarts.",
     "run_automation": "Runs another automation of this server with the same member and channel, then carries on.",
     "fire_signal": "Fires a signal that every automation listening for its name picks up.",
     "set_variable": "Saves a value under a name, for this run, the member or the whole server.",
@@ -567,7 +573,7 @@ BEFORE_STEPS = ("block_command", "if", "stop", "set_variable", "change_variable"
 EXEMPT_TRIGGERS = ("member_join",)
 # Blocks that can give a role: one with moderation permissions can't be given out by an event anyone can cause (access.elevated_problems).
 GIVES_ROLE = ("add_role", "toggle_role")
-FLOW_TYPES = ("if", "wait", "wait_until", "run_automation", "fire_signal", "set_variable", "change_variable", "stop", "block_command")
+FLOW_TYPES = ("if", "wait", "wait_until", "run_automation", "fire_signal", "set_variable", "change_variable", "stop", "block_command", "cooldown")
 _NAME = re.compile(r"^[a-z0-9_-]{1,32}$")
 
 # Permissions everyone needs to build automations at all (Manage Server); the
@@ -930,7 +936,7 @@ SCRATCH_LABELS: dict[str, str] = {
     "remove_timeout": "Lift timeout", "move_voice": "Move to voice channel", "voice_mute": "Set voice mute / deafen", "disconnect_voice": "Disconnect from voice",
     "set_topic": "Set topic to", "send_to_log": "Post in log channel", "timeout_member": "Timeout member for", "kick_member": "Kick member",
     "if": "If then / else", "wait": "Wait", "wait_until": "Wait until", "run_automation": "Call automation", "fire_signal": "Broadcast",
-    "set_variable": "Set variable to", "change_variable": "Change variable by", "stop": "Stop", "run_command": "Run command",
+    "set_variable": "Set variable to", "change_variable": "Change variable by", "stop": "Stop", "cooldown": "Cooldown", "run_command": "Run command",
     "block_command": "Block the command",
     "music_join": "Join voice channel", "music_play": "Play music", "music_control": "Control music", "music_volume": "Set music volume to",
     "music_loop": "Set music loop to", "music_autoplay": "Set music autoplay to", "music_leave": "Leave voice channel",

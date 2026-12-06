@@ -79,4 +79,7 @@ for _key, _spec in _spots().items():
 # type -> why it can't be faked (shown in the guard's message; keep it short and true)
 COVERED["actions"]["toggle_role"] = [f"{CAT}::test_toggle_role_effect", f"{CAT}::test_toggle_role_dry_run_says_which_way"]
 
+COVERED["actions"]["cooldown"] = [f"{CAT}::test_cooldown_effect", f"{CAT}::test_cooldown_for_the_whole_server_and_its_left_output",
+                                  f"{CAT}::test_cooldown_dry_run_does_not_start_it"]
+
 UNTESTABLE: dict[str, dict[str, str]] = {}
