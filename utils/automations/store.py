@@ -146,8 +146,12 @@ def ensure_tables(storage_path: Path) -> None:
         # Module customizations (2026-12-05): the socket trigger a row customizes, '' for an automation.
         if "builtin" not in columns:
             connection.execute("ALTER TABLE automations ADD COLUMN builtin TEXT NOT NULL DEFAULT ''")
+        # The name index covers automations only: a customization's name is its spot's, and each spot holds one (audit 4 UX-86).
+        made = connection.execute("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'automations_guild_name'").fetchone()
+        if made is not None and "WHERE" not in (made[0] or "").upper():
+            connection.execute("DROP INDEX automations_guild_name")
         try:  # one name per server, also when two saves race (audit F-109)
-            connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS automations_guild_name ON automations (guild_id, name COLLATE NOCASE)")
+            connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS automations_guild_name ON automations (guild_id, name COLLATE NOCASE) WHERE builtin = ''")
         except sqlite3.IntegrityError:
             LOGGER.warning("Two automations in one server share a name, so the unique name index was not made; save() still refuses new clashes")
     _ready.add(key)
@@ -225,7 +229,7 @@ def get(storage_path: Path, guild_id: int, automation_id: int) -> dict[str, Any]
 def find(storage_path: Path, guild_id: int, name: str) -> dict[str, Any] | None:
     """By name (any case), or by number."""
     text = str(name).strip().lstrip("#")
-    for entry in list_for_guild(storage_path, guild_id):
+    for entry in sorted(list_for_guild(storage_path, guild_id), key=lambda e: bool(e["builtin"])):  # an automation before a spot of the same name
         if entry["name"].lower() == text.lower() or str(entry["id"]) == text:
             return entry
     return None
@@ -320,8 +324,8 @@ def _save_locked(storage_path: Path, guild_id: int, name: str, cleaned: dict[str
     once can't both pass the name and count checks (audit F-109)."""
     with write_transaction(storage_path) as connection:
         clash = connection.execute(
-            "SELECT id FROM automations WHERE guild_id = ? AND name = ? COLLATE NOCASE AND id != ?",
-            (int(guild_id), name, int(automation_id or 0)),
+            "SELECT id FROM automations WHERE guild_id = ? AND name = ? COLLATE NOCASE AND id != ? AND builtin = '' AND ? = ''",
+            (int(guild_id), name, int(automation_id or 0), socket_for(cleaned)),
         ).fetchone()
         if clash:
             raise AutomationError(f"There is already an automation called \"{name}\".")
@@ -400,8 +404,8 @@ def save_draft(storage_path: Path, guild_id: int, name: Any, rule: Any, user_id:
     now = _stamp()
     try:
         with write_transaction(storage_path) as connection:
-            clash = connection.execute("SELECT id FROM automations WHERE guild_id = ? AND name = ? COLLATE NOCASE AND id != ?",
-                                       (int(guild_id), name, int(automation_id or 0))).fetchone()
+            clash = connection.execute("SELECT id FROM automations WHERE guild_id = ? AND name = ? COLLATE NOCASE AND id != ? AND builtin = '' AND ? = ''",
+                                       (int(guild_id), name, int(automation_id or 0), socket_for(draft))).fetchone()
             if clash:
                 raise AutomationError(f"There is already an automation called \"{name}\".")
             _place_checks(connection, guild_id, automation_id, socket_for(draft))

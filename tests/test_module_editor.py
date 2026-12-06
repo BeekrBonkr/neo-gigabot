@@ -261,3 +261,45 @@ def test_a_malformed_module_draft_does_not_break_the_module_editor(storage, draf
         assert page["canvas"]["spots"]["after"]["version"]
 
     run(storage, scenario)
+
+
+# ---------- names (audit 4 UX-86) ----------
+
+def test_an_automation_named_like_a_spot_does_not_block_the_spot(storage):
+    name = builtins.addon_name("welcome", "after")
+    plain = store.save(storage, GUILD, name, {"trigger": {"type": "member_join"},
+                       "steps": [{"type": "send_message", "options": {"channel": "10", "content": "hi"}}]}, 1, enabled=True)
+
+    async def scenario(w, save, get):
+        status, reply = await save(action="draft", spots={"after": {"rule": after_rule("draft")}})
+        assert status == 200, reply
+        status, reply = await save(action="publish", spots={"after": {"rule": after_rule(), "version": reply["spots"]["after"]["version"]}})
+        assert status == 200, reply
+
+    run(storage, scenario)
+    assert store.find(storage, GUILD, name)["id"] == plain["id"]  # /automation finds the automation, not the spot
+    with pytest.raises(store.AutomationError, match="already an automation"):
+        store.save(storage, GUILD, name.upper(), {"trigger": {"type": "member_join"},
+                   "steps": [{"type": "send_message", "options": {"channel": "10", "content": "hi"}}]}, 1)
+
+
+def test_an_old_name_index_is_remade_for_automations_only(storage):
+    import sqlite3
+
+    from utils.db import connect
+
+    store.ensure_tables(storage)
+    with connect(storage) as connection:
+        connection.execute("DROP INDEX automations_guild_name")
+        connection.execute("CREATE UNIQUE INDEX automations_guild_name ON automations (guild_id, name COLLATE NOCASE)")
+    store.clear_cache()
+    store.ensure_tables(storage)
+    with connect(storage) as connection:
+        connection.execute("INSERT INTO automations (guild_id, name, rule, created_by, updated_by, builtin) VALUES (5, 'Same', '{}', 1, 1, 'x')")
+        connection.execute("INSERT INTO automations (guild_id, name, rule, created_by, updated_by, builtin) VALUES (5, 'Same', '{}', 1, 1, '')")
+        try:
+            connection.execute("INSERT INTO automations (guild_id, name, rule, created_by, updated_by, builtin) VALUES (5, 'same', '{}', 1, 1, '')")
+        except sqlite3.IntegrityError:
+            pass
+        else:
+            raise AssertionError("two automations got one name")
