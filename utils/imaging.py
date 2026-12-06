@@ -599,6 +599,11 @@ def apply_to_frames(image_bytes: bytes, filename: str | None, processor: Callabl
 # The message an image command should read its image from, set by
 # ImageToolkit.pinned_source for the length of one command.
 _pinned_message: contextvars.ContextVar[discord.Message | None] = contextvars.ContextVar("pinned_image_message", default=None)
+# Who posted the picture _find_source_image found last in this task: the person
+# who ran the command for their own upload, the author for a message, None when
+# nobody is known (a saved link). Only the person's own picture can get them
+# automatically banned by the content filter.
+_source_author: contextvars.ContextVar[int | None] = contextvars.ContextVar("image_source_author", default=None)
 
 
 class ImageSourceStore:
@@ -781,9 +786,12 @@ class ImageToolkit:
         except Exception as exc:
             await self.send_error(interaction, f"{title} Failed", self.user_error_message(exc))
 
-    async def screen(self, interaction: discord.Interaction, data: bytes) -> None:
+    async def screen(self, interaction: discord.Interaction, data: bytes, *, source_user_id: int | None = None) -> None:
         """Refuse a sexual picture outside an NSFW place, and anything minors-related
-        anywhere (utils/content_filter.py). Raises ContentRefused."""
+        anywhere (utils/content_filter.py). Raises ContentRefused. `source_user_id`
+        is whoever posted the picture; only when that is the person who ran the
+        command can a very sure hit ban them (an avatar, someone else's post or an
+        unknown source is refused and alerted, never banned)."""
         from utils.settings import content_filter_images_on
 
         if not content_filter.models_ready():
@@ -796,8 +804,11 @@ class ImageToolkit:
             lambda: content_filter.check_picture(data, adult_allowed=adult_allowed, classifier_on=classifier_on))
         if verdict.refused:
             command = getattr(getattr(interaction, "command", None), "qualified_name", None) or "an image command"
+            user_id = getattr(interaction.user, "id", None)
             await content_filter.handle_refusal(self.bot, verdict, guild_id=guild_id, channel_id=getattr(channel, "id", None),
-                                                user=interaction.user, command=command)
+                                                user=interaction.user, command=command,
+                                                own_picture=source_user_id is not None and source_user_id == user_id,
+                                                source_user_id=source_user_id)
             raise content_filter.ContentRefused(verdict=verdict)
 
     # ---------- access / response helpers ----------
@@ -1032,6 +1043,7 @@ class ImageToolkit:
         return (url, "embedded_image.png") if url else None
 
     async def extract_image_from_message(self, message: discord.Message) -> tuple[bytes, str]:
+        _source_author.set(getattr(getattr(message, "author", None), "id", None))
         for attachment in message.attachments:
             if self.supported_attachment(attachment):
                 self._checked_attachment_size(attachment)
@@ -1062,6 +1074,7 @@ class ImageToolkit:
             # picture's link was kept when it was picked: fetch that.
             if source.get("url"):
                 try:
+                    _source_author.set(None)  # only the link was kept: the poster isn't known
                     return await self.fetch_bytes_from_url(str(source["url"])), str(source.get("filename") or "image.png")
                 except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
                     pass
@@ -1122,9 +1135,11 @@ class ImageToolkit:
         if job is not None and job.interaction is not interaction:
             _video_job.set(None)  # left by an earlier command
             job = None
+        _source_author.set(None)
         data, filename = await self._find_source_image(interaction, attachment, message_link)
+        source_user_id = _source_author.get()
         if video_container(data) is None:
-            await self.screen(interaction, data)
+            await self.screen(interaction, data, source_user_id=source_user_id)
             return data, filename
 
         def read() -> tuple[bytes, int, float | None]:
@@ -1132,7 +1147,7 @@ class ImageToolkit:
             return animation, animation_ms(animation), video_seconds(data)
 
         animation, covered, seconds = await self.run_cpu_bound(read)
-        await self.screen(interaction, animation)
+        await self.screen(interaction, animation, source_user_id=source_user_id)
         if job is None:  # with several videos in one command, the first one's sound is used
             cut_at = covered / 1000.0 if seconds and seconds * 1000 > covered + 1000 else None
             _video_job.set(VideoJob(source=data, source_ms=covered, interaction=interaction, cut_at=cut_at))
@@ -1148,6 +1163,7 @@ class ImageToolkit:
             if not self.supported_attachment(attachment):
                 raise ValueError("That attachment is not a supported image.")
             self._checked_attachment_size(attachment)
+            _source_author.set(getattr(interaction.user, "id", None))  # their own upload
             return await attachment.read(), attachment.filename
 
         if message_link:

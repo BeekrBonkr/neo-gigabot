@@ -11,8 +11,9 @@ plan "neogigabot bot bans and sexual content filter" in the owner's notes).
   then checked for faces, and each face's age is guessed. Sexual and a face
   under MINOR_AGE is a minors-related hit: refused everywhere, logged and
   alerted. When both models are very sure (SURE_NSFW and a face under
-  SURE_AGE), the person is also banned from the bot (utils/bans.py) for the
-  owner to review.
+  SURE_AGE) and the picture is the person's own upload or message, they are
+  also banned from the bot (utils/bans.py) for the owner to review. Someone
+  else's picture is refused and alerted with both ids, never banned.
 - A server may switch off refusing adult pictures outside NSFW channels
   (setting content_filter_images). The minors check and the site blocklist
   stay on.
@@ -341,13 +342,22 @@ def recent(storage_path: Path, limit: int = 200) -> list[dict[str, Any]]:
 
 _tasks: set[asyncio.Task] = set()  # DMs in flight (a task with no reference can be collected mid-way)
 
-async def handle_refusal(bot: Any, verdict: Verdict, *, guild_id: int | None, channel_id: int | None, user: Any, command: str) -> None:
+async def handle_refusal(bot: Any, verdict: Verdict, *, guild_id: int | None, channel_id: int | None, user: Any, command: str,
+                         own_picture: bool = True, source_user_id: int | None = None) -> None:
     """Log it (no media), alert the owner on minors-related or repeated
-    refusals, and ban the person when a minors-related hit is very sure."""
+    refusals, and ban the person when a minors-related hit is very sure.
+
+    Only the person's own picture (their upload, or a message of their own) can
+    get them banned. Anything else (someone else's post, an avatar, an emoji) is
+    refused, logged and alerted with both the person's id and `source_user_id`,
+    whoever posted it if that is known, and nobody is banned."""
     user_id = getattr(user, "id", None)
     owner_id = getattr(getattr(bot, "config", None), "owner_id", None)
     action = "refused"
-    if verdict.sure and user_id is not None and user_id != owner_id:
+    logged_command = command
+    if not own_picture:
+        logged_command = f"{command} (picture from user {source_user_id})" if source_user_id else f"{command} (not their own picture)"
+    if verdict.sure and own_picture and user_id is not None and user_id != owner_id:
         bans_cog = bot.get_cog("Bans") if hasattr(bot, "get_cog") else None
         if bans_cog is not None:
             try:
@@ -363,16 +373,23 @@ async def handle_refusal(bot: Any, verdict: Verdict, *, guild_id: int | None, ch
             except Exception:  # noqa: BLE001 - refused and alerted all the same
                 LOGGER.exception("Could not ban user %s after a content filter hit", user_id)
     try:
-        count = record(bot.storage_path, verdict, guild_id=guild_id, channel_id=channel_id, user_id=user_id, command=command, action=action)
+        count = record(bot.storage_path, verdict, guild_id=guild_id, channel_id=channel_id, user_id=user_id, command=logged_command, action=action)
+        if not own_picture and source_user_id is not None and source_user_id != user_id:  # the poster gets a row too
+            record(bot.storage_path, verdict, guild_id=guild_id, channel_id=channel_id, user_id=source_user_id,
+                   command=f"{command} (run by user {user_id})")
     except Exception:  # noqa: BLE001 - the refusal stands even if the log can't be written
         LOGGER.exception("Could not log a content filter refusal")
         count = 1
     where = f"server {guild_id}" if guild_id else "a DM or the user app"
     if verdict.minor:
+        outcome = "; user auto-banned" if action == "banned" else ""
+        if not own_picture:
+            source = f"posted by user {source_user_id}" if source_user_id else "not from a known poster"
+            outcome = f"; the picture was {source}, not theirs, so nobody was auto-banned" + ("" if not verdict.sure else " (both models very sure)")
         # an ERROR becomes an owner alert (utils/error_alerts.py)
         logging.getLogger("content_filter.minor").error(
             "Content filter: minors-related picture refused from user %s in %s (/%s, nsfw %.2f, age %.0f)%s",
-            user_id, where, command, verdict.nsfw, verdict.age or 0, "; user auto-banned" if action == "banned" else "")
+            user_id, where, command, verdict.nsfw, verdict.age or 0, outcome)
     elif count >= REPEAT_ALERT:
         logging.getLogger("content_filter.repeated").error(
             "Content filter: user %s was refused %s times in a day (latest in %s, /%s)", user_id, count, where, command)
