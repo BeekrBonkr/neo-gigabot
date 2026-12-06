@@ -216,3 +216,60 @@ def test_crosspost_rule_removes_every_copy_and_acts_once(storage, monkeypatch):
     assert post(10, 4, files=files) == ("crosspost", [True])                 # later copies go too
     assert len(list_warnings(storage, 1, 5)) == 1 and logged == ["⚠️ Automod Warning"]  # but one warning for the burst
     assert post(7, 5, "hi") == (None, []) and post(8, 6, "hi") == (None, []) and post(9, 7, "hi") == (None, [])  # chatter is left alone
+
+
+# ---------- "Let it through if" is asked before automod learns, flags or deletes anything ----------
+
+def _gated_cog(storage, monkeypatch):
+    from utils.automations import hooks
+
+    async def let_through(*args, **kwargs):
+        return False  # the server's "Let it through if" said yes: automod stands down
+
+    cog, _, _ = _cog(storage, monkeypatch)
+    monkeypatch.setattr(hooks, "gate", let_through)
+    update_guild_settings(storage, 1, {"automod_crosspost_action": "warn", "automod_crosspost_limit": 3})
+    return cog
+
+
+def _crosspost_poster(storage, cog):
+    """Three copies of one picture post in three channels (the crosspost rule)."""
+    removed = []
+
+    def channel(channel_id):
+        async def delete_copy(message_id):
+            removed.append((channel_id, message_id))
+        return SimpleNamespace(get_partial_message=lambda message_id: SimpleNamespace(delete=lambda: delete_copy(message_id)))
+
+    def post(channel_id, message_id):
+        message, deleted, _ = _message(storage, "", channel_id=channel_id)
+        message.id = message_id
+        message.attachments = [SimpleNamespace(filename="win.png", size=4000)]
+        message.guild.get_channel_or_thread = channel
+        return asyncio.run(cog.check(message)), deleted
+
+    return post, removed
+
+
+def test_automod_let_it_through_also_keeps_the_earlier_crosspost_copies(storage, monkeypatch):
+    cog = _gated_cog(storage, monkeypatch)
+    post, removed = _crosspost_poster(storage, cog)
+    post(7, 1), post(8, 2)
+    _, deleted = post(9, 3)
+    assert deleted == [] and removed == []
+
+
+def test_automod_let_it_through_does_not_flag_the_member_to_other_servers(storage, monkeypatch):
+    cog = _gated_cog(storage, monkeypatch)
+    learned, flagged = [], []
+
+    async def learn(message, source, settings=None):
+        learned.append(source)
+
+    async def flag(message, source):
+        flagged.append(source)
+
+    cog.learn_scam_post, cog.flag_scam_account = learn, flag
+    post, _ = _crosspost_poster(storage, cog)
+    post(7, 1), post(8, 2), post(9, 3)
+    assert learned == [] and flagged == []

@@ -113,26 +113,37 @@ class Automod(commands.Cog):
         scam_list = scamlinks.load(self.bot.storage_path) if rules.rule_action(settings, "scam") != "off" else None
         # the whole message: a forwarded message's text counts like typed text
         rule = rules.content_violation(self._whole(message)[0], mention_count, settings, scam_list)
-        if rule == "scam":
-            await self.learn_scam_post(message, "scam", settings)
         if rule is None and rules.rule_action(settings, "scampost") != "off" and await self._known_scam_post(message):
             rule = "scampost"
         if rule in ("scam", "scampost"):
+            # The server's "Let it through if" is asked first: a message it lets
+            # through is not learned, flagged to other servers or removed.
+            if not await self._let_through_asked(message, rule, rules.rule_action(settings, rule)):
+                return None
+            if rule == "scam":
+                await self.learn_scam_post(message, "scam", settings)
             await self.flag_scam_account(message, rule)
+            await self._enforce(message, rule, rules.rule_action(settings, rule), settings)
+            return rule
         if rule is None and not edited and rules.rule_action(settings, "crosspost") != "off":
             crosspost = self._crosspost(message, settings)
             if crosspost is not None:
+                # One warning or mute for the whole burst; later copies are only removed.
+                action = "delete" if crosspost.repeat else rules.rule_action(settings, "crosspost")
+                if not await self._let_through_asked(message, "crosspost", action):
+                    return None  # nor are its earlier copies deleted
                 await self.learn_scam_post(message, "crosspost", settings)
                 if not crosspost.repeat:
                     await self.flag_scam_account(message, "crosspost")
-                # One warning or mute for the whole burst; later copies are only removed.
-                await self._enforce(message, "crosspost", "delete" if crosspost.repeat else rules.rule_action(settings, "crosspost"), settings)
+                await self._enforce(message, "crosspost", action, settings)
                 await self._delete_copies(message.guild, crosspost.copies)
                 return "crosspost"
         if rule is None and not edited and rules.rule_action(settings, "spam") != "off":
             if self.spam.hit(message.guild.id, message.author.id, int(settings.get("automod_spam_limit", 6) or 6)):
                 rule = "spam"
         if rule is not None:
+            if not await self._let_through_asked(message, rule, rules.rule_action(settings, rule)):
+                return None
             await self._enforce(message, rule, rules.rule_action(settings, rule), settings)
         return rule
 
@@ -284,12 +295,17 @@ class Automod(commands.Cog):
             except discord.HTTPException:
                 pass  # already gone, or the bot can't delete there
 
+    async def _let_through_asked(self, message: discord.Message, rule: str, action: str) -> bool:
+        """Ask the server's "Let it through if" (module nodes) about a rule that
+        fired, before anything is done: True to act, False to let it through."""
+        values = {"automod.rule": rules.RULE_LABELS[rule], "automod.action": action}
+        return await hooks.gate(self.bot, message.guild, "automod", member=message.author, channel=message.channel, message=message, values=values)
+
     async def _enforce(self, message: discord.Message, rule: str, action: str, settings: dict) -> None:
+        """Act on a rule that fired (the gate was already asked, see _let_through_asked)."""
         guild, member = message.guild, message.author
         label = rules.RULE_LABELS[rule]
         values = {"automod.rule": label, "automod.action": action}
-        if not await hooks.gate(self.bot, guild, "automod", member=member, channel=message.channel, message=message, values=values):
-            return  # the server's "let it through if" said so (module nodes)
         await self._act(message, rule, action, settings, label)
         hooks.after(self.bot, guild, "automod", member=member, channel=message.channel, values=values)
 
