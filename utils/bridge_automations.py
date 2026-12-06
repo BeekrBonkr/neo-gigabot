@@ -301,7 +301,8 @@ class AutomationRoutes:
             if unconfirmed:
                 raise self.Error(409, f"Confirm this first: {unconfirmed[0]}", field="confirm")
             # the server's first published automation (a draft or not) sets the module up (audit 3 UX-59)
-            first = not any(entry["published"] for entry in store.list_for_guild(self.storage, guild.id))
+            # (module customizations aren't automations, so they don't count: audit 4 UX-81)
+            first = not any(entry["published"] and not entry["builtin"] for entry in store.list_for_guild(self.storage, guild.id))
             before = store.get(self.storage, guild.id, automation_id) if automation_id else None
             try:
                 saved = store.save(self.storage, guild.id, body.get("name"), rule, member.id, automation_id,

@@ -117,3 +117,20 @@ def test_the_plain_automation_routes_refuse_a_module_spot(storage):
         assert store.list_for_guild(w.storage, GUILD) == []
 
     run(storage, scenario)
+
+
+def test_the_first_automation_switches_the_module_on_after_a_customization(storage):
+    from test_automations_bridge import WELCOME
+    from utils.settings import get_guild_settings
+
+    store.save(storage, GUILD, builtins.addon_name("welcome", "after"),
+               {"v": 2, "trigger": {"type": builtins.socket_trigger("welcome", "after"), "options": {}},
+                "nodes": [{"id": "s1", "type": "send_message", "options": {"channel": "10", "content": "hi"}}],
+                "links": [{"from": "trigger", "port": "next", "to": "s1", "toPort": "in"}]}, MANAGER)
+
+    async def scenario(w, call):
+        status, reply = await call("POST", f"/v1/guilds/{GUILD}/automations", user=MANAGER, action="save", name="Welcome", rule=WELCOME)
+        assert status == 200, reply
+        assert get_guild_settings(w.storage, GUILD)["automations_enabled"] is True
+
+    run(storage, scenario)
