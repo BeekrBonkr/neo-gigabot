@@ -148,3 +148,22 @@ def test_the_bot_moved_into_an_empty_channel_leaves(storage) -> None:
 
     assert "disconnect" in asyncio.run(go(False))  # a livestream would otherwise play there forever
     assert asyncio.run(go(True)) == []
+
+
+def test_a_flaky_livestream_is_not_picked_up_forever(monkeypatch) -> None:
+    monkeypatch.setattr(music_module, "LIVE_REPLAY_MIN_SECONDS", 0)
+    monkeypatch.setattr(music_module, "MAX_LIVE_DROPS", 3)
+    h = _run([0] * 10, [_live(), _track("next")])  # each play stops after a moment, well short of steady
+    # the first play and three pickups, then it is dropped and the queue moves on
+    assert len(h.voice.played) == 5 and h.create_source_calls[1:4] == [None, None, None]
+
+
+def test_steady_play_starts_the_drop_count_again() -> None:
+    track = _live()
+    for _ in range(music_module.MAX_LIVE_DROPS):
+        assert music_module.Music._live_keeps_going(track, 61)
+    assert music_module.Music._live_keeps_going(track, music_module.LIVE_STEADY_SECONDS)
+    assert track.live_drops == 0
+    for _ in range(music_module.MAX_LIVE_DROPS):
+        assert music_module.Music._live_keeps_going(track, 61)
+    assert not music_module.Music._live_keeps_going(track, 61)

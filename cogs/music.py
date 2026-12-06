@@ -83,6 +83,11 @@ PLAYBACK_FAST_FAIL_SECONDS = 2.0
 # (its link ran out); one that stops sooner is treated as over, so a stream that
 # keeps dropping can't spin the player.
 LIVE_REPLAY_MIN_SECONDS = 60
+# A livestream picked up again after playing less than LIVE_STEADY_SECONDS counts as a
+# drop; after MAX_LIVE_DROPS in a row it is skipped instead of re-fetched about once a
+# minute forever. A stretch of steady play starts the count again.
+LIVE_STEADY_SECONDS = 600
+MAX_LIVE_DROPS = 5
 MAX_PLAYBACK_ATTEMPTS = 2
 
 # Direct-URL playback is restricted to these hosts (and their subdomains). Anything
@@ -250,6 +255,8 @@ class Track:
     is_live: bool = False
     # Set when the player picks a livestream up again: not announced as a new song.
     picked_up: bool = False
+    # Pickups in a row that followed a short play (see MAX_LIVE_DROPS); kept across pickups.
+    live_drops: int = 0
     # Age-restricted where it comes from (yt-dlp's age_limit 18). Plays only where
     # both the place it was asked for in and the voice channel are NSFW
     # (utils/content_filter.py). requested_in_nsfw None means it came from no
@@ -1077,6 +1084,16 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
         if track.is_live and guild_id is not None and not music_allows_live(self.bot.storage_path, guild_id):
             raise RuntimeError("That's a livestream, and this server doesn't allow livestreams.")
 
+    @staticmethod
+    def _live_keeps_going(track: Track, played: float) -> bool:
+        """Whether a livestream that stopped is worth picking up again: not when it
+        has dropped after a short play MAX_LIVE_DROPS times in a row."""
+        track.live_drops = 0 if played >= LIVE_STEADY_SECONDS else track.live_drops + 1
+        if track.live_drops > MAX_LIVE_DROPS:
+            LOGGER.warning("Livestream %s kept dropping; not picking it up again", track.webpage_url)
+            return False
+        return True
+
     def live_refusal(self, track: Track, guild_id: int) -> str | None:
         """Why a track can't play here because it is a livestream, or None. The player
         asks this too: most routes (saved playlists, autoplay, automations, the web
@@ -1738,6 +1755,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
                     and finished_track.is_live
                     and not state.skip_requested
                     and time.monotonic() - started_at >= LIVE_REPLAY_MIN_SECONDS
+                    and self._live_keeps_going(finished_track, time.monotonic() - started_at)
                 ):
                     # A livestream doesn't end: ffmpeg stops when YouTube's link
                     # runs out (after a few hours). Play it again with a fresh
