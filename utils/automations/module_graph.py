@@ -62,13 +62,19 @@ def chain(key: str) -> list[tuple[str, str]]:
     return out
 
 
+def _events_text(spec: dict[str, Any]) -> str:
+    """What the module listens for, as its when node's description (no "Starts on:" prefix, owner B-02)."""
+    text = "; ".join(spec["events"])
+    return (text[:1].upper() + text[1:] + ".") if text else ""
+
+
 def node_types() -> dict[str, dict[str, Any]]:
     """The locked nodes, for the editor's catalog (catalog["nodes"])."""
     out = {}
     for key, spec in builtins.BUILTINS.items():
         out[event_type(key)] = {
             "kind": "event", "category": "Events", "group": "Modules", "label": f"{spec['name']} module",
-            "help": "Starts on: " + "; ".join(spec["events"]) + ".", "fields": [], "inputs": [], "outputs": [], "variadic": False,
+            "help": _events_text(spec), "fields": [], "inputs": [], "outputs": [], "variadic": False,
             "weight": 0, "hidden": True, "locked": True, "module": key,
         }
         for block in spec["blocks"]:
@@ -84,7 +90,7 @@ def triggers() -> dict[str, dict[str, Any]]:
     """The module events, for catalog["triggers"] (the builder looks the event
     up there). Never in model.TRIGGERS: no rule can be saved with one."""
     return {event_type(key): {"label": f"{spec['name']} module", "group": "Modules", "provides": [], "fields": [], "hidden": True,
-                              "help": "Starts on: " + "; ".join(spec["events"]) + ".", "module": key}
+                              "help": _events_text(spec), "module": key}
             for key, spec in builtins.BUILTINS.items()}
 
 
