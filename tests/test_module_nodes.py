@@ -184,6 +184,20 @@ def test_a_gate_counts_in_the_servers_budgets(storage, monkeypatch):
     assert asyncio.run(run.gate(event(GATE, member_is_bot=False))) is True
 
 
+def test_a_gate_whose_saver_is_gone_lets_the_module_act(storage):
+    """Audit 4 F-162: the saver's rights and the event's channel are checked, as for After spots."""
+    store.save(storage, 1, builtins.addon_name("welcome", "gate"), gate_rule(is_bot=True), 7)
+    run = engine(storage)
+    run.executor.editor_problem = lambda automation, ev: "The person who last saved it is no longer in the server."
+    assert asyncio.run(run.gate(event(GATE, member_is_bot=False))) is True
+    run.executor.editor_problem = lambda automation, ev: None
+    run.executor.event_unseen = lambda automation, ev: "The person who last saved it can't see that channel."
+    assert asyncio.run(run.gate(event(GATE, member_is_bot=False))) is True
+    assert store.runs(storage, 1, store.customizations(storage, 1)[GATE]["id"]) == []  # nothing about the channel leaks into the log
+    del run.executor.event_unseen
+    assert asyncio.run(run.gate(event(GATE, member_is_bot=False))) is False
+
+
 def test_an_after_spot_runs_its_blocks(storage):
     run = engine(storage)
     store.save(storage, 1, builtins.addon_name("welcome", "after"), after_rule(), 7)

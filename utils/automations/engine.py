@@ -487,7 +487,13 @@ class Engine:
     def _gate(self, automation: dict[str, Any], event: Event, mode: str) -> bool:
         """The gate itself. It runs while the module waits, so it has a tight
         budget of its own (watch_busy) and counts in the server's budgets (audit 4 F-161).
-        Only a decision to stand down is logged."""
+        A saver who may not build any more, or can't see the event's channel,
+        decides nothing and nothing is logged (audit 4 F-162). Only a decision
+        to stand down is logged."""
+        if self.executor.editor_problem(automation, event):
+            return True
+        if hasattr(self.executor, "event_unseen") and self.executor.event_unseen(automation, event):
+            return True
         if self.limits.guild_busy(event.guild_id) or not self.limits.conditions_allowed(event.guild_id):
             return True
         self.load_values(automation, event)
