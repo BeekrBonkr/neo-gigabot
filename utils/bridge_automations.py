@@ -125,6 +125,9 @@ class AutomationRoutes:
         guild = self._guild(request)
         body = await self._json(request)
         member = self._builder(guild, self._user_id(request, str(body.get("user_id", ""))))
+        if not access.modules_access(self.storage, guild, member)["manage"]:
+            # a spot can make a safety or logging module stand down, so it needs what switching the module off needs (audit 4 F-150)
+            raise self.Error(403, "Changing a module's nodes needs the permission this server chose for changing modules on the website.")
         key = request.match_info["key"]
         if key not in builtins.BUILTINS:
             raise self.Error(404, "That module has no node view yet.")

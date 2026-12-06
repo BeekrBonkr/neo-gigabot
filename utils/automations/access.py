@@ -70,6 +70,16 @@ def may_build(storage_path, guild: Any, member: Any) -> bool:
     return bool(access["modules"]["manage"])
 
 
+def modules_access(storage_path, guild: Any, member: Any) -> dict[str, bool]:
+    """The website's Modules area for this person: {"view": ..., "manage": ...}.
+    A module's nodes (its spots, and its settings shown beside them) follow
+    it, not the Manage Server that building automations needs (audit 4 F-150, F-151)."""
+    if member is None:
+        return {"view": False, "manage": False}
+    access = site_access.access_for(member.guild_permissions, get_guild_settings(storage_path, guild.id), is_owner=guild.owner_id == member.id)
+    return dict(access["modules"])
+
+
 def editor_problems(guild: Any, member: Any, rule: dict[str, Any]) -> list[str]:
     """What this person may not have the rule do, as sentences."""
     problems = []

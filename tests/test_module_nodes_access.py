@@ -1,0 +1,68 @@
+"""Who may see and change a module's nodes through the bridge (audit 4):
+changing them follows the website's Modules area, not Manage Server."""
+
+from __future__ import annotations
+
+import asyncio
+
+from aiohttp.test_utils import TestClient, TestServer
+
+from test_automations_bridge import ADMIN, AUTH, GUILD, MANAGER, world
+from utils.automations import builtins, store
+from utils.settings import update_guild_settings
+
+
+def gate(key, is_bot=False):
+    """A gate whose conditions say yes for every human (is_bot == False)."""
+    return {"v": 2, "trigger": {"type": builtins.socket_trigger(key, "gate"), "options": {}},
+            "nodes": [{"id": "c1", "type": "is_bot", "options": {"value": is_bot}}],
+            "links": [{"from": "c1", "port": "out", "to": "trigger", "toPort": "only_if"}]}
+
+
+def run(storage, scenario):
+    w = world(storage)
+
+    async def go():
+        async with TestClient(TestServer(w.cog.build_app())) as client:
+            async def call(method, path, user=ADMIN, headers=AUTH, **body):
+                kwargs = {"headers": headers}
+                if method == "GET":
+                    kwargs["params"] = {"user_id": str(user)}
+                else:
+                    kwargs["json"] = {"user_id": str(user), **body}
+                response = await client.request(method, path, **kwargs)
+                try:
+                    data = await response.json()
+                except Exception:  # noqa: BLE001
+                    data = None
+                return response.status, data
+
+            await scenario(w, call)
+
+    asyncio.run(go())
+
+
+def test_a_member_who_cant_manage_modules_cant_make_safety_modules_stand_down(storage):
+    async def scenario(w, call):
+        # MANAGER has Manage Server but not Administrator; the server never opened Modules to anyone else,
+        # so MANAGER can't switch automod or the activity log off on the website.
+        for key in ("automod", "antiraid", "logging", "modlog"):
+            status, reply = await call("POST", f"/v1/guilds/{GUILD}/module-nodes/{key}", user=MANAGER,
+                                       action="publish", spots={"gate": {"rule": gate(key)}})
+            assert status == 403, (key, status, reply)
+            assert "automation" not in reply["error"].lower()
+        assert store.customizations(w.storage, GUILD) == {}
+
+    run(storage, scenario)
+
+
+def test_opening_modules_to_manage_server_lets_them_change_a_modules_nodes(storage):
+    update_guild_settings(storage, GUILD, {"access_modules_manage": "manage_guild"})
+
+    async def scenario(w, call):
+        status, reply = await call("POST", f"/v1/guilds/{GUILD}/module-nodes/automod", user=MANAGER,
+                                   action="publish", spots={"gate": {"rule": gate("automod")}})
+        assert status == 200, reply
+        assert builtins.socket_trigger("automod", "gate") in store.customizations(w.storage, GUILD)
+
+    run(storage, scenario)
