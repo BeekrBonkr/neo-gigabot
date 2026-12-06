@@ -508,6 +508,15 @@ def _math_variables(text: str) -> list[tuple[str, str]]:
             for part in _MATH_PART.finditer(text) for found in _MATH_NAME.finditer(part.group(1))]
 
 
+def _rule_text(rule: dict[str, Any]) -> str:
+    """The rule as text for finding {var.x} in it, sticky notes left out: a note
+    that mentions a variable doesn't use it (audit 4 F-184)."""
+    nodes = rule.get("nodes") if isinstance(rule, dict) else None
+    if isinstance(nodes, list):
+        rule = {**rule, "nodes": [n for n in nodes if not (isinstance(n, dict) and n.get("type") == "comment")]}
+    return json.dumps(rule)
+
+
 def variable_uses(rule: dict[str, Any]) -> dict[str, str]:
     """Global and per-member variables a rule uses: name -> scope (server or member)."""
     found: dict[str, str] = {}
@@ -515,7 +524,7 @@ def variable_uses(rule: dict[str, Any]) -> dict[str, str]:
         options = node.get("options") or {}
         if node.get("type") in VARIABLE_NODES and isinstance(options.get("name"), str) and options["name"] and options.get("scope", "server") in ("server", "member"):
             found.setdefault(options["name"], options.get("scope", "server"))
-    text = json.dumps(rule)
+    text = _rule_text(rule)
     for prefix, scope in (("{member.var.", "member"), ("{var.", "server")):
         start = 0
         while (at := text.find(prefix, start)) != -1:
@@ -535,7 +544,7 @@ def variable_names(rule: dict[str, Any]) -> set[str]:
     for node in [*model.blocks(rule), *model.reporters(rule)]:
         if node.get("type") in VARIABLE_NODES and isinstance((node.get("options") or {}).get("name"), str) and node["options"]["name"]:
             names.add(node["options"]["name"])
-    text = json.dumps(rule)
+    text = _rule_text(rule)
     for prefix in ("{var.", "{member.var."):
         start = 0
         while (found := text.find(prefix, start)) != -1:

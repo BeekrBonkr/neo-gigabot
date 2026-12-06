@@ -182,3 +182,14 @@ def test_sums_name_their_variables_with_the_right_scope():
     assert store.variable_uses(text) == {"a": "server", "b": "member", "c": "server"}
     assert {"a", "b", "c"} <= store.variable_names(text)
 
+
+def test_a_sticky_note_does_not_count_as_using_a_variable(storage):
+    """A note that mentions {var.x} neither declares it nor keeps it from being deleted (audit 4 F-184)."""
+    store.define_variable(storage, 1, "score", "server", "number", "0", 5)
+    note = {"id": "n", "type": "comment", "options": {"text": "Old version used {var.score}; this one doesn't."}}
+    hello = g([note, {"id": "s", **send("hi")}], [flow("trigger", "s")])
+    assert store.variable_uses(hello) == {} and store.variable_names(hello) == set()
+    store.save(storage, 1, "Hello", hello, 5)
+    store.delete_variable(storage, 1, "score")
+    assert store.variable_defs(storage, 1) == []
+
