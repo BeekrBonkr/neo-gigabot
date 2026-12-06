@@ -136,3 +136,38 @@ def test_a_picture_with_no_known_poster_never_bans(storage, monkeypatch):
 
     asyncio.run(go())
     assert bot.banned == [] and content_filter.recent(storage)[0]["command"] == "deepfry (not their own picture)"
+
+
+# ---------- pictures that aren't the person's own upload: screened, refuse-only ----------
+
+def _harness(storage, monkeypatch):
+    from tests.test_image_commands import Harness
+
+    harness = Harness()
+    fake = FakeBot(storage)
+    harness.bot.storage_path, harness.bot.config, harness.bot.get_cog = storage, fake.config, fake.get_cog
+    _sure(monkeypatch)
+    harness.interaction = NS(guild=None, guild_id=None, user=NS(id=INVOKER), channel=None, command=NS(qualified_name="quote"))
+    return harness, fake
+
+
+def test_quote_avatars_and_emoji_are_screened_but_never_ban(storage, monkeypatch):
+    from tests.test_image_commands import FakeAvatar, images_cog
+
+    harness, fake = _harness(storage, monkeypatch)
+    cog = images_cog(harness)
+    message = NS(content="hello", guild=None, author=NS(id=POSTER, display_name="Ana", display_avatar=FakeAvatar()))
+    with pytest.raises(ContentRefused):
+        asyncio.run(cog.build_quote_image(message, "portrait", harness.interaction))
+    assert fake.banned == [] and content_filter.recent(storage)[0]["user_id"] == INVOKER
+
+
+def test_rtx_avatars_are_screened_but_never_ban(storage, monkeypatch):
+    from cogs.image_memes import ImageMemes
+    from tests.test_image_commands import FakeAvatar
+
+    harness, fake = _harness(storage, monkeypatch)
+    harness.interaction.command = NS(qualified_name="memegen rtx")
+    avatar = NS(id=POSTER, display_avatar=FakeAvatar(), display_name="Ana")
+    assert harness.run(ImageMemes, "rtx", off_user=avatar, on_user=avatar) is None
+    assert harness.errors[-1][1] == content_filter.REFUSAL and fake.banned == []

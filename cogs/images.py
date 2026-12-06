@@ -558,8 +558,12 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
         """The style called `key`, or a random one for None, "random" or a name not known."""
         return quote_styles.STYLES.get(key or "") or random.choice(list(quote_styles.STYLES.values()))
 
-    async def build_quote_image(self, message: discord.Message, style: quote_styles.Style | str | None = None) -> tuple[bytes, str]:
-        """The quote image (or GIF) of a message, in `style` (a random one when not given)."""
+    async def build_quote_image(self, message: discord.Message, style: quote_styles.Style | str | None = None,
+                                interaction: discord.Interaction | None = None) -> tuple[bytes, str]:
+        """The quote image (or GIF) of a message, in `style` (a random one when not given).
+        With `interaction`, the avatar and custom emoji go through the content filter
+        first: refused if they must be, never an automatic ban (they aren't the
+        person's own upload)."""
         raw = (message.content or "").strip()
         if not raw:
             raise ValueError("That message does not have any text to quote.")
@@ -577,6 +581,13 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
 
         author = message.author
         avatar_bytes = await author.display_avatar.replace(size=1024).read()
+        if interaction is not None:
+            tools = self.bot.image_tools
+            await tools.screen(interaction, avatar_bytes)
+            for emoji in content.images.values():
+                out = io.BytesIO()
+                emoji.save(out, "PNG")
+                await tools.screen(interaction, out.getvalue())
         color = getattr(author, "color", None)  # a member's top colored role; plain users have none
         guild = message.guild
         quote = quote_styles.Quote(
@@ -606,7 +617,7 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
                 message = await tools.fetch_message_from_link(interaction, message)
             if style.animated:
                 await tools.note_heavy_command(interaction, "quote_gif")
-            data, filename = await self.build_quote_image(message, style)
+            data, filename = await self.build_quote_image(message, style, interaction)
             await tools.send_processed_file(
                 interaction,
                 data=data,
