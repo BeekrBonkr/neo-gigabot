@@ -831,6 +831,9 @@ async def _flow_run(engine: Engine, step, automation, event, results, dry, rest,
     if target is None:
         results.append({"type": "run_automation", "label": label, "ok": False, "result": "That automation doesn't exist any more."})
         raise StepError("missing")
+    if target.get("builtin"):  # a module's customization runs with its module, never on a call (audit 4 F-152)
+        results.append({"type": "run_automation", "label": label, "ok": False, "result": "A module's nodes can't be called."})
+        raise StepError("refused")
     if dry:
         results.append({"type": "run_automation", "label": label, "ok": True, "result": f"Would run {target['name']} (its own conditions apply)"})
         return

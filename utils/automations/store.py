@@ -265,6 +265,16 @@ def _place_checks(connection, guild_id: int, automation_id: int | None, socket: 
         raise AutomationError("A module customization stays in its spot, and an automation can't start on a module's spot.")
 
 
+def _call_checks(connection, guild_id: int, rule: dict[str, Any]) -> None:
+    """Call automation calls automations only: a module's customization runs
+    with its module and outside the cap, so it can't be called (audit 4 F-152)."""
+    targets = {str((step.get("options") or {}).get("automation") or "") for step in model.blocks(rule) if step.get("type") == "run_automation"}
+    for target in sorted(t for t in targets if t.isdigit()):
+        row = connection.execute("SELECT builtin FROM automations WHERE id = ? AND guild_id = ?", (int(target), int(guild_id))).fetchone()
+        if row is not None and row["builtin"]:
+            raise AutomationError("Call automation: choose an automation. A module's nodes can't be called.")
+
+
 def customizations(storage_path: Path, guild_id: int) -> dict[str, dict[str, Any]]:
     """socket trigger -> that spot's customization, for one server."""
     return {entry["builtin"]: entry for entry in list_for_guild(storage_path, guild_id) if entry["builtin"]}
@@ -310,6 +320,7 @@ def _save_locked(storage_path: Path, guild_id: int, name: str, cleaned: dict[str
         socket = socket_for(cleaned)
         if not (bypass_limit and automation_id is None and not socket):
             _place_checks(connection, guild_id, automation_id, socket)
+        _call_checks(connection, guild_id, cleaned)
         if automation_id is None:
             cursor = connection.execute(
                 "INSERT INTO automations (guild_id, name, enabled, rule, schema_version, created_by, updated_by, limit_exempt, created_at, updated_at, published, builtin)"

@@ -197,3 +197,36 @@ def test_every_layout_is_whole_and_its_spots_are_wired_into_the_module():
             if socket["kind"] == "after":
                 pattern = rf'hooks\.after\([^\n]*?"{key}"' + ("" if socket_id == "after" else rf', "{socket_id}"')
                 assert re.search(pattern, code), f"{key}: nothing runs {socket_id}"
+
+
+# ---------- Call automation and module customizations (audit 4) ----------
+
+def _v2(trigger, nodes, links):
+    return {"v": 2, "trigger": {"type": trigger, "options": {}}, "nodes": nodes, "links": links}
+
+
+def _after_text(text):
+    return _v2(AFTER, [{"id": "s1", "type": "send_message", "options": {"channel": "70", "content": text}}],
+               [{"from": "trigger", "port": "next", "to": "s1", "toPort": "in"}])
+
+
+def _call_rule(trigger, target_id):
+    return _v2(trigger, [{"id": "r1", "type": "run_automation", "options": {"automation": str(target_id)}}],
+               [{"from": "trigger", "port": "next", "to": "r1", "toPort": "in"}])
+
+
+def test_call_automation_cannot_target_a_customization(storage):
+    spot = store.save(storage, 1, builtins.addon_name("welcome", "after"), _after_text("from the spot"), 7)
+    with pytest.raises((store.AutomationError, model.RuleError)):
+        store.save(storage, 1, "Caller", _call_rule("member_join", spot["id"]), 7)
+
+
+def test_a_call_to_a_customization_stored_before_the_check_is_refused_when_it_runs(storage):
+    spot = store.save(storage, 1, builtins.addon_name("welcome", "after"), _after_text("from the spot"), 7)
+    caller = store.save(storage, 1, "Caller", _call_rule("member_join", 999), 7)
+    with connect(storage) as connection:  # saved before the save-time check existed
+        connection.execute("UPDATE automations SET rule = ? WHERE id = ?", (json.dumps(_call_rule("member_join", spot["id"])), caller["id"]))
+    store.clear_cache()
+    run = engine(storage)
+    outcome = asyncio.run(run.run(store.get(storage, 1, caller["id"]), event("member_join")))
+    assert "send_message" not in run.executor.done and outcome["status"] != "ok"
