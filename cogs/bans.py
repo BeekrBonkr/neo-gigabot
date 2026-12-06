@@ -45,6 +45,14 @@ class Bans(commands.Cog):
         self.bot = bot
         self._original_parser = None
         self._leaving: set[int] = set()
+        self._tasks: set[asyncio.Task] = set()  # a task with no reference can be collected mid-way
+
+    def _start(self, coroutine: Any) -> asyncio.Task:
+        """Run in the background, keeping a reference until it is done."""
+        task = asyncio.create_task(coroutine)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
 
     # ---------- the interaction gate ----------
 
@@ -97,10 +105,10 @@ class Bans(commands.Cog):
             return
         kind, found = refusal
         if guild_id is not None and kind == "server" and self.bot.get_guild(guild_id) is not None:
-            asyncio.create_task(self.leave(self.bot.get_guild(guild_id), found))
+            self._start(self.leave(self.bot.get_guild(guild_id), found))
         if data.get("type") == 4:  # autocomplete: nothing to say
             return
-        asyncio.create_task(self._refuse(data, kind))
+        self._start(self._refuse(data, kind))
 
     async def _refuse(self, data: dict[str, Any], kind: str) -> None:
         try:
@@ -208,7 +216,7 @@ class Bans(commands.Cog):
             name = str(user) if user else ""
         found = bans.ban(self.bot.storage_path, kind, target_id, reason=reason, name=name, created_by=created_by,
                          source=source, protected=self.protected())
-        asyncio.create_task(self.enforce())
+        self._start(self.enforce())
         LOGGER.info("Banned %s %s (%s): %s", kind, found["target_id"], source, found["reason"])
         return found
 

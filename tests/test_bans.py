@@ -298,3 +298,15 @@ def test_lifting_a_banned_owners_ban_starts_the_grace_period_of_their_servers(st
     assert set(departures.departed(storage)) == {SERVER}  # the other is still banned on its own
     bans.lift(storage, "server", OTHER_SERVER)
     assert set(departures.departed(storage)) == {SERVER, OTHER_SERVER}
+
+
+def test_background_work_is_kept_until_it_is_done(storage):
+    async def go():
+        target = Guild(SERVER, GOOD)
+        cog = make_cog(storage, [target])
+        cog.ban_and_enforce("server", str(SERVER), reason="Abuse")
+        assert len(cog._tasks) == 1  # held while it runs, so it can't be collected mid-way
+        await asyncio.sleep(0.01)
+        assert target.left and cog._tasks == set()
+
+    asyncio.run(go())
