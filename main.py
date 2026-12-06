@@ -12,7 +12,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from utils import error_alerts, user_app
+from utils import discord_patches, error_alerts, user_app
 from utils.automations import hooks as automation_hooks
 from utils.command_log import record_command
 from utils.config import load_config
@@ -97,6 +97,9 @@ def invalid_value_message(error: app_commands.TransformerError) -> str:
     if expected:
         return f"`{value}` is not {expected}." if value else f"One value should have been {expected}."
     return "One of the values you entered was invalid."
+
+
+discord_patches.apply()  # see utils/discord_patches.py: long-window buckets refused requests that still had room
 
 
 class GigaBot(commands.Bot):
