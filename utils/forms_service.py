@@ -32,6 +32,7 @@ from utils.modules import module_enabled
 from utils.numbers import is_digits
 from utils.settings import get_guild_settings, get_mod_log_channel_id
 from utils.website import site_link, site_url
+from utils.test_bots import is_bot
 
 log = logging.getLogger(__name__)
 
@@ -945,7 +946,7 @@ class FormsService:
         is waiting on them. Anyone else (and bots) change nothing, and a solved
         ticket stays solved. Returns the new status, if it changed."""
         guild, channel = getattr(message, "guild", None), message.channel
-        if guild is None or message.author.bot or channel.id not in self.desk.channels:
+        if guild is None or is_bot(message.author) or channel.id not in self.desk.channels:
             return None
         response = forms.ticket_in(self.storage, channel.id)
         form = self.get(guild.id, response["form_id"]) if response is not None else None

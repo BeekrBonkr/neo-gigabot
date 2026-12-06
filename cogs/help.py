@@ -17,6 +17,7 @@ from utils.modules import disabled_module_for
 from utils.settings import blocking_entry, get_guild_settings
 from utils.user_app import home_guild
 from utils.website import site_link, site_url
+from utils.test_bots import is_bot
 
 HELP_COLOR = discord.Color.blurple()
 HELP_VIEW_TIMEOUT_SECONDS = 180.0
@@ -449,7 +450,7 @@ class Help(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
-        if message.author.bot or self.bot.user is None:
+        if is_bot(message.author) or self.bot.user is None:
             return
 
         # Only a *bare* mention (nothing else typed) triggers help - mentioning the

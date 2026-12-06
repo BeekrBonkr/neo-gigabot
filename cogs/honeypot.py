@@ -11,6 +11,7 @@ from utils.numbers import is_digits
 from utils import honeypot as store
 from utils.modules import enabled_in
 from utils.settings import get_guild_settings, update_guild_settings
+from utils.test_bots import is_bot
 
 LOGGER = logging.getLogger(__name__)
 ACTIONS = {
@@ -60,7 +61,7 @@ class Honeypot(commands.Cog):
         if not enabled_in(settings, "honeypot") or not is_digits(raw) or message.channel.id != int(raw):
             return False
         author = message.author
-        if not isinstance(author, discord.Member) or author.bot:
+        if not isinstance(author, discord.Member) or is_bot(author):
             return False  # other bots are added by admins on purpose; webhooks aren't members at all
         if author.id == message.guild.owner_id:
             return False

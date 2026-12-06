@@ -29,6 +29,7 @@ from utils.automations.variables import ago, render
 from utils.modules import module_enabled
 from utils.settings import get_guild_settings, get_logging_channel_id, get_mod_log_channel_id, update_guild_settings
 from utils.website import site_link
+from utils.test_bots import is_bot
 
 LOGGER = logging.getLogger(__name__)
 MODULE = "automations"
@@ -1465,7 +1466,7 @@ class Automations(commands.Cog):
                 and (builtins.is_socket(kind) or module_enabled(self.bot.storage_path, guild.id, MODULE)))
 
     def _by_bot(self, user: Any) -> bool:
-        return bool(getattr(user, "bot", False))
+        return is_bot(user)
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:

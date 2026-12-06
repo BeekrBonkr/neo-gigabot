@@ -20,6 +20,7 @@ from discord.ext import commands
 from utils.automations import hooks
 from utils.modules import enabled_in
 from utils.settings import blocking_entry, get_guild_settings
+from utils.test_bots import is_bot
 
 LOGGER = logging.getLogger(__name__)
 
@@ -1325,7 +1326,7 @@ class Fun(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message_delete(self, message: discord.Message) -> None:
-        if message.author.bot or message.guild is None:
+        if is_bot(message.author) or message.guild is None:
             return
         # A server that turned sniping off (the module, or the command) gets
         # nothing kept, and whatever was held for the channel is dropped.
@@ -1487,7 +1488,7 @@ class Fun(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
-        if message.author.bot or message.guild is None:
+        if is_bot(message.author) or message.guild is None:
             return
 
         game = self._hotpotato_games.get(message.channel.id)

@@ -18,6 +18,7 @@ from utils.durations import parse_duration
 from utils.modules import enabled_in
 from utils.settings import get_guild_settings, get_logging_channel_id, get_mod_log_channel_id
 from utils.warnings import add_warning, count_warnings
+from utils.test_bots import is_bot
 
 LOGGER = logging.getLogger(__name__)
 MAX_TIMEOUT = timedelta(days=28)
@@ -84,7 +85,7 @@ class Automod(commands.Cog):
     def _exempt(self, message: discord.Message, settings: dict) -> bool:
         """Bots, exempt roles and exempt channels are always left alone."""
         author = message.author
-        if not isinstance(author, discord.Member) or author.bot:
+        if not isinstance(author, discord.Member) or is_bot(author):
             return True
         exempt_roles = {int(r) for r in settings.get("automod_exempt_roles") or [] if is_digits(str(r))}
         if exempt_roles and any(role.id in exempt_roles for role in author.roles):
