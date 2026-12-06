@@ -19,6 +19,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from utils import bans
 from utils.db import connect, load_json, write_transaction
 
 MAX_FORMS_PER_GUILD = 20
@@ -908,12 +909,16 @@ def bot_returned(storage_path: Path, guild_id: int) -> None:
 
 def delete_departed(storage_path: Path, present: set[int]) -> list[int]:
     """Delete the forms and responses of servers the bot left more than
-    GRACE_DAYS ago and is still not in. Returns those servers' IDs."""
+    GRACE_DAYS ago and is still not in. A banned server keeps them (and its
+    note), like the rest of its data (utils/bans.py). Returns those servers' IDs."""
     ensure_tables(storage_path)
+    banned = {row["target_id"] for row in bans.all_bans(storage_path) if row["kind"] == "server"}  # read before the write lock
     gone = []
     with write_transaction(storage_path) as connection:
         for row in connection.execute("SELECT guild_id FROM form_departures WHERE left_at < datetime('now', ?)", (f"-{GRACE_DAYS} days",)).fetchall():
             guild_id = int(row["guild_id"])
+            if guild_id not in present and guild_id in banned:
+                continue
             if guild_id not in present:
                 connection.execute("DELETE FROM form_responses WHERE guild_id = ?", (guild_id,))
                 connection.execute("DELETE FROM form_withdrawals WHERE guild_id = ?", (guild_id,))

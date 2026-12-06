@@ -240,3 +240,27 @@ def test_a_content_filter_ban_is_told_neutrally_with_the_appeal(storage):
         assert await cog.notify_suspended(Closed()) is False
 
     asyncio.run(go())
+
+
+def _backdate(storage, table):
+    import sqlite3
+
+    with sqlite3.connect(storage / "settings.db") as connection:
+        connection.execute(f"UPDATE {table} SET left_at = datetime('now', '-40 days')")
+
+
+def test_a_banned_servers_forms_are_kept(storage):
+    from cogs.forms import Forms
+    from utils import forms
+
+    form = forms.create_form(storage, SERVER, BAD, title="Applications")
+    bans.ban(storage, "server", SERVER, reason="Raids")
+    cog = Forms.__new__(Forms)
+    cog.bot = NS(storage_path=storage)
+    asyncio.run(cog.on_guild_remove(NS(id=SERVER, owner_id=GOOD)))
+    forms.bot_left(storage, SERVER)  # noted before the ban, say
+    _backdate(storage, "form_departures")
+    assert forms.delete_departed(storage, present=set()) == []
+    assert forms.get_form(storage, SERVER, form["id"]) is not None
+    bans.lift(storage, "server", SERVER)  # lifted while the bot is still out: the note left counts down again
+    assert forms.delete_departed(storage, present=set()) == [SERVER]

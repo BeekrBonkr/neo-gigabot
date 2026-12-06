@@ -16,7 +16,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from utils import forms, site_access
+from utils import bans, forms, site_access
 from utils.forms import FormError
 from utils.forms_service import FormsService
 from utils.modules import module_enabled
@@ -338,6 +338,8 @@ class Forms(commands.Cog):
 
     @commands.Cog.listener()
     async def on_guild_remove(self, guild: discord.Guild) -> None:
+        if bans.server_ban(self.bot.storage_path, guild.id, getattr(guild, "owner_id", None)):
+            return  # left because of a ban: its forms are kept like the rest of its data (cogs/upkeep.py)
         forms.bot_left(self.bot.storage_path, guild.id)
 
     @commands.Cog.listener()
