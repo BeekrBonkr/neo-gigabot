@@ -786,9 +786,12 @@ class ImageToolkit:
         except Exception as exc:
             await self.send_error(interaction, f"{title} Failed", self.user_error_message(exc))
 
-    async def screen(self, interaction: discord.Interaction, data: bytes, *, source_user_id: int | None = None) -> None:
+    async def screen(self, interaction: discord.Interaction, data: bytes, *, source_user_id: int | None = None,
+                     avatar: bool = False) -> None:
         """Refuse a sexual picture outside an NSFW place, and anything minors-related
-        anywhere (utils/content_filter.py). Raises ContentRefused. `source_user_id`
+        anywhere (utils/content_filter.py). Raises ContentRefused. A profile picture
+        (`avatar`) skips the adult check, which flagged ordinary ones, and keeps the
+        minors check: Discord already moderates avatars. `source_user_id`
         is whoever posted the picture; only when that is the person who ran the
         command can a very sure hit ban them (an avatar, someone else's post or an
         unknown source is refused and alerted, never banned)."""
@@ -798,7 +801,7 @@ class ImageToolkit:
             return  # logged once by models_ready: pictures pass until the models are downloaded
         guild_id = getattr(interaction, "guild_id", None) or getattr(getattr(interaction, "guild", None), "id", None)
         channel = getattr(interaction, "channel", None)
-        adult_allowed = content_filter.channel_allows_adult(channel)
+        adult_allowed = avatar or content_filter.channel_allows_adult(channel)
         classifier_on = guild_id is None or content_filter_images_on(self.bot.storage_path, guild_id)
         verdict = await self.run_cpu_bound(
             lambda: content_filter.check_picture(data, adult_allowed=adult_allowed, classifier_on=classifier_on))

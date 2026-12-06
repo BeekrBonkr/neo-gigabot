@@ -563,7 +563,7 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
         """The quote image (or GIF) of a message, in `style` (a random one when not given).
         With `interaction`, the avatar and custom emoji go through the content filter
         first: refused if they must be, never an automatic ban (they aren't the
-        person's own upload)."""
+        person's own upload). The avatar gets only the minors check."""
         raw = (message.content or "").strip()
         if not raw:
             raise ValueError("That message does not have any text to quote.")
@@ -583,7 +583,7 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
         avatar_bytes = await author.display_avatar.replace(size=1024).read()
         if interaction is not None:
             tools = self.bot.image_tools
-            await tools.screen(interaction, avatar_bytes)
+            await tools.screen(interaction, avatar_bytes, avatar=True)
             for emoji in content.images.values():
                 out = io.BytesIO()
                 emoji.save(out, "PNG")

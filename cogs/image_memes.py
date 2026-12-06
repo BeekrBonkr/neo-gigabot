@@ -300,7 +300,7 @@ class ImageMemes(commands.GroupCog, group_name="memegen", group_description="Mak
                     pictures.append((await self.bot.image_tools.get_source_image(interaction, image, None))[0])
                 else:
                     avatar = await member.display_avatar.replace(size=512, static_format="png").read()
-                    await self.bot.image_tools.screen(interaction, avatar)  # refused if it must be, never an automatic ban
+                    await self.bot.image_tools.screen(interaction, avatar, avatar=True)  # minors check only, never an automatic ban
                     pictures.append(avatar)
 
         def work(_bytes: bytes, _name: str) -> tuple[bytes, str]:

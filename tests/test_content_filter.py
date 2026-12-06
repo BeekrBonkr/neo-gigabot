@@ -369,3 +369,31 @@ def test_the_dm_member_block_refuses_adult_links():
     with pytest.raises(StepError, match="adult site"):
         asyncio.run(executor.perform(step, event, {"name": "Welcome"}, lambda value: value))
     assert sent == []
+
+
+def test_profile_pictures_get_only_the_minors_check(storage, monkeypatch):
+    from utils.imaging import ImageToolkit
+
+    toolkit = ImageToolkit.__new__(ImageToolkit)
+    toolkit.bot = Bot(storage)
+
+    async def run_cpu_bound(func, **kwargs):
+        return func()
+
+    toolkit.run_cpu_bound = run_cpu_bound
+    ages = []
+    monkeypatch.setattr(content_filter, "check_picture", lambda data, *, adult_allowed, classifier_on=True: judge(
+        [0.9], ages, adult_allowed=adult_allowed, classifier_on=classifier_on))
+    monkeypatch.setattr(content_filter, "models_ready", lambda: True)
+    plain = NS(id=20, guild=NS(id=10), is_nsfw=lambda: False)
+    inter = NS(guild_id=10, channel=plain, channel_id=20, user=NS(id=5), command=NS(qualified_name="image text quote"))
+
+    async def go():
+        await toolkit.screen(inter, b"x", avatar=True)  # an adult-looking avatar outside NSFW passes
+        with pytest.raises(ContentRefused):
+            await toolkit.screen(inter, b"x")  # the same picture as an upload does not
+        ages.append(12.0)
+        with pytest.raises(ContentRefused):
+            await toolkit.screen(inter, b"x", avatar=True)  # minors-related is refused for avatars too
+
+    asyncio.run(go())
