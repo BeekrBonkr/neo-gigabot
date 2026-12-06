@@ -324,6 +324,14 @@ STEPS: dict[str, dict[str, Any]] = {
                  "editor": ["manage_roles"], "fields": [field("role", "Role", "role", required=True)]},
     "remove_role": {"label": "Take a role from the member", "group": "Members", "needs": "member", "bot": ["manage_roles"],
                     "editor": ["manage_roles"], "fields": [field("role", "Role", "role", required=True)]},
+    "temp_role": {"label": "Give the member a role for a while", "group": "Members", "needs": "member", "bot": ["manage_roles"],
+                  "editor": ["manage_roles"],
+                  "fields": [field("role", "Role", "role", required=True),
+                             field("seconds", "For", "duration", required=True, min=60, max=30 * 86400, default=3600),
+                             field("again", "If it is already on for a while", "choice", default="extend", choices=["extend", "restart", "keep"],
+                                   choice_labels={"extend": "Keep the later end time", "restart": "Start the time again", "keep": "Leave it as it is"},
+                                   help="A member who already had the role without a time limit keeps it: the bot never takes back a role it didn't give for a while."),
+                             field("reason", "Reason (optional)", "template", max=500)]},
     "toggle_role": {"label": "Give or take a role (toggle)", "group": "Members", "needs": "member", "bot": ["manage_roles"],
                     "editor": ["manage_roles"], "fields": [field("role", "Role", "role", required=True),
                                                            field("reason", "Reason (optional)", "template", max=500)],
@@ -532,6 +540,7 @@ _NODE_HELP = {
     "purge": "Deletes up to 100 recent messages in a channel. Discord won't bulk delete messages older than 14 days.",
     "add_role": "Gives the member a role. The bot's own role must be above it in Server Settings.",
     "remove_role": "Takes a role from the member. The bot's own role must be above it in Server Settings.",
+    "temp_role": "Gives the member a role and takes it back when the time is up (1 minute to 30 days, within about 30 seconds), even after a restart or if the automation is deleted.",
     "toggle_role": "Takes the role away if the member has it and gives it otherwise, then runs Added or Removed (and Next after either). The bot's own role must be above it.",
     "set_nickname": "Changes the member's server nickname, up to 32 characters. Nobody can change the server owner's nickname.",
     "lock": "Stops @everyone from sending messages in a channel.",
@@ -572,7 +581,7 @@ BEFORE_STEPS = ("block_command", "if", "stop", "set_variable", "change_variable"
 # anything it chains into is limited as usual.
 EXEMPT_TRIGGERS = ("member_join",)
 # Blocks that can give a role: one with moderation permissions can't be given out by an event anyone can cause (access.elevated_problems).
-GIVES_ROLE = ("add_role", "toggle_role")
+GIVES_ROLE = ("add_role", "toggle_role", "temp_role")
 FLOW_TYPES = ("if", "wait", "wait_until", "run_automation", "fire_signal", "set_variable", "change_variable", "stop", "block_command", "cooldown")
 _NAME = re.compile(r"^[a-z0-9_-]{1,32}$")
 
@@ -931,7 +940,7 @@ SCRATCH_LABELS: dict[str, str] = {
     "send_message": "Send message", "reply": "Reply to message", "dm_member": "DM member", "react": "Add reaction",
     "delete_message": "Delete message", "pin_message": "Pin message", "unpin_message": "Unpin message", "edit_message": "Edit sent message",
     "remove_reactions": "Remove reactions", "create_thread": "Start thread", "publish_message": "Publish message",
-    "add_role": "Add role", "remove_role": "Remove role", "toggle_role": "Toggle role", "set_nickname": "Set nickname to", "lock": "Lock channel", "unlock": "Unlock channel",
+    "add_role": "Add role", "remove_role": "Remove role", "toggle_role": "Toggle role", "temp_role": "Add role for", "set_nickname": "Set nickname to", "lock": "Lock channel", "unlock": "Unlock channel",
     "slowmode": "Set slowmode to", "purge": "Purge messages", "rename_channel": "Rename channel to", "warn_member": "Warn member",
     "remove_timeout": "Lift timeout", "move_voice": "Move to voice channel", "voice_mute": "Set voice mute / deafen", "disconnect_voice": "Disconnect from voice",
     "set_topic": "Set topic to", "send_to_log": "Post in log channel", "timeout_member": "Timeout member for", "kick_member": "Kick member",

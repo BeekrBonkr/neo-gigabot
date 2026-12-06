@@ -548,6 +548,10 @@ class DiscordExecutor:
             return simple[kind]
         if kind in ("add_role", "remove_role"):
             return f"Would {'give' if kind == 'add_role' else 'take'} {role_name()} {'to' if kind == 'add_role' else 'from'} {who}"
+        if kind == "temp_role":
+            from utils.automations.variables import ago
+
+            return f"Would give {role_name()} to {who} for {ago(options['seconds'])}, then take it back"
         if kind == "toggle_role":
             member = event.objects.get("member")
             role = guild.get_role(int(options["role"])) if guild is not None else None
@@ -797,6 +801,35 @@ class DiscordExecutor:
         except RuntimeError as exc:
             raise StepError(str(exc)[:300]) from exc
 
+    async def _temp_role(self, options: dict[str, Any], event: Event, automation: dict[str, Any], text: Any, reason: str) -> str:
+        """Add role for: give it and keep when it comes off (automation_timed_roles), so the
+        cog's wait loop takes it back on time, after a restart, and even once the automation is gone."""
+        guild, member = event.objects["guild"], event.objects.get("member")
+        if member is None or not hasattr(member, "add_roles"):
+            raise StepError("The member is no longer in the server.")
+        role = self._role({"options": options}, event)
+        path = self.bot.storage_path
+        now = datetime.now(timezone.utc)
+        until = now + timedelta(seconds=int(options["seconds"]))
+        timer = store.timed_role(path, guild.id, member.id, role.id)
+        if role in member.roles:
+            if timer is None:
+                return f"{member.display_name} already has {role.name} without a time limit, so it was left as it is"
+            again = options.get("again", "extend")
+            if again == "keep" or (again == "extend" and timer["remove_at"] and timer["remove_at"] >= until):
+                until = timer["remove_at"] or until
+                event.values["role.until"] = f"<t:{int(until.timestamp())}:R>"
+                return f"{member.display_name} already has {role.name} until {until:%Y-%m-%d %H:%M} UTC; left as it is"
+            store.set_timed_role(path, guild.id, member.id, role.id, until, automation_id=automation.get("id") or 0)
+            event.values["role.until"] = f"<t:{int(until.timestamp())}:R>"
+            return f"{member.display_name} keeps {role.name} until {until:%Y-%m-%d %H:%M} UTC"
+        why = (unescaped_text(text)(options.get("reason") or "")[:400] or reason)[:500]
+        self.remember_own(guild.id, member.id, role.id, "role_added")
+        await member.add_roles(role, reason=why)
+        store.set_timed_role(path, guild.id, member.id, role.id, until, automation_id=automation.get("id") or 0)
+        event.values["role.until"] = f"<t:{int(until.timestamp())}:R>"
+        return f"Gave {role.name} to {member.display_name} until {until:%Y-%m-%d %H:%M} UTC"
+
     async def perform(self, step: dict[str, Any], event: Event, automation: dict[str, Any], text: Any) -> str:
         kind, options = step["type"], step["options"]
         guild = event.objects["guild"]
@@ -935,6 +968,8 @@ class DiscordExecutor:
                 self.remember_own(guild.id, member.id, role.id, "role_removed")
                 await member.remove_roles(role, reason=reason)
                 return f"Took {role.name} from {member.display_name}"
+            if kind == "temp_role":
+                return await self._temp_role(options, event, automation, text, reason)
             if kind == "toggle_role":
                 if member is None or not hasattr(member, "add_roles"):
                     raise StepError("The member is no longer in the server.")
@@ -1131,6 +1166,37 @@ class Automations(commands.Cog):
             await self.resume_due()
         except Exception:  # noqa: BLE001 - one bad wait must not stop the others
             LOGGER.exception("Resuming automation waits failed")
+        try:
+            await self.take_back_roles()
+        except Exception:  # noqa: BLE001 - the next pass tries again
+            LOGGER.exception("Taking back roles given for a while failed")
+
+    async def take_back_roles(self, now: datetime | None = None) -> int:
+        """Take off the roles "Add role for" gave whose time is up. This undoes the
+        bot's own change, so it happens with the bot's permissions even when the
+        automation was deleted or whoever published it left (owner, 2026-12-06).
+        A member who left, a role that is gone or was taken off by hand: nothing
+        to do. Discord refusing for good (missing permission, role now above the
+        bot) drops it with a log line; anything else is tried again next pass."""
+        path, taken = self.bot.storage_path, 0
+        for row in store.due_timed_roles(path, now):
+            guild = self.bot.get_guild(int(row["guild_id"]))
+            member = guild.get_member(int(row["member_id"])) if guild is not None else None
+            role = guild.get_role(int(row["role_id"])) if guild is not None else None
+            if member is None or role is None or role not in member.roles:
+                store.drop_timed_role(path, row["guild_id"], row["member_id"], row["role_id"])
+                continue
+            try:
+                self.executor.remember_own(guild.id, member.id, role.id, "role_removed")
+                await member.remove_roles(role, reason="Automation: the time for this role is up")
+            except discord.Forbidden:
+                LOGGER.warning("Could not take back role %s from %s in guild %s: missing permission", role.id, member.id, guild.id)
+            except discord.HTTPException:
+                LOGGER.warning("Taking back role %s from %s in guild %s failed; trying again next pass", role.id, member.id, guild.id, exc_info=True)
+                continue
+            store.drop_timed_role(path, row["guild_id"], row["member_id"], row["role_id"])
+            taken += 1
+        return taken
 
     @_waits.before_loop
     async def _wait_until_ready(self) -> None:

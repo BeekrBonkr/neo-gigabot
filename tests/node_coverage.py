@@ -82,4 +82,7 @@ COVERED["actions"]["toggle_role"] = [f"{CAT}::test_toggle_role_effect", f"{CAT}:
 COVERED["actions"]["cooldown"] = [f"{CAT}::test_cooldown_effect", f"{CAT}::test_cooldown_for_the_whole_server_and_its_left_output",
                                   f"{CAT}::test_cooldown_dry_run_does_not_start_it"]
 
+COVERED["actions"]["temp_role"] = [f"{CAT}::test_temp_role_effect", f"{CAT}::test_temp_role_given_again_extends_or_keeps",
+                                   f"{CAT}::test_temp_role_never_takes_back_a_role_it_did_not_give"]
+
 UNTESTABLE: dict[str, dict[str, str]] = {}

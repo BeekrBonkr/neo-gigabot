@@ -100,6 +100,7 @@ CATALOG: dict[str, list[tuple[str, str, str]]] = {
         ("var.NAME", "A value stored for the server (put its name in place of NAME)", "12"),
         ("member.var.NAME", "A value stored for the member (put its name in place of NAME)", "3"),
         ("local.NAME", "A local variable set earlier in this run (put its name in place of NAME)", "5"),
+        ("role.until", "When a role given for a while comes off (after Add role for ran)", "<t:1767272400:R>"),
         ("cooldown.left", "How long until a Cooldown block is ready again (after one ran)", "4 minutes"),
     ],
     "time": [

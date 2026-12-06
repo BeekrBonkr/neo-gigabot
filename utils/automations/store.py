@@ -87,6 +87,16 @@ CREATE TABLE IF NOT EXISTS automation_cooldowns (
     until TEXT NOT NULL,
     PRIMARY KEY (automation_id, node_id, who)
 );
+CREATE TABLE IF NOT EXISTS automation_timed_roles (
+    guild_id INTEGER NOT NULL,
+    member_id INTEGER NOT NULL,
+    role_id INTEGER NOT NULL,
+    remove_at TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT '',     -- what gave it: 'automation' (Add role for); more kinds later (birthdays)
+    automation_id INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (guild_id, member_id, role_id)
+);
+CREATE INDEX IF NOT EXISTS automation_timed_roles_due ON automation_timed_roles (remove_at);
 CREATE TABLE IF NOT EXISTS automation_migrations (
     guild_id INTEGER NOT NULL,
     key TEXT NOT NULL,
@@ -613,6 +623,41 @@ def delete(storage_path: Path, guild_id: int, automation_id: int) -> dict[str, A
 
 
 # ---------- Cooldown blocks (kept across restarts) ----------
+
+# ---------- roles given for a while (Add role for); they come off even if the automation is gone ----------
+
+def timed_role(storage_path: Path, guild_id: int, member_id: int, role_id: int) -> dict[str, Any] | None:
+    ensure_tables(storage_path)
+    with connect(storage_path) as connection:
+        row = connection.execute("SELECT * FROM automation_timed_roles WHERE guild_id = ? AND member_id = ? AND role_id = ?",
+                                 (int(guild_id), int(member_id), int(role_id))).fetchone()
+    return {**dict(row), "remove_at": _moment(row["remove_at"])} if row else None
+
+
+def set_timed_role(storage_path: Path, guild_id: int, member_id: int, role_id: int, remove_at: datetime, *, source: str = "automation",
+                   automation_id: int = 0) -> None:
+    ensure_tables(storage_path)
+    with connect(storage_path) as connection:
+        connection.execute("INSERT OR REPLACE INTO automation_timed_roles (guild_id, member_id, role_id, remove_at, source, automation_id) "
+                           "VALUES (?, ?, ?, ?, ?, ?)", (int(guild_id), int(member_id), int(role_id), _iso(remove_at), source, int(automation_id or 0)))
+
+
+def due_timed_roles(storage_path: Path, now: datetime | None = None) -> list[dict[str, Any]]:
+    """Roles whose time is up, soonest first (at most 200 a time)."""
+    ensure_tables(storage_path)
+    with connect(storage_path) as connection:
+        rows = connection.execute("SELECT * FROM automation_timed_roles WHERE remove_at <= ? ORDER BY remove_at LIMIT 200",
+                                  (_iso(now or datetime.now(timezone.utc)),)).fetchall()
+    return [{**dict(row), "remove_at": _moment(row["remove_at"])} for row in rows]
+
+
+def drop_timed_role(storage_path: Path, guild_id: int, member_id: int, role_id: int) -> bool:
+    ensure_tables(storage_path)
+    with connect(storage_path) as connection:
+        gone = connection.execute("DELETE FROM automation_timed_roles WHERE guild_id = ? AND member_id = ? AND role_id = ?",
+                                  (int(guild_id), int(member_id), int(role_id))).rowcount
+    return bool(gone)
+
 
 _cooldown_writes = 0
 

@@ -558,3 +558,63 @@ def test_cooldown_needs_what_it_counts_for():
     assert any(p["field"] == "per" for p in problems)
     rule["nodes"][0]["options"]["per"] = "server"
     assert not [p for p in graph.check(rule)[1] if p["level"] == "error"]
+
+
+# ---------- Add role for (N-03): the role comes off on time, whatever happens meanwhile ----------
+
+def _temp(world, seconds=3600, again="extend", content="until {role.until}"):
+    nodes = [{"id": "t", "type": "temp_role", "options": {"role": "1", "seconds": seconds, "again": again}}, send("s", content)]
+    world.save({"v": 2, "trigger": {"type": "message_sent", "options": {}}, "nodes": nodes, "links": [flow("trigger", "t"), flow("t", "s")]})
+
+
+def test_temp_role_effect(storage):
+    world = World(storage)
+    _temp(world)
+    results = world.process(_said(world))
+    assert results[0]["status"] == "ok" and world.low in world.sam.roles
+    assert world.channel.sent[0].startswith("until <t:") and world.channel.sent[0].endswith(":R>")
+    row = store.timed_role(storage, world.guild.id, world.sam.id, world.low.id)
+    assert row and 3590 < (row["remove_at"] - datetime.now(timezone.utc)).total_seconds() <= 3600
+    assert asyncio.run(world.cog.take_back_roles()) == 0 and world.low in world.sam.roles  # not yet
+    # the bot restarts, and the automation is deleted: the role still comes off on time (owner, 2026-12-06)
+    store.delete(storage, world.guild.id, store.find(storage, world.guild.id, "Test")["id"])
+    again = World(storage)
+    again.sam.roles.append(again.low)
+    assert asyncio.run(again.cog.take_back_roles(datetime.now(timezone.utc) + timedelta(hours=2))) == 1
+    assert again.low not in again.sam.roles
+    assert store.timed_role(storage, again.guild.id, again.sam.id, again.low.id) is None
+
+
+def test_temp_role_given_again_extends_or_keeps(storage):
+    world = World(storage)
+    _temp(world, 7200)
+    world.process(_said(world))
+    first = store.timed_role(storage, world.guild.id, world.sam.id, world.low.id)["remove_at"]
+    store.delete(storage, world.guild.id, store.find(storage, world.guild.id, "Test")["id"])
+    _temp(world, 600)  # a shorter time doesn't cut the earlier one short
+    world.process(_said(world))
+    assert store.timed_role(storage, world.guild.id, world.sam.id, world.low.id)["remove_at"] == first
+    store.delete(storage, world.guild.id, store.find(storage, world.guild.id, "Test")["id"])
+    _temp(world, 600, "restart")
+    world.process(_said(world))
+    assert store.timed_role(storage, world.guild.id, world.sam.id, world.low.id)["remove_at"] < first
+
+
+def test_temp_role_never_takes_back_a_role_it_did_not_give(storage):
+    world = World(storage)
+    has_low(world)  # had it already, without a time limit
+    _temp(world)
+    results = world.process(_said(world))
+    assert "left as it is" in results[0]["detail"]["steps"][0]["result"]
+    assert store.timed_role(storage, world.guild.id, world.sam.id, world.low.id) is None
+    asyncio.run(world.cog.take_back_roles(datetime.now(timezone.utc) + timedelta(days=40)))
+    assert world.low in world.sam.roles
+
+
+def test_temp_role_cannot_hand_out_a_moderation_role_from_a_message(storage):
+    from utils.automations import access
+
+    world = World(storage)
+    rule = model.validate_rule({"v": 2, "trigger": {"type": "message_sent", "options": {}},
+                                "nodes": [{"id": "t", "type": "temp_role", "options": {"role": "2", "seconds": 600}}], "links": [flow("trigger", "t")]})
+    assert any("moderation permissions" in p for p in access.elevated_problems(world.guild, rule))
