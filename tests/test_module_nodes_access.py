@@ -101,3 +101,19 @@ def test_a_malformed_trigger_is_a_400_not_a_bot_error(storage):
         assert store.list_for_guild(w.storage, GUILD) == []
 
     run(storage, scenario)
+
+
+def test_the_plain_automation_routes_refuse_a_module_spot(storage):
+    spot = {"v": 2, "trigger": {"type": builtins.socket_trigger("welcome", "after"), "options": {}},
+            "nodes": [{"id": "s1", "type": "send_message", "options": {"channel": "10", "content": "hi"}}],
+            "links": [{"from": "trigger", "port": "next", "to": "s1", "toPort": "in"}]}
+
+    async def scenario(w, call):
+        for user in (MANAGER, ADMIN):
+            for action in ("save", "draft"):
+                status, reply = await call("POST", f"/v1/guilds/{GUILD}/automations", user=user, action=action, name=f"Spot {action}", rule=spot)
+                assert status == 400 and "module" in reply["error"], (user, action, reply)
+                assert "automation" not in reply["error"].lower()
+        assert store.list_for_guild(w.storage, GUILD) == []
+
+    run(storage, scenario)

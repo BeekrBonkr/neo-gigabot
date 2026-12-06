@@ -289,6 +289,9 @@ class AutomationRoutes:
         action = str(body.get("action", ""))
         raw_id = str(body.get("id", ""))
         automation_id = int(raw_id) if is_digits(raw_id) else None
+        if action in ("save", "draft") and store.socket_for(body.get("rule")):
+            # a module's spot is saved only through its module's editor, which checks Modules access and versions (audit 4 F-182)
+            raise self.Error(400, "A module's spot is changed in that module's editor, not here.")
         if action == "save":
             rule = self._rule_or_error(body.get("rule"))
             problems = access.editor_problems(guild, member, rule)
