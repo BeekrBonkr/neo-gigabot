@@ -1,10 +1,11 @@
-# discord.py[voice] pulls in PyNaCl, required for the music cog's voice playback
-# (join/play/etc.) - without it discord.py logs "voice will NOT be supported" and
-# every voice-dependent command fails.
-discord.py[voice]>=2.4.0
-# A floor of its own: discord.py allows older PyNaCl releases, and 1.5.0 bundles a
-# libsodium with a known advisory (CVE-2025-69277).
+discord.py>=2.4.0
+# Voice for the music cog (join/play/etc.): PyNaCl and davey (Discord's voice
+# encryption) are what discord.py's [voice] extra installs. Listed here instead of
+# the extra because discord.py up to 2.7.1 caps it at PyNaCl<1.6, and 1.5.0 bundles
+# a libsodium with a known advisory (CVE-2025-69277). Without them discord.py logs
+# "voice will NOT be supported" and every voice-dependent command fails.
 PyNaCl>=1.6
+davey>=0.1.0
 PyYAML>=6.0.2
 python-dotenv>=1.0.1
 # yt-dlp is a floor, not a pin: YouTube breaks stale releases every few weeks
