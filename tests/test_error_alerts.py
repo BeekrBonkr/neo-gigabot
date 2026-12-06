@@ -114,3 +114,26 @@ def test_the_bridge_hands_out_due_errors(storage, monkeypatch):
 
     first, second = asyncio.run(run())
     assert len(first["errors"]) == 1 and first["errors"][0]["count"] == 1 and second["errors"] == []
+
+
+def test_minors_related_alerts_go_out_at_once_each_on_its_own(storage):
+    from utils import content_filter
+    from utils.content_filter import Verdict
+
+    now = [1000.0]
+    handler = ErrorAlerts(clock=lambda: now[0])
+    logger = logging.getLogger("content_filter.minor")
+    logger.addHandler(handler)
+    bot = NS(storage_path=storage, config=NS(owner_id=1), get_cog=lambda name: None)
+    try:
+        for user_id in (5, 6):
+            asyncio.run(content_filter.handle_refusal(bot, Verdict(True, "minor", 0.85, 14.0), guild_id=10, channel_id=20,
+                                                      user=NS(id=user_id), command="caption"))
+        first = handler.take()
+        assert [("user 5" in e["message"], "user 6" in e["message"]) for e in first] == [(True, False), (False, True)]
+        now[0] += 60  # a third within the hour is not held back
+        asyncio.run(content_filter.handle_refusal(bot, Verdict(True, "minor", 0.85, 14.0), guild_id=10, channel_id=20,
+                                                  user=NS(id=7), command="caption"))
+        assert [e["count"] for e in handler.take()] == [1] and handler.take() == []
+    finally:
+        logger.removeHandler(handler)

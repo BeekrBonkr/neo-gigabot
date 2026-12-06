@@ -7,6 +7,10 @@ each into an owner alert. A kind is handed out at most once per WINDOW
 seconds, with the number of times it happened since it was last handed out,
 so a loop failing every minute makes one alert an hour, not sixty.
 
+A record logged with extra={"urgent": True} (the content filter's
+minors-related refusals) skips that: each one is handed out on its own at the
+next collection, with its full message.
+
 Slash command failures are left out (log them with extra={"alert": False}):
 the command log and the panel's "Command error spike" rule already cover them.
 
@@ -26,6 +30,7 @@ from typing import Any, Callable
 WINDOW = 3600
 MAX_KINDS = 200  # distinct kinds kept between collections; more are counted under one "other" kind
 MAX_MESSAGE = 500
+MAX_URGENT = 50  # urgent records kept between collections
 EVENT_LOG_FORMAT = "events-%Y-%m-%d.log"
 
 
@@ -52,9 +57,19 @@ class ErrorAlerts(logging.Handler):
         self.window = window
         self.clock = clock
         self.kinds: dict[str, dict[str, Any]] = {}
+        self.urgent: list[dict[str, Any]] = []
 
     def emit(self, record: logging.LogRecord) -> None:
         if getattr(record, "alert", True) is False:
+            return
+        if getattr(record, "urgent", False):
+            try:
+                now = self.clock()
+                self.urgent.append({"kind": _kind(record), "count": 1, "first": now, "last": now, "level": record.levelname,
+                                    "message": _message(record)})
+                del self.urgent[:-MAX_URGENT]
+            except Exception:  # noqa: BLE001 - never let alerting break logging
+                self.handleError(record)
             return
         try:
             kind = _kind(record)
@@ -76,7 +91,7 @@ class ErrorAlerts(logging.Handler):
         and not handed out in the last `window` seconds. Each is marked as
         handed out, and its count starts again."""
         now = self.clock()
-        due = []
+        due, self.urgent = self.urgent, []  # urgent ones each go out at once, outside the hourly batching
         for kind, entry in list(self.kinds.items()):
             if not entry["count"]:
                 if entry["reported"] is not None and now - entry["reported"] >= self.window:

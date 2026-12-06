@@ -420,7 +420,7 @@ async def handle_refusal(bot: Any, verdict: Verdict, *, guild_id: int | None, ch
         # an ERROR becomes an owner alert (utils/error_alerts.py)
         logging.getLogger("content_filter.minor").error(
             "Content filter: minors-related picture refused from user %s in %s (/%s, nsfw %.2f, age %.0f)%s",
-            user_id, where, command, verdict.nsfw, verdict.age or 0, outcome)
+            user_id, where, command, verdict.nsfw, verdict.age or 0, outcome, extra={"urgent": True})  # each one at once
     elif count >= REPEAT_ALERT:
         logging.getLogger("content_filter.repeated").error(
             "Content filter: user %s was refused %s times in a day (latest in %s, /%s)", user_id, count, where, command)
