@@ -1332,6 +1332,7 @@ class Moderation(commands.Cog):
         if not enabled_in(settings, "member_roles"):
             return
         roles_to_add: list[discord.Role] = []
+        stored_role_ids: list[int] = []
 
         if settings.get("sticky_roles", False):
             stored_role_ids = pop_sticky_roles(self.bot.storage_path, member.guild.id, member.id)
@@ -1348,7 +1349,7 @@ class Moderation(commands.Cog):
         if not roles_to_add:
             return
         if not await hooks.gate(self.bot, member.guild, "member_roles", member=member):  # the server's own conditions (module nodes)
-            save_sticky_roles(self.bot.storage_path, member.guild.id, member.id, [role.id for role in roles_to_add])  # kept for next time
+            save_sticky_roles(self.bot.storage_path, member.guild.id, member.id, stored_role_ids)  # all kept for next time, as stored
             return
 
         try:

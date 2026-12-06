@@ -136,7 +136,8 @@ class Logging(commands.Cog):
                 return
 
         # the server's own "don't log when" (module nodes); a dictionary lookup when it has none
-        get_member, get_channel = getattr(guild, "get_member", None), getattr(guild, "get_channel", None)
+        get_member = getattr(guild, "get_member", None)
+        get_channel = getattr(guild, "get_channel_or_thread", None) or getattr(guild, "get_channel", None)  # a thread's events too
         member = get_member(int(user_id)) if user_id is not None and get_member else None
         where = get_channel(int(channel_id)) if channel_id is not None and get_channel else None
         if not await hooks.gate(self.bot, guild, "logging", member=member, channel=where, values={"log.title": embed.title or "Event"}):
