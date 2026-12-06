@@ -212,7 +212,7 @@ def _music_world(storage, *, dj_mode=False, blocked=()):
     stopped = []
     music = SimpleNamespace(
         guild_states={77: state}, get_state=lambda gid: state, stop_playback_task=stopped.append,
-        effective_queue_limit=lambda gid: 4,
+        effective_queue_limit=lambda gid: 4, queue_cleared=lambda guild, member=None: None,
     )
 
     async def enqueue(gid, tracks):

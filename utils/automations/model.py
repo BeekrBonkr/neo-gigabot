@@ -203,6 +203,10 @@ TRIGGERS: dict[str, dict[str, Any]] = {
                             "help": "The channel is the voice channel; the member is whoever asked for the song, if a person did."},
     "music_queue_ended": {"label": "The music queue runs out", "group": "Music", "provides": ["channel"], "fields": [],
                           "help": "The last song finished and nothing (not even autoplay) came next. The channel is the voice channel."},
+    "music_track_skipped": {"label": "A song is skipped", "group": "Music", "provides": ["member", "channel", "track"], "fields": [],
+                            "help": "Someone skipped the song (a button, /skip, the website or an automation). The song is the one skipped; the member is whoever asked for it, if a person did."},
+    "music_queue_cleared": {"label": "The music queue is cleared", "group": "Music", "provides": ["member", "channel"], "fields": [],
+                            "help": "Someone stopped the music and cleared the queue (Stop, /stop, /clear, the website or an automation). The member is who did it, if a person did."},
     "music_left": {"label": "The bot leaves voice", "group": "Music", "provides": ["channel", "music"],
                    "fields": [field("reason", "Only when", "choice", default="any", choices=["any", *MUSIC_LEAVE_REASONS],
                                     choice_labels={"any": "Any reason", "disconnected": "Someone disconnected it (or Discord dropped it)",
@@ -810,6 +814,7 @@ SCRATCH_LABELS: dict[str, str] = {
     "thread_created": "When a thread is created", "channel_created": "When a channel is created", "channel_deleted": "When a channel is deleted",
     "schedule": "When the schedule fires",
     "music_track_started": "When a song starts", "music_queue_ended": "When the music queue runs out", "music_left": "When the bot leaves voice",
+    "music_track_skipped": "When a song is skipped", "music_queue_cleared": "When the music queue is cleared",
     "bot_online": "When the bot comes online",
     # conditions (yes/no Sensing blocks)
     "has_role": "member has role?", "lacks_role": "member doesn't have role?", "account_age": "account age?", "member_age": "time in server?",

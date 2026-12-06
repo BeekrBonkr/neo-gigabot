@@ -306,3 +306,15 @@ def test_an_old_name_index_is_remade_for_automations_only(storage):
             pass
         else:
             raise AssertionError("two automations got one name")
+
+
+def test_music_has_a_tree_per_event_and_old_spots_keep_their_keys():
+    """B-11: every music event is its own lane; "after" (a song starts) keeps its key, the rest are new."""
+    canvas = module_graph.compose("music", {})
+    lanes = {lane["label"]: lane["spots"] for lane in canvas["lanes"]}
+    assert lanes == {"A song starts playing": ["after"], "A song is skipped": ["skipped"], "The queue runs out": ["queue_ended"],
+                     "The queue is cleared": ["cleared"], "The bot leaves voice": ["left"]}
+    assert canvas["lanes"][0]["blocks"] == ["module:music:play"]
+    assert "music_track_skipped" in model.TRIGGERS and "music_queue_cleared" in model.TRIGGERS
+    xs = {canvas["rule"]["layout"][lane["node"]][0] for lane in canvas["lanes"]}
+    assert len(xs) == len(canvas["lanes"])  # side by side

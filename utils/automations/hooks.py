@@ -143,6 +143,14 @@ def music_queue_ended(bot: Any, guild: Any, channel: Any) -> None:
     _music(bot, "music_queue_ended", guild, channel=channel)
 
 
+def music_track_skipped(bot: Any, guild: Any, channel: Any, track: Any) -> None:
+    _music(bot, "music_track_skipped", guild, channel=channel, **track_details(guild, track))
+
+
+def music_queue_cleared(bot: Any, guild: Any, channel: Any, member: Any = None) -> None:
+    _music(bot, "music_queue_cleared", guild, channel=channel, member=member)
+
+
 def music_left(bot: Any, guild: Any, channel: Any, reason: str) -> None:
     _music(bot, "music_left", guild, channel=channel, values={"music.reason": reason}, facts={"music_reason": reason})
 

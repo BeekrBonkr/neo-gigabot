@@ -583,6 +583,7 @@ class MusicRemoteView(discord.ui.View):
         voice_client = self._voice_client()
         if voice_client is not None:
             voice_client.stop()
+        self.cog.queue_cleared(interaction.guild, interaction.user)
         await self._refresh(interaction)
 
     @discord.ui.button(label="Shuffle", emoji="🔀", style=discord.ButtonStyle.secondary, row=0)
@@ -1609,6 +1610,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
                         continue  # someone queued a song while autoplay was looking
                     if related is None:
                         hooks.music_queue_ended(self.bot, guild, getattr(voice_client, "channel", None))
+                        hooks.after(self.bot, guild, "music", "queue_ended", channel=getattr(voice_client, "channel", None), music=True)
                         await self.schedule_idle_disconnect(guild_id)
                         return
                     if state.last_track is not None:  # asked for where the song it follows was
@@ -1774,6 +1776,10 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
 
                 if finished_track is not None:
                     state.last_track = finished_track
+                    if state.skip_requested:  # whoever skipped it: a button, /skip, the website or an automation (B-11)
+                        hooks.music_track_skipped(self.bot, guild, getattr(voice_client, "channel", None), finished_track)
+                        hooks.after(self.bot, guild, "music", "skipped", channel=getattr(voice_client, "channel", None), music=True,
+                                    **hooks.track_details(guild, finished_track))
                     if state.loop_mode == "track" and not state.skip_requested:
                         state.queue.appendleft(finished_track)
                     elif state.loop_mode == "queue":
@@ -1891,14 +1897,27 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
         any) is over. Returns why it left (LEAVE_REASONS)."""
         state = self.guild_states.get(guild.id)
         if state is None:
-            hooks.music_left(self.bot, guild, channel, "disconnected")
+            self._left_hooks(guild, channel, "disconnected")
             return "disconnected"
         reason = state.leave_reason or "disconnected"
         state.leave_reason = None
         state.session = None
         state.autoplay = None
-        hooks.music_left(self.bot, guild, channel, reason)
+        self._left_hooks(guild, channel, reason)
         return reason
+
+    def _left_hooks(self, guild: discord.Guild, channel: Any, reason: str) -> None:
+        hooks.music_left(self.bot, guild, channel, reason)
+        hooks.after(self.bot, guild, "music", "left", channel=channel, music=True, values={"music.reason": reason}, facts={"music_reason": reason})
+
+    def queue_cleared(self, guild: discord.Guild | None, member: Any = None) -> None:
+        """Someone stopped the music or cleared the queue on purpose (Stop, /stop, /clear,
+        the website or an automation): "The queue is cleared" and the Music module's spot (B-11)."""
+        if guild is None:
+            return
+        channel = getattr(guild.voice_client, "channel", None)
+        hooks.music_queue_cleared(self.bot, guild, channel, member)
+        hooks.after(self.bot, guild, "music", "cleared", channel=channel, member=member, music=True)
 
     def stop_playback_task(self, guild_id: int) -> None:
         state = self.get_state(guild_id)
@@ -2170,6 +2189,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
             state.clear_queue()
             self.stop_playback_task(guild.id)
             voice_client.stop()
+            self.queue_cleared(guild)
             await self.schedule_idle_disconnect(guild.id)
             return "Stopped the music and cleared the queue"
         if action == "shuffle":
@@ -2541,6 +2561,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
 
         if guild.voice_client is not None:
             guild.voice_client.stop()
+        self.queue_cleared(guild, interaction.user)
 
         await self.bot.embeds.success_interaction(interaction, "Stopped", "Playback stopped and queue cleared.")
 
@@ -2566,6 +2587,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
         state.clear_queue()
         self.stop_playback_task(guild.id)
         self.reset_session_volume(guild.id)
+        self.queue_cleared(guild, interaction.user)
 
         if guild.voice_client is not None:
             try:

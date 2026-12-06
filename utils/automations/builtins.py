@@ -162,6 +162,8 @@ BUILTINS: dict[str, dict[str, Any]] = {
     },
     "antiraid": {
         "name": "Anti-raid", "module": "antiraid", "settings": "antiraid", "chain": ["gate", "turnaway", "after", "lockdown", "locked"],
+        "lanes": [{"id": "join", "label": "A member joins", "chain": ["gate", "turnaway", "after"]},
+                  {"id": "raid", "label": "Too many accounts join at once", "chain": ["lockdown", "locked"]}],
         "summary": "Turns away new accounts that are too young and locks the server down when too many accounts join at once.",
         "events": ["A member joins"],
         "blocks": [{"id": "turnaway", "label": "Turn away a new member", "about": "Kicks an account that is too new, or anyone joining during a lockdown, and tells them why.",
@@ -223,15 +225,29 @@ BUILTINS: dict[str, dict[str, Any]] = {
         },
     },
     "music": {
-        "name": "Music", "module": "music", "settings": "music", "chain": ["play", "after"],
+        "name": "Music", "module": "music", "settings": "music", "chain": ["play", "after", "skipped", "queue_ended", "cleared", "left"],
         "summary": "Plays songs in voice channels from /music and the website's player.",
-        "events": ["A song starts playing"],
+        "events": ["A song starts playing", "A song is skipped", "The queue runs out", "The queue is cleared", "The bot leaves voice"],
+        # one tree per event; nothing is wired between them (owner, B-11)
+        "lanes": [{"id": "start", "label": "A song starts playing", "chain": ["play", "after"]},
+                  {"id": "skipped", "label": "A song is skipped", "chain": ["skipped"]},
+                  {"id": "ended", "label": "The queue runs out", "chain": ["queue_ended"]},
+                  {"id": "cleared", "label": "The queue is cleared", "chain": ["cleared"]},
+                  {"id": "left", "label": "The bot leaves voice", "chain": ["left"]}],
         "blocks": [{"id": "play", "label": "Play the queue", "about": "Plays the queue in the voice channel, with the server's limits and DJ role.",
                     "knobs": ["music_dj_enabled", "music_dj_role_name", "music_default_volume", "music_max_queue_length", "music_max_track_minutes",
                               "music_autoplay", "music_allow_live"]}],
         "sockets": {
             "after": {"kind": "after", "label": "After a song starts", "provides": ["member", "channel", "track"],
                       "help": "Runs when each song starts. The channel is the voice channel; the member is whoever asked for the song, if a person did."},
+            "skipped": {"kind": "after", "label": "After a song is skipped", "provides": ["member", "channel", "track"],
+                        "help": "Runs when someone skips a song. The song is the one skipped; the member is whoever asked for it, if a person did."},
+            "queue_ended": {"kind": "after", "label": "After the queue runs out", "provides": ["channel"],
+                            "help": "Runs when the last song finished and nothing (not even autoplay) came next. The channel is the voice channel."},
+            "cleared": {"kind": "after", "label": "After the queue is cleared", "provides": ["member", "channel"],
+                        "help": "Runs when someone stops the music and clears the queue. The member is who did it, if a person did."},
+            "left": {"kind": "after", "label": "After the bot leaves voice", "provides": ["channel", "music"],
+                     "help": "Runs when the bot leaves voice, for any reason ({music.reason} says which). The channel is the one it left: it can't play there now."},
         },
     },
     "appeals": {
@@ -247,6 +263,7 @@ BUILTINS: dict[str, dict[str, Any]] = {
     },
     "starboard": {
         "name": "Starboard", "module": "starboard", "settings": "starboard", "chain": ["gate", "sync", "after"],
+        "lanes": [{"id": "stars", "label": "A message's stars change", "chain": ["gate", "sync", "after"]}],
         "summary": "Reposts messages that get enough stars to the starboard channel, and keeps their star count up to date.",
         "events": ["A reaction is added", "A reaction is removed", "A message is deleted"],
         "blocks": [{"id": "sync", "label": "Update the starboard", "about": "Counts the stars, posts the message once it has enough and updates the count after that.",
@@ -261,6 +278,8 @@ BUILTINS: dict[str, dict[str, Any]] = {
     },
     "tempvoice": {
         "name": "Temporary voice", "module": "tempvoice", "settings": "tempvoice", "chain": ["gate", "make", "after", "remove", "removed"],
+        "lanes": [{"id": "make", "label": "A member joins the hub voice channel", "chain": ["gate", "make", "after"]},
+                  {"id": "remove", "label": "A member leaves a voice channel", "chain": ["remove", "removed"]}],
         "summary": "Makes a voice room for each member who joins the hub channel, and removes the room once it is empty.",
         "events": ["A member joins the hub voice channel", "A member leaves a voice channel"],
         "blocks": [{"id": "make", "label": "Make a room", "about": "Makes a voice channel next to the hub (same permissions), gives the member Manage Channel on it and moves them in.",
