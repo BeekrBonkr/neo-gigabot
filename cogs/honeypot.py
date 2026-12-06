@@ -6,6 +6,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from utils import ratelimits
 from utils.automations import hooks
 from utils.numbers import is_digits
 from utils import honeypot as store
@@ -177,6 +178,9 @@ class Honeypot(commands.Cog):
             channel = await self.create_channel(interaction.guild, name, f"{interaction.user} ({interaction.user.id})")
         except discord.HTTPException as exc:
             await interaction.followup.send(embed=self.bot.embeds.error_embed("Not Created", f"Discord refused: {exc}"), ephemeral=True)
+            return
+        except discord.RateLimited as exc:
+            await interaction.followup.send(embed=self.bot.embeds.error_embed("Not Created", ratelimits.channel_limit_text(exc)), ephemeral=True)
             return
         await interaction.followup.send(embed=self.bot.embeds.success_embed(
             "Honeypot Created", f"{channel.mention} is the honeypot now, with a warning posted in it. Anyone who posts there is removed; "

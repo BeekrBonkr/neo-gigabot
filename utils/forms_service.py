@@ -21,6 +21,7 @@ from typing import Any
 
 import discord
 
+from utils import ratelimits
 from utils.automations import hooks
 from utils import appeals as appeal_store
 from utils import forms
@@ -709,6 +710,10 @@ class FormsService:
             except (discord.HTTPException, FormError) as exc:
                 failed.append(f"{do}: {exc}")
                 log.warning("A form action failed in guild %s (form %s, %s on %s): %s", guild.id, form["id"], do, moment, exc)
+            except discord.RateLimited as exc:  # Discord's channel-create limit: hours, not a bug (owner, 2026-12-06)
+                failed.append(f"{do}: {ratelimits.channel_limit_text(exc)}")
+                log.warning("A form action was rate-limited in guild %s (form %s, %s on %s): retry in %.0fs", guild.id, form["id"], do, moment,
+                            ratelimits.retry_after(exc))
             except Exception:  # noqa: BLE001 - the response is already stored; one broken action must not stop the others
                 failed.append(f"{do}: something went wrong")
                 log.exception("A form action broke in guild %s (form %s, %s on %s)", guild.id, form["id"], do, moment)

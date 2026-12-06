@@ -38,6 +38,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from utils import bans as bot_bans
+from utils import ratelimits
 from utils import content_filter
 from utils import bot_settings
 from utils import site_access
@@ -2193,6 +2194,8 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
                 channel = await cog.create_channel(guild, str(body.get("name", "")), f"{admin} ({admin.id}) from the website")
             except discord.HTTPException as exc:
                 raise BridgeError(409, f"Discord refused: {exc}") from exc
+            except discord.RateLimited as exc:
+                raise BridgeError(409, ratelimits.channel_limit_text(exc)) from exc
             warning = "" if permissions.ban_members else " The bot still needs the Ban Members permission to remove anyone"
             return web.json_response({"ok": True, "detail": f"Created #{channel.name} and turned the honeypot on.{warning}", "channel_id": str(channel.id)})
         if action == "notice":

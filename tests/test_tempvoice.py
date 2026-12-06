@@ -133,3 +133,34 @@ def test_a_room_nobody_could_be_moved_into_fires_no_after_spots(storage, monkeyp
     mine.members.clear()
     asyncio.run(cog.on_voice_state_update(robin, state(mine), state(None)))
     assert afters == ["after", "removed"]
+
+
+def test_a_long_rate_limit_tells_the_person_in_the_hub_once_and_stops_asking_discord(storage, caplog):
+    import discord
+
+    cog, hub, member, state, channels, created, deleted = _world(storage)
+    tries, said = [], []
+
+    async def limited(name, **kwargs):
+        tries.append(name)
+        raise discord.RateLimited(51421.0)
+
+    async def send(text, allowed_mentions=None, delete_after=None):
+        said.append((text, delete_after))
+
+    hub.guild = None
+    hub.send = send
+    robin = member(5)
+    robin.mention = "<@5>"
+    robin.guild.create_voice_channel = limited
+    robin.guild.name = "Dev"
+    with caplog.at_level("WARNING"):
+        asyncio.run(cog.on_voice_state_update(robin, state(None), state(hub)))
+    assert tries == ["Robin's channel"] and created == []
+    assert len(said) == 1 and "<@5>" in said[0][0] and "about 14 hours" in said[0][0] and said[0][1] == 120
+    assert not any(r.levelname == "ERROR" for r in caplog.records) and "rate-limited" in caplog.text
+    # leaving and joining again tries again (discord.py answers from its own bucket), but the note is not repeated within 10 minutes
+    asyncio.run(cog.on_voice_state_update(robin, state(hub), state(None)))
+    asyncio.run(cog.on_voice_state_update(robin, state(None), state(hub)))
+    assert len(tries) == 2 and len(said) == 1
+

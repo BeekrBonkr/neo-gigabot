@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import logging
+import time
 
 import discord
 from discord.ext import commands
 
+from utils import ratelimits
 from utils.automations import hooks
 from utils.numbers import is_digits
 from utils import tempvoice as store
@@ -13,6 +15,7 @@ from utils.settings import get_guild_settings
 
 LOGGER = logging.getLogger(__name__)
 MAX_NAME_LENGTH = 100
+TOLD_GAP = 600  # seconds between "can't make a room" notes to the same person
 
 
 def channel_name(template: str, member: discord.Member) -> str:
@@ -28,6 +31,7 @@ class TempVoice(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         self._swept = False
+        self._told: dict[tuple[int, int], float] = {}
 
     def _hub_id(self, guild_id: int) -> int | None:
         settings = get_guild_settings(self.bot.storage_path, guild_id)
@@ -101,6 +105,13 @@ class TempVoice(commands.Cog):
                 name, category=hub.category, overwrites=overwrites,
                 user_limit=int(settings.get("tempvoice_user_limit", 0) or 0), reason=f"Temporary voice channel for {member} ({member.id})",
             )
+        except discord.RateLimited as exc:
+            # Discord's channel-create limit for this server. discord.py raises this from its own bucket without asking
+            # Discord again, and the bucket can outlast the real limit (a restart cleared it, 2026-12-06), so the time
+            # said is an upper bound. Tell the person in the hub instead of leaving them sitting there (owner).
+            LOGGER.warning("Temporary voice: Discord rate-limited channel creation in guild %s for %.0fs", guild.id, ratelimits.retry_after(exc))
+            await self._tell_blocked(member, hub, ratelimits.retry_after(exc))
+            return
         except discord.HTTPException as exc:
             LOGGER.warning("Could not create a temporary voice channel in guild %s: %s", guild.id, exc)
             return
@@ -109,6 +120,27 @@ class TempVoice(commands.Cog):
             await self._delete(channel, announce=False)  # they left before they could be moved: it was never really made
             return
         hooks.after(self.bot, guild, "tempvoice", member=member, channel=channel, values={"room.owner": discord.utils.escape_mentions(member.display_name)})
+
+    async def _tell_blocked(self, member: discord.Member, hub: discord.VoiceChannel, seconds: float) -> None:
+        """Tell someone in the hub that rooms can't be made right now, at most once every 10 minutes each:
+        in the hub's own text chat, else by DM."""
+        key = (member.guild.id, member.id)
+        now = time.monotonic()
+        if now - self._told.get(key, -TOLD_GAP) < TOLD_GAP:
+            return
+        self._told[key] = now
+        text = (f"{member.mention} I can't make you a room right now: Discord is limiting how many channels I can create in this server. "
+                f"Rooms should work again {ratelimits.when_text(seconds, upper=True)}.")
+        mentions = discord.AllowedMentions(users=[member], roles=False, everyone=False)
+        try:
+            await hub.send(text, allowed_mentions=mentions, delete_after=120)
+            return
+        except (discord.HTTPException, AttributeError):
+            pass
+        try:
+            await member.send(text.replace(member.mention + " ", "", 1) + f" (in **{discord.utils.escape_markdown(member.guild.name)}**)")
+        except discord.HTTPException:
+            pass
 
     async def _move(self, member: discord.Member, channel: discord.abc.GuildChannel) -> bool:
         try:

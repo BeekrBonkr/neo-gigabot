@@ -543,3 +543,21 @@ def test_saving_a_thread_ticket_warns_when_those_answering_cannot_see_the_channe
         assert status == 200 and body["warnings"] == [] and body["detail"] == "Saved the form Sign up"
 
     run(storage, scenario)
+
+
+def test_a_rate_limited_ticket_says_when_it_will_work_without_a_traceback(storage, caplog):
+    async def scenario(w, get, post):
+        ticket_world(w)
+        form_id = await make_ticket_form(w, post)
+
+        async def limited(*args, **kwargs):
+            raise discord.RateLimited(7200.0)
+
+        w.guild.create_text_channel = limited
+        service = service_for(w)
+        with caplog.at_level("WARNING"):
+            result = await service.respond(w.guild, service.get(GUILD, form_id), ROBIN, "robin", {"q1": "A question", "q2": "help"}, via="discord")
+        assert result["ticket_failed"] and any("limiting how many channels" in f and "about 2 hours" in f for f in result["failed"]), result
+        assert not any(r.levelname == "ERROR" for r in caplog.records)
+
+    run(storage, scenario)
