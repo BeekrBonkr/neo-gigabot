@@ -695,9 +695,10 @@ class DiscordExecutor:
                                              target=member, moderator=moderator, reason=reason)
         return f"Kicked {member.display_name}"
 
-    def _voice_channel(self, step: dict[str, Any], event: Event) -> Any:
+    def _voice_channel(self, step: dict[str, Any], event: Event, automation: dict[str, Any]) -> Any:
         """The voice channel a Join block names, else the one the event happened
-        in, else the one the member is in."""
+        in, else the one the member is in. One it wasn't given must be one the
+        person who last saved the automation can see and join (audit 4 F-168)."""
         guild, raw = event.objects["guild"], step["options"].get("channel")
         if raw:
             channel = guild.get_channel(int(raw))
@@ -712,6 +713,10 @@ class DiscordExecutor:
                     raise StepError("No voice channel was chosen, and the member isn't in one.")
         if not hasattr(channel, "bitrate"):
             raise StepError(f"#{getattr(channel, 'name', channel)} isn't a voice channel.")
+        if not raw:
+            editor = guild.get_member(int(automation.get("updated_by") or 0))
+            if editor is None or access.missing_in_channel(channel, editor, ("connect",)):
+                raise StepError("The person who last saved this automation can't see or join that voice channel, so the bot didn't join it.")
         return channel
 
     async def _music(self, step: dict[str, Any], event: Event, automation: dict[str, Any], text: Any) -> str:
@@ -726,7 +731,7 @@ class DiscordExecutor:
             if kind == "music_join":
                 from cogs.music import AutomationSession
 
-                channel = self._voice_channel(step, event)
+                channel = self._voice_channel(step, event, automation)
                 announce = options.get("announce") or "voice_chat"
                 announce_id = channel.id if announce == "voice_chat" else None
                 if announce == "channel":

@@ -385,6 +385,42 @@ def test_the_join_block_follows_the_member_into_voice(storage, monkeypatch):
         run({})
 
 
+class PrivateVoice(VoiceChannel):
+    """A staff voice channel: the moderator who saved the automation can't see or join it."""
+
+    def __init__(self, channel_id, members, guild, hidden_from) -> None:
+        super().__init__(channel_id, members, guild)
+        self.hidden_from = hidden_from
+
+    def permissions_for(self, member):
+        if member.id == self.hidden_from:
+            return discord.Permissions.none()
+        return discord.Permissions(view_channel=True, connect=True, speak=True)
+
+
+def test_join_does_not_follow_a_member_into_a_voice_channel_the_saver_cannot_see(storage):
+    from utils.automations import store
+
+    bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    staff_voice = PrivateVoice(300, [sam], guild, hidden_from=mod.id)
+    guild.get_channel = lambda cid: {channel.id: channel, staff_voice.id: staff_voice}.get(cid)
+    sam.voice = NS(channel=staff_voice)
+    joined = []
+
+    class FakeMusic:
+        async def automation_join(self, guild, channel, *, session, when_busy, announce_channel_id):
+            joined.append(channel)
+            return f"Joined {channel.name}"
+
+    bot.get_cog = lambda name: FakeMusic() if name == "Music" else None
+    cog = Automations(bot)
+    saved = store.save(storage, guild.id, "Radio", {"trigger": {"type": "message_sent", "options": {"text": "!radio"}},
+                                                     "steps": [{"type": "music_join", "options": {"leave_when_empty": False}}]}, mod.id)
+    asyncio.run(cog.engine.process(build_event("message_sent", guild, member=sam, channel=channel, message=NS(id=555, content="!radio", attachments=[], channel=channel))))
+    assert store.runs(storage, guild.id, saved["id"])  # it ran (the text channel is public)
+    assert joined == []
+
+
 def test_a_dry_run_describes_the_music_blocks(storage):
     bot, guild, channel, mod, sam, low, high = setup_server(storage)
     cog = Automations(bot)
