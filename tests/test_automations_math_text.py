@@ -48,3 +48,24 @@ def test_saving_flags_a_sum_that_can_never_work_but_not_unknown_names():
 
 def test_math_is_a_helper():
     assert "math" in variables.HELPERS
+
+
+# ---------- numbers past what a float holds (audit 4 F-167) ----------
+
+BIG = "9" * 400  # a number literal too big for a float (it reads as infinity)
+
+
+def test_saving_a_sum_with_a_huge_number_reports_it_instead_of_crashing():
+    from test_audit3_engine import flow, g, send
+
+    for text in (f"{{math:floor({BIG})}}", f"{{math:{BIG} % 2}}"):
+        rule_ = g([send("s", text)], [flow("trigger", "s")])
+        _cleaned, problems = graph.check(rule_)  # must not raise
+        assert any(p["node"] == "s" for p in problems)
+
+
+def test_a_sum_that_overflows_at_run_time_stays_as_written():
+    assert render("{math:floor(var.x / 0.1)}", {"var.x": "1e308"}) == "{math:floor(var.x / 0.1)}"
+    assert render("{math:var.x % 0.5 + floor(var.x * 0.1)}", {"var.x": "1e308"}) == "{math:var.x % 0.5 + floor(var.x * 0.1)}"
+    assert variables.math_problems("{math:floor(x / 0.1)}") == []
+

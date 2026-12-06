@@ -198,6 +198,8 @@ def calculate(expression: str, values: dict[str, Any] | None = None) -> float:
     for match in _MATH_TOKEN.finditer(str(expression or "")):
         number, name, symbol = match.groups()
         if number is not None:
+            if _number_of(number) is None:  # hundreds of digits read as infinity
+                raise MathError("A number in the sum has too many digits.")
             tokens.append(("num", float(number)))
         elif name is not None:
             tokens.append(("name", name.lower()))
@@ -245,10 +247,10 @@ def calculate(expression: str, values: dict[str, Any] | None = None) -> float:
                 value = finite(value * unary(depth))
             elif take("/"):
                 divisor = unary(depth)
-                value = value / divisor if divisor else 0.0
+                value = finite(value / divisor) if divisor else 0.0
             elif take("%"):
                 divisor = unary(depth)
-                value = math.fmod(value, divisor) if divisor else 0.0
+                value = finite(math.fmod(value, divisor)) if divisor else 0.0
             else:
                 return value
 
@@ -326,7 +328,12 @@ def calculate(expression: str, values: dict[str, Any] | None = None) -> float:
             raise MathError(f"{name} isn't a variable this automation has.")
         raise MathError(f"\"{token[1]}\" is in the wrong place.")
 
-    result = expr(0)
+    try:
+        result = expr(0)
+    except MathError:
+        raise
+    except (OverflowError, ValueError):  # e.g. floor() of a number past what a float holds
+        raise MathError("The answer is too big.") from None
     if at != len(tokens):
         raise MathError(f"\"{tokens[at][1]}\" is in the wrong place.")
     return finite(float(result))
