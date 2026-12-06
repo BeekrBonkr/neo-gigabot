@@ -469,32 +469,39 @@ class Engine:
             LOGGER.exception("Automations in guild %s failed to decide on /%s; it runs as usual", event.guild_id, event.facts.get("command_name"))
         return None
 
-    async def gate(self, event: Event, mode: str = "only_if", deadline: float | None = None) -> bool:
+    async def gate(self, event: Event, mode: str = "only_if") -> bool:
         """Ask a module's gate (its customization's Only if) whether the module
         may act: True to act. With "skip_when" a yes means stand down. Fails
-        open: no gate, an error or no answer within the deadline lets it act."""
+        open: no gate, an error or a gate over its budget lets it act."""
         automations = list(store.listening(self.storage_path, event.guild_id, event.type))
         if not automations:
             return True
-
-        async def check() -> bool:
-            automation = automations[0]  # one customization per spot
-            rule = graph.ensure_v2(automation["rule"])
-            self.load_values(automation, event)
-            run = flow.Run(self, automation, event, rule, dry=True)
-            passed, checks = _only_if(run)
-            acts = passed if mode == "only_if" else not passed
-            self._log(automation, event, "ok" if acts else "skipped",
-                      {"conditions": checks, "gate": "The module went ahead." if acts else "The module stood down."})
-            return acts
-
         try:
-            return await asyncio.wait_for(check(), timeout=BEFORE_DEADLINE if deadline is None else deadline)
-        except asyncio.TimeoutError:
-            LOGGER.warning("A module gate in guild %s took too long; the module acts as usual", event.guild_id)
+            return self._gate(automations[0], event, mode)  # one customization per spot
+        except Budget as exc:
+            LOGGER.warning("A module gate in guild %s went over its budget (%s); the module acts as usual", event.guild_id, exc)
         except Exception:  # noqa: BLE001 - failing open: a broken gate never stops a module
             LOGGER.exception("A module gate in guild %s failed; the module acts as usual", event.guild_id)
         return True
+
+    def _gate(self, automation: dict[str, Any], event: Event, mode: str) -> bool:
+        """The gate itself. It runs while the module waits, so it has a tight
+        budget of its own (watch_busy) and counts in the server's budgets (audit 4 F-161).
+        Only a decision to stand down is logged."""
+        if self.limits.guild_busy(event.guild_id) or not self.limits.conditions_allowed(event.guild_id):
+            return True
+        self.load_values(automation, event)
+        run = flow.Run(self, automation, event, graph.ensure_v2(automation["rule"]), dry=True)
+        run.gate = True
+        try:
+            passed, checks = _only_if(run)
+        finally:
+            self.limits.add_busy(event.guild_id, run.busy())
+            self.limits.add_condition_evaluations(event.guild_id, run.evaluated)
+        acts = passed if mode == "only_if" else not passed
+        if not acts:
+            self._log(automation, event, "skipped", {"conditions": checks, "gate": "The module stood down."})
+        return acts
 
     def stop(self) -> None:
         for worker in self._workers.values():
@@ -767,7 +774,11 @@ class Engine:
         raise (error or Budget)(message)
 
     def watch_busy(self, run: "flow.Run") -> None:
-        """Called after each value is worked out: the run's time budget."""
+        """Called after each value is worked out: the run's time budget, and a
+        module gate's own tighter one (the module is waiting for its answer)."""
+        if getattr(run, "gate", False) and (run.busy() * 1000 > model.LIMITS["gate_busy_ms"]
+                                            or run.evaluated > model.LIMITS["gate_evaluations"]):
+            self._tripped(run, "The gate took too long to decide, so the module went ahead.")
         seconds = model.LIMITS["run_busy_seconds"]
         if run.busy() > seconds:
             self._tripped(run, f"One run kept the bot busy for more than {seconds} seconds. Make the automation smaller.")

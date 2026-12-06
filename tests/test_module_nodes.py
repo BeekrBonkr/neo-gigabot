@@ -151,7 +151,7 @@ def test_no_gate_lets_the_module_act_and_a_gate_can_stop_it(storage):
     # "skip when" turns it round: a yes makes the module stand down
     assert asyncio.run(run.gate(event(GATE, member_is_bot=False), mode="skip_when")) is False
     logged = store.runs(storage, 1, store.customizations(storage, 1)[GATE]["id"])
-    assert {r["status"] for r in logged} == {"ok", "skipped"}
+    assert [r["status"] for r in logged] == ["skipped", "skipped"]  # only decisions to stand down are logged (audit 4 F-161)
 
 
 def test_a_broken_gate_never_stops_the_module(storage, monkeypatch):
@@ -162,6 +162,25 @@ def test_a_broken_gate_never_stops_the_module(storage, monkeypatch):
         raise RuntimeError("broken")
 
     monkeypatch.setattr("utils.automations.engine._only_if", boom)
+    assert asyncio.run(run.gate(event(GATE, member_is_bot=False))) is True
+
+
+def test_a_slow_gate_lets_the_module_act(storage):
+    """Audit 4 F-161: the gate has a tight budget of its own that really stops
+    it (the old 1.5 s deadline could not interrupt anything), and logs nothing."""
+    ticks = iter(range(0, 10_000))
+    run = Engine(storage, Executor(), clock=lambda: next(ticks) * 1.0, rng=random.Random(1), now=lambda: NOW)  # every look at the clock: a second on
+    store.save(storage, 1, builtins.addon_name("welcome", "gate"), gate_rule(is_bot=True), 7)  # says no for humans
+    assert asyncio.run(run.gate(event(GATE, member_is_bot=False))) is True
+    assert store.runs(storage, 1, store.customizations(storage, 1)[GATE]["id"]) == []
+
+
+def test_a_gate_counts_in_the_servers_budgets(storage, monkeypatch):
+    run = engine(storage)
+    store.save(storage, 1, builtins.addon_name("welcome", "gate"), gate_rule(is_bot=True), 7)
+    assert asyncio.run(run.gate(event(GATE, member_is_bot=False))) is False
+    assert run.limits.guild_condition_evaluations[1][1] >= 1 and 1 in run.limits.busy_time
+    monkeypatch.setitem(model.LIMITS, "condition_evaluations_per_minute_guild", 0)  # the server used its Only if checks up
     assert asyncio.run(run.gate(event(GATE, member_is_bot=False))) is True
 
 

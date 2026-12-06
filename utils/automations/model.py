@@ -44,6 +44,8 @@ LIMITS: dict[str, int] = {
     "condition_evaluations_per_minute_guild": 6000,  # "Only if" work that didn't pass, on its own count (audit 3 F-124)
     "guild_busy_ms_per_minute": 500,  # bot-wide guard: a server over this share of the bot's time has its runs skipped
     "weight_per_customization": 50,  # a module customization (one socket's blocks); owner-approved plan 2026-12-05
+    "gate_evaluations": 100,        # values one module gate may work out; over it the module acts as usual (audit 4 F-161)
+    "gate_busy_ms": 250,            # time one module gate may keep the bot busy while the module waits; over it the module acts
     "steps_per_automation": 16,     # only for splitting migrated /autorole automations: 16 Give a role blocks (6 each) stay under the weight cap
     "chain_depth": 5,
     "runs_per_minute": 30,          # per automation, for runs the bot caused; going over pauses it (a loop)
