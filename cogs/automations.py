@@ -1206,6 +1206,13 @@ class Automations(commands.Cog):
         done, _ = await asyncio.wait(started, timeout=SCHEDULE_WAIT_SECONDS)
         return sum(task.result() for task in done if not task.cancelled() and task.exception() is None)
 
+    @staticmethod
+    def _switch_of(automation: dict[str, Any]) -> str:
+        """The module whose switch an automation follows: a module customization
+        follows its own module, not the Automations switch (audit 4 F-163)."""
+        spot = builtins.parse_trigger(automation.get("builtin") or "")
+        return builtins.BUILTINS[spot[0]]["module"] if spot else MODULE
+
     def _forget_resume_run(self, guild_id: int, task: asyncio.Task) -> None:
         if self._resume_runs.get(guild_id) is task:
             del self._resume_runs[guild_id]
@@ -1225,7 +1232,7 @@ class Automations(commands.Cog):
                 if guild is None or automation is None:
                     continue  # the server or the automation is gone
                 event = self.restore_event(guild, pending["event"])
-                if not automation["active"] or not module_enabled(self.bot.storage_path, guild.id, MODULE):
+                if not automation["active"] or not module_enabled(self.bot.storage_path, guild.id, self._switch_of(automation)):
                     store.log_run(self.bot.storage_path, automation, "skipped", event.summary, {"error": "It was switched off while it waited, so the rest didn't run."})
                     continue
                 await self.engine.resume(automation, event, pending["steps"])
