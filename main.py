@@ -164,6 +164,10 @@ class GigaBot(commands.Bot):
         from utils.automations.migrate_v2 import migrate as migrate_automations_to_graphs
 
         migrate_automations_to_graphs(self.storage_path)
+        # Module customizations of spots that were removed: deleted, with a copy kept.
+        from utils.automations.migrate_orphans import sweep as sweep_removed_spots
+
+        sweep_removed_spots(self.storage_path)
 
         await self.sync_commands_if_changed()
 
