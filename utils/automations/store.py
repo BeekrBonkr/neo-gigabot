@@ -293,6 +293,22 @@ def customizations(storage_path: Path, guild_id: int) -> dict[str, dict[str, Any
     return {entry["builtin"]: entry for entry in list_for_guild(storage_path, guild_id) if entry["builtin"]}
 
 
+def _clash(name: str, rule: Any) -> str:
+    """Refusals while saving name a module's nodes as such, never as an automation (audit 4 UX-77)."""
+    if builtins.customizes(rule):
+        return f"An automation is already called \"{name}\", the name this module spot's customization uses. Rename that automation first."
+    return f"There is already an automation called \"{name}\"."
+
+
+def _gone(rule: Any) -> str:
+    return "That module customization no longer exists. Reload the page." if builtins.customizes(rule) else "That automation no longer exists."
+
+
+def _changed(rule: Any) -> str:
+    what = "the module's nodes" if builtins.customizes(rule) else "this automation"
+    return f"Someone else changed {what} since you opened it. Reload the page to see their version, then make your changes again."
+
+
 def save(storage_path: Path, guild_id: int, name: Any, rule: Any, user_id: int, automation_id: int | None = None,
          *, enabled: bool | None = None, bypass_limit: bool = False, limit_exempt: bool = False,
          expected_updated_at: str | None = None) -> dict[str, Any]:
@@ -311,7 +327,7 @@ def save(storage_path: Path, guild_id: int, name: Any, rule: Any, user_id: int, 
         automation_id = _save_locked(storage_path, guild_id, name, cleaned, user_id, automation_id, now,
                                      enabled=enabled, bypass_limit=bypass_limit, limit_exempt=limit_exempt, expected_updated_at=expected_updated_at)
     except sqlite3.IntegrityError:
-        raise AutomationError(f"There is already an automation called \"{name}\".") from None
+        raise AutomationError(_clash(name, cleaned)) from None
     _drop_index(storage_path)
     if before is None or (before.get("rule") or {}).get("trigger") != cleaned.get("trigger"):
         clear_schedule(storage_path, automation_id)  # a changed schedule counts from now
@@ -329,7 +345,7 @@ def _save_locked(storage_path: Path, guild_id: int, name: str, cleaned: dict[str
             (int(guild_id), name, int(automation_id or 0), socket_for(cleaned)),
         ).fetchone()
         if clash:
-            raise AutomationError(f"There is already an automation called \"{name}\".")
+            raise AutomationError(_clash(name, cleaned))
         socket = socket_for(cleaned)
         if not (bypass_limit and automation_id is None and not socket):
             _place_checks(connection, guild_id, automation_id, socket)
@@ -346,14 +362,14 @@ def _save_locked(storage_path: Path, guild_id: int, name: str, cleaned: dict[str
             row = connection.execute("SELECT id, rule, updated_at, draft_updated_at, published FROM automations WHERE id = ? AND guild_id = ?",
                                      (int(automation_id), int(guild_id))).fetchone()
             if row is None:
-                raise AutomationError("That automation no longer exists.")
+                raise AutomationError(_gone(cleaned))
             if enabled is None and not row["published"]:
                 enabled = True  # a draft's first publish switches it on, as publishing a new one does (audit 3 UX-59)
             version = max(row["updated_at"], row["draft_updated_at"] or "")
             # Only the whole version counts: a draft saved since by someone else
             # makes it newer, so publishing over it is refused (audit 3 F-118).
             if expected_updated_at is not None and str(expected_updated_at) != version:
-                raise AutomationConflict("Someone else changed this automation since you opened it. Reload the page to see their version, then make your changes again.")
+                raise AutomationConflict(_changed(cleaned))
             now = _stamp(version)
             if _behavior(row["rule"]) != _behavior(cleaned):
                 # Runs waiting on the old steps don't go on with them (audit F-82).
@@ -394,7 +410,7 @@ def save_draft(storage_path: Path, guild_id: int, name: Any, rule: Any, user_id:
 
     name = clean_name(name)
     if not isinstance(rule, dict):
-        raise model.RuleError("An automation must be a JSON object.")
+        raise model.RuleError("What was sent must be a JSON object.")
     check_shape(rule)
     draft = graph.ensure_v2(rule)
     text = json.dumps(draft)
@@ -408,7 +424,7 @@ def save_draft(storage_path: Path, guild_id: int, name: Any, rule: Any, user_id:
             clash = connection.execute("SELECT id FROM automations WHERE guild_id = ? AND name = ? COLLATE NOCASE AND id != ? AND builtin = '' AND ? = ''",
                                        (int(guild_id), name, int(automation_id or 0), socket_for(draft))).fetchone()
             if clash:
-                raise AutomationError(f"There is already an automation called \"{name}\".")
+                raise AutomationError(_clash(name, draft))
             _place_checks(connection, guild_id, automation_id, socket_for(draft))
             if automation_id is None:
                 cursor = connection.execute(
@@ -420,10 +436,10 @@ def save_draft(storage_path: Path, guild_id: int, name: Any, rule: Any, user_id:
                 row = connection.execute("SELECT updated_at, draft_updated_at, published FROM automations WHERE id = ? AND guild_id = ?",
                                          (int(automation_id), int(guild_id))).fetchone()
                 if row is None:
-                    raise AutomationError("That automation no longer exists.")
+                    raise AutomationError(_gone(draft))
                 version = max(row["updated_at"], row["draft_updated_at"] or "")
                 if expected_version is not None and str(expected_version) != version:
-                    raise AutomationConflict("Someone else changed this automation since you opened it. Reload the page to see their version, then make your changes again.")
+                    raise AutomationConflict(_changed(draft))
                 now = _stamp(version)
                 if row["published"]:  # what runs keeps its name until the draft is published
                     connection.execute("UPDATE automations SET draft_name = ?, draft_rule = ?, draft_updated_at = ? WHERE id = ?",
@@ -432,7 +448,7 @@ def save_draft(storage_path: Path, guild_id: int, name: Any, rule: Any, user_id:
                     connection.execute("UPDATE automations SET name = ?, rule = ?, draft_rule = ?, draft_updated_at = ? WHERE id = ?",
                                        (name, json.dumps(cleaned), text, now, int(automation_id)))
     except sqlite3.IntegrityError:
-        raise AutomationError(f"There is already an automation called \"{name}\".") from None
+        raise AutomationError(_clash(name, draft)) from None
     _drop_index(storage_path)
     return get(storage_path, guild_id, automation_id)
 
@@ -451,7 +467,7 @@ def check_draft(rule: Any) -> None:
     from utils.automations import graph
 
     if not isinstance(rule, dict):
-        raise model.RuleError("An automation must be a JSON object.")
+        raise model.RuleError("What was sent must be a JSON object.")
     check_shape(rule)
     draft = graph.ensure_v2(rule)
     if len(json.dumps(draft)) > MAX_DRAFT_BYTES:
@@ -811,7 +827,8 @@ def add_pending(storage_path: Path, automation: dict[str, Any], run_at: datetime
     with connect(storage_path) as connection:
         count = connection.execute("SELECT COUNT(*) FROM automation_pending WHERE guild_id = ?", (int(automation["guild_id"]),)).fetchone()[0]
         if count >= MAX_PENDING_PER_GUILD:
-            raise AutomationError(f"This server already has {MAX_PENDING_PER_GUILD} automation runs waiting.")
+            raise AutomationError(f"This server already has {MAX_PENDING_PER_GUILD} runs waiting."
+                                  if builtins.customizes(automation) else f"This server already has {MAX_PENDING_PER_GUILD} automation runs waiting.")
         cursor = connection.execute(
             "INSERT INTO automation_pending (automation_id, guild_id, run_at, steps, event) VALUES (?, ?, ?, ?, ?)",
             (int(automation["id"]), int(automation["guild_id"]), _iso(run_at), json.dumps(steps), json.dumps(event, default=str)),

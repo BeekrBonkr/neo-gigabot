@@ -36,12 +36,13 @@ class AutomationRoutes:
         router.add_post("/v1/guilds/{guild_id}/module-nodes/{key}", self.h_module_nodes_action)
         router.add_post("/v1/guilds/{guild_id}/automation-variables", self.h_automation_variables_action)
 
-    def _builder(self, guild: discord.Guild, user_id: int) -> discord.Member:
+    def _builder(self, guild: discord.Guild, user_id: int, *, module: bool = False) -> discord.Member:
         member = guild.get_member(user_id)
         if member is None:
             raise self.Error(403, "You are not a member of this server.")
         if not access.may_build(self.storage, guild, member):
-            raise self.Error(403, "Building automations needs the Manage Server permission, or the permission this server chose for changing modules on the website.")
+            what = "Changing a module's nodes" if module else "Building automations"  # never call modules automations (audit 4 UX-77)
+            raise self.Error(403, f"{what} needs the Manage Server permission, or the permission this server chose for changing modules on the website.")
         return member
 
     def _names(self, guild: discord.Guild) -> dict[str, str]:
@@ -96,7 +97,7 @@ class AutomationRoutes:
         """A module's node layout for one server: its sealed blocks with their
         knobs' current values, and what the server put in each spot."""
         guild = self._guild(request)
-        member = self._builder(guild, self._user_id(request, request.query.get("user_id", "")))
+        member = self._builder(guild, self._user_id(request, request.query.get("user_id", "")), module=True)
         key = request.match_info["key"]
         spec = next((b for b in builtins.catalog() if b["key"] == key), None)
         if spec is None:
@@ -126,7 +127,7 @@ class AutomationRoutes:
         stores any, so a refusal changes nothing."""
         guild = self._guild(request)
         body = await self._json(request)
-        member = self._builder(guild, self._user_id(request, str(body.get("user_id", ""))))
+        member = self._builder(guild, self._user_id(request, str(body.get("user_id", ""))), module=True)
         if not access.modules_access(self.storage, guild, member)["manage"]:
             # a spot can make a safety or logging module stand down, so it needs what switching the module off needs (audit 4 F-150)
             raise self.Error(403, "Changing a module's nodes needs the permission this server chose for changing modules on the website.")

@@ -305,6 +305,17 @@ def is_socket(trigger_type: Any) -> bool:
     return parse_trigger(trigger_type) is not None
 
 
+def customizes(thing: Any) -> bool:
+    """A module customization: a row with its spot set, or a rule on a spot's
+    trigger. What people read about it never calls it an automation (audit 4 UX-77)."""
+    if not isinstance(thing, dict):
+        return False
+    if thing.get("builtin"):
+        return True
+    trigger = thing.get("trigger")
+    return is_socket(trigger.get("type") if isinstance(trigger, dict) else None)
+
+
 def module_of(automation: Any) -> dict[str, Any] | None:
     """The module a customization belongs to (its BUILTINS entry), None for an automation."""
     found = parse_trigger(automation.get("builtin")) if isinstance(automation, dict) else None

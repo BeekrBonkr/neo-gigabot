@@ -39,6 +39,11 @@ SCHEDULE_WAIT_SECONDS = 20
 STATUS_ICONS = {"ok": "✅", "failed": "❌", "skipped": "⏭️", "paused": "⏸️", "stopped": "🛑"}
 
 
+def _saved_this(automation: dict[str, Any]) -> str:
+    """Who a run acts as, in run log wording: a module's nodes are never an automation (audit 4 UX-77)."""
+    return "published the module's nodes" if builtins.customizes(automation) else "saved this automation"
+
+
 def _plain(name: str) -> str:
     return discord.utils.escape_mentions(discord.utils.escape_markdown(str(name)))
 
@@ -309,7 +314,7 @@ class DiscordExecutor:
         editor = guild.get_member(int(automation["updated_by"]))
         if editor is None or channel.permissions_for(editor).view_channel:
             return None
-        return "It happened in a channel the person who last saved this automation can't see, so it didn't run there."
+        return f"It happened in a channel the person who last {_saved_this(automation)} can't see, so it didn't run there."
 
     def facts_for(self, kind: str, value: Any) -> dict[str, Any]:
         """Facts about a member or channel wired into a condition or block."""
@@ -325,13 +330,13 @@ class DiscordExecutor:
         if member is None or not hasattr(member, "top_role"):
             raise StepError("The member is no longer in the server.")
         if member.id == guild.owner_id:
-            raise StepError("Automations don't act on the server owner this way.")
+            raise StepError(("Module nodes" if builtins.customizes(automation) else "Automations") + " don't act on the server owner this way.")
         if guild.me is not None and member.top_role >= guild.me.top_role and member.id != guild.me.id:
             raise StepError("The member's highest role is at or above the bot's.")
         saver = automation.get("updated_by")
         editor = guild.get_member(int(saver)) if saver else None
         if editor is not None and editor.id != guild.owner_id and member.id != editor.id and member.top_role >= editor.top_role:
-            raise StepError("The member's highest role is at or above that of whoever saved this automation.")
+            raise StepError(f"The member's highest role is at or above that of whoever {_saved_this(automation)}.")
 
     def wired_problem(self, step: dict[str, Any], event: Event, automation: dict[str, Any]) -> str | None:
         """Saving checks the roles and channels typed into a block; wired ones are
@@ -661,15 +666,17 @@ class DiscordExecutor:
         if member is None or not hasattr(member, "top_role"):
             raise StepError("The member is no longer in the server.")
         editor = guild.get_member(int(automation["updated_by"]))
+        module = builtins.module_of(automation)  # a module customization: named after its module (audit 4 UX-77)
         if member.bot or member.id == guild.owner_id:
-            raise StepError("Automations don't moderate bots or the server owner.")
+            raise StepError(("Module nodes" if module else "Automations") + " don't moderate bots or the server owner.")
         if guild.me is not None and member.top_role >= guild.me.top_role:
             raise StepError("The member's highest role is at or above the bot's.")
         if editor is not None and editor.id != guild.owner_id and member.top_role >= editor.top_role:
-            raise StepError("The member's highest role is at or above that of whoever saved this automation.")
+            raise StepError(f"The member's highest role is at or above that of whoever {_saved_this(automation)}.")
         moderator = editor or self.bot.user
         self.remember_own(guild.id, member.id, "case")  # so "A moderator acts on a member" doesn't start from this
-        reason = (text(options.get("reason") or "") or "No reason given")[:450] + f" (automation: {automation['name']})"
+        reason = (text(options.get("reason") or "") or "No reason given")[:450] + (f" ({module['name']} module)" if module else f" (automation: {automation['name']})")
+        source = f"{module['name']} Module" if module else "Automation"
         moderation = self.bot.get_cog("Moderation")
         embeds = self.bot.embeds
         if kind == "warn_member":
@@ -678,7 +685,7 @@ class DiscordExecutor:
             if moderation is not None:
                 if options.get("notify", True):
                     await moderation._try_dm(member, embeds.warning_embed("You Were Warned", f"You were warned in **{guild.name}**.\nReason: {reason}"), guild_id=guild.id)
-                await moderation._log_mod_action(guild, event="warn", title="⚠️ Automation Warning", color=embeds.warning_color,
+                await moderation._log_mod_action(guild, event="warn", title=f"⚠️ {source} Warning", color=embeds.warning_color,
                                                  target=member, moderator=moderator, reason=reason)
                 await moderation.escalate_warning(guild, member, total)
             return f"Warned {member.display_name} (warning {total})"
@@ -691,7 +698,7 @@ class DiscordExecutor:
             if moderation is not None:
                 if options.get("notify", True):
                     await moderation._try_dm(member, embeds.warning_embed("You Were Muted", f"You were muted in **{guild.name}** for {ago(seconds)}.\nReason: {reason}"), guild_id=guild.id)
-                await moderation._log_mod_action(guild, event="mute", title="🔇 Automation Timeout", color=embeds.warning_color,
+                await moderation._log_mod_action(guild, event="mute", title=f"🔇 {source} Timeout", color=embeds.warning_color,
                                                  target=member, moderator=moderator, reason=reason, duration=ago(seconds))
             return f"Timed out {member.display_name} for {ago(seconds)}"
         notified = False
@@ -706,7 +713,7 @@ class DiscordExecutor:
                 await moderation._take_back_dm(member, guild, "kicked", bool(notified))
             raise
         if moderation is not None:
-            await moderation._log_mod_action(guild, event="kick", title="👢 Automation Kick", color=embeds.warning_color,
+            await moderation._log_mod_action(guild, event="kick", title=f"👢 {source} Kick", color=embeds.warning_color,
                                              target=member, moderator=moderator, reason=reason)
         return f"Kicked {member.display_name}"
 

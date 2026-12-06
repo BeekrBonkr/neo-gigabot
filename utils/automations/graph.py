@@ -195,7 +195,7 @@ OPERATORS.update(INFO)
 NOTE_COLORS = ("yellow", "pink", "blue", "green", "purple")
 NOTES: dict[str, dict[str, Any]] = {
     "comment": {"label": "sticky note", "group": "Notes",
-                "help": "A sticky note for people reading this automation. Markdown works. It never runs.",
+                "help": "A sticky note for people reading these nodes. Markdown works. It never runs.",
                 "fields": [field("text", "Note", "text", max=4000, socket=False, strip=False),
                            field("color", "Color", "choice", default="yellow", choices=list(NOTE_COLORS)),
                            field("w", "Width", "number", default=280, min=160, max=1200, socket=False),
@@ -531,10 +531,10 @@ def check(rule: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """(the rule cleaned as far as it goes, its problems). Raises RuleError only
     for something that isn't a rule at all, never for what someone built."""
     if not isinstance(rule, dict):
-        raise RuleError("An automation must be a JSON object.")
+        raise RuleError("What was sent must be a JSON object.")
     rule = ensure_v2(rule)
     if rule.get("v") != VERSION:
-        raise RuleError(f"This automation was made for a newer version ({rule.get('v')}).")
+        raise RuleError(f"{'These nodes were' if builtins.customizes(rule) else 'This automation was'} made for a newer version ({rule.get('v')}).")
     problems = Problems()
 
     # the Event
@@ -566,7 +566,7 @@ def check(rule: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     # the nodes
     raw_nodes = [n for n in rule.get("nodes") or [] if isinstance(n, dict)] if isinstance(rule.get("nodes"), list) else []
     if len(raw_nodes) > LIMITS["nodes_per_automation"]:
-        problems.add(f"An automation can have up to {LIMITS['nodes_per_automation']} nodes.", None)
+        problems.add(f"{'A module customization' if builtins.customizes(rule) else 'An automation'} can have up to {LIMITS['nodes_per_automation']} nodes.", None)
         raw_nodes = raw_nodes[:LIMITS["nodes_per_automation"]]
     seen: dict[str, dict[str, Any]] = {}
     for raw in raw_nodes:
@@ -608,7 +608,7 @@ def check(rule: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
             taken_inputs.add((target, to_port))
         links.append({"from": source, "port": port, "to": target, "toPort": to_port})
     if _has_cycle(links):
-        problems.add("The wires go round in a circle somewhere. Automations can't loop.", None)
+        problems.add("The wires go round in a circle somewhere. " + ("Nodes can't loop." if builtins.customizes(rule) else "Automations can't loop."), None)
         links = _break_cycles(links)
 
     wired = {(link["to"], link["toPort"]) for link in links if link["toPort"] != "in"}

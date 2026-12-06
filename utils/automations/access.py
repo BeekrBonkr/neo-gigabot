@@ -15,7 +15,7 @@ import discord
 
 from utils import site_access
 from utils.numbers import is_digits
-from utils.automations import model
+from utils.automations import builtins, model
 from utils.settings import get_guild_settings
 
 PERMISSION_LABELS = {
@@ -80,6 +80,11 @@ def modules_access(storage_path, guild: Any, member: Any) -> dict[str, bool]:
     return dict(access["modules"])
 
 
+def _this(rule: Any) -> str:
+    """How a sentence names the rule: a module's nodes are never an automation (audit 4 UX-77)."""
+    return "the module's nodes" if builtins.customizes(rule) else "this automation"
+
+
 def editor_problems(guild: Any, member: Any, rule: dict[str, Any]) -> list[str]:
     """What this person may not have the rule do, as sentences."""
     problems = []
@@ -89,7 +94,7 @@ def editor_problems(guild: Any, member: Any, rule: dict[str, Any]) -> list[str]:
     if not (is_owner or permissions.administrator):
         missing = sorted(p for p in editor_needs if not getattr(permissions, p, False))
         if missing:
-            problems.append("You need " + ", ".join(label(p) for p in missing) + " for the blocks of this automation.")
+            problems.append("You need " + ", ".join(label(p) for p in missing) + f" for the blocks of {_this(rule)}.")
         problems += channel_problems(guild, member, rule)
     me = guild.me
     for role_id in sorted(model.role_ids(rule)):
@@ -182,7 +187,7 @@ def channel_problems(guild: Any, member: Any, rule: dict[str, Any]) -> list[str]
     for raw in rule.get("trigger", {}).get("options", {}).get("channels") or []:
         channel = _find_channel(guild, raw)
         if channel is not None and missing_in_channel(channel, member, ()):
-            problem = f"You need View Channel in #{getattr(channel, 'name', channel.id)} to have an automation listen there."
+            problem = f"You need View Channel in #{getattr(channel, 'name', channel.id)} to have {_this(rule)} listen there."
             if problem not in problems:
                 problems.append(problem)
     for step in model.blocks(rule):
@@ -202,7 +207,7 @@ def channel_problems(guild: Any, member: Any, rule: dict[str, Any]) -> list[str]
             command = model._command(step) or {} if key == "channel" else {}
             missing = missing_in_channel(channel, member, (*needs, *command.get("permissions", [])))
             if missing:
-                problem = f"You need {', '.join(dict.fromkeys(missing))} in #{getattr(channel, 'name', channel.id)} for the blocks of this automation."
+                problem = f"You need {', '.join(dict.fromkeys(missing))} in #{getattr(channel, 'name', channel.id)} for the blocks of {_this(rule)}."
                 if problem not in problems:
                     problems.append(problem)
     return problems
@@ -268,9 +273,14 @@ def missing_for_step(guild: Any, step: dict[str, Any], channel: Any) -> list[str
 def runtime_problem(storage_path, guild: Any, automation: dict[str, Any]) -> str | None:
     """Why the automation must pause now, or None. Checked before each run."""
     editor = guild.get_member(int(automation["updated_by"]))
+    module = builtins.customizes(automation)
     if editor is None:
+        if module:
+            return "The person who last published it is no longer in the server. Someone who can change modules has to publish the module's nodes again."
         return "The person who last saved it is no longer in the server. Someone who can build automations has to save it again."
     if not may_build(storage_path, guild, editor):
+        if module:
+            return f"{editor.display_name}, who last published it, can no longer change modules. Publish the module's nodes again to take it over."
         return f"{editor.display_name}, who last saved it, can no longer build automations. Save it again to take it over."
     problems = editor_problems(guild, editor, automation["rule"])
     if problems:

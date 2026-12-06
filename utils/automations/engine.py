@@ -21,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
-from utils.automations import flow, graph, hooks, model, patterns, sensing, store
+from utils.automations import builtins, flow, graph, hooks, model, patterns, sensing, store
 from utils.automations.variables import render
 
 LOGGER = logging.getLogger(__name__)
@@ -340,7 +340,7 @@ class Limits:
             return "pause"
         hourly = self._count(self.guild_runs, automation["guild_id"], 3600)
         if len(hourly) >= model.LIMITS["runs_per_hour_guild"]:
-            return "This server has reached its automation runs for this hour."
+            return f"{_whose(automation)} have used up their runs for this hour." if builtins.customizes(automation) else "This server has reached its automation runs for this hour."
         if runs is not None:
             runs.append(self.clock())
         hourly.append(self.clock())
@@ -565,9 +565,9 @@ class Engine:
         if limited and member_id is not None and self.limits.member_throttled(automation, member_id):
             return None
         if limited and not deciding and self.limits.guild_busy(event.guild_id):
-            return self._log(automation, event, "skipped", {"error": "This server's automations used their share of the bot's time this minute."})
+            return self._log(automation, event, "skipped", {"error": f"{_whose(automation)} used their share of the bot's time this minute."})
         if limited and not deciding and not skip_conditions and not self.limits.conditions_allowed(event.guild_id):
-            return self._log(automation, event, "skipped", {"error": "This server's automations checked their Only if too many times this minute."})
+            return self._log(automation, event, "skipped", {"error": f"{_whose(automation)} checked their Only if too many times this minute."})
         self.load_values(automation, event)
         run = flow.Run(self, automation, event, rule, dry=dry)
         try:
@@ -787,29 +787,29 @@ class Engine:
             self._tripped(run, "The gate took too long to decide, so the module went ahead.")
         seconds = model.LIMITS["run_busy_seconds"]
         if run.busy() > seconds:
-            self._tripped(run, f"One run kept the bot busy for more than {seconds} seconds. Make the automation smaller.")
+            self._tripped(run, f"One run kept the bot busy for more than {seconds} seconds. {_smaller(run)}")
 
     def counted(self, run: "flow.Run") -> None:
         """Called before each block: the run's budgets, then the server's."""
         limit = model.LIMITS["evaluations_per_run"]
         if run.evaluated > limit:
-            self._tripped(run, f"One run worked out more than {limit} blocks and values. Make the automation smaller.")
+            self._tripped(run, f"One run worked out more than {limit} blocks and values. {_smaller(run)}")
         seconds = model.LIMITS["run_busy_seconds"]
         if run.busy() > seconds:
-            self._tripped(run, f"One run kept the bot busy for more than {seconds} seconds. Make the automation smaller.")
+            self._tripped(run, f"One run kept the bot busy for more than {seconds} seconds. {_smaller(run)}")
         if run.dry or unlimited(run.automation, run.event):
             return
         new, run.counted_evaluations = run.evaluated - run.counted_evaluations, run.evaluated
         if not self.limits.add_evaluations(run.event.guild_id, new):
-            self._tripped(run, "Not done: this server's automations worked out too much this minute.", StepError)
+            self._tripped(run, f"Not done: {_whose(run.automation).lower()} worked out too much this minute.", StepError)
 
     def acted(self, run: "flow.Run", node_type: str) -> None:
         """Called before each block that acts on Discord."""
         limit = model.LIMITS["actions_per_run"]
         if run.actions > limit:
-            self._tripped(run, f"One run did more than {limit} things on Discord. Make the automation smaller, or split it.")
+            self._tripped(run, f"One run did more than {limit} things on Discord. " + (_smaller(run) if builtins.customizes(run.automation) else "Make the automation smaller, or split it."))
         if not run.dry and not unlimited(run.automation, run.event) and not self.limits.action_allowed(run.event.guild_id):
-            self._tripped(run, "Not done: this server's automations did too much on Discord this minute.", StepError)
+            self._tripped(run, f"Not done: {_whose(run.automation).lower()} did too much on Discord this minute.", StepError)
 
     async def _pause(self, automation: dict[str, Any], reason: str) -> None:
         store.pause(self.storage_path, automation["id"], reason)
@@ -823,6 +823,16 @@ class Engine:
         if not dry and automation.get("id"):
             store.log_run(self.storage_path, automation, status, event.summary, detail, self.now())
         return entry
+
+
+def _whose(automation: dict[str, Any]) -> str:
+    """Whose shared budget ran out, as a run log says it (audit 4 UX-77)."""
+    return "This server's automations and module nodes" if builtins.customizes(automation) else "This server's automations"
+
+
+def _smaller(run: "flow.Run") -> str:
+    """What to do about a run over its budget: a module's nodes are never an automation (audit 4 UX-77)."""
+    return "Make the module's nodes smaller." if builtins.customizes(run.automation) else "Make the automation smaller."
 
 
 def snapshot(event: Event) -> dict[str, Any]:
