@@ -464,6 +464,8 @@ def to_v2(rule: dict[str, Any]) -> dict[str, Any]:
     layout = rule.get("layout")
     if isinstance(layout, dict):
         converted["layout"] = {key: point for key, point in layout.items() if key in used}
+    if _template_key(rule.get("template")):
+        converted["template"] = rule["template"]
     return converted
 
 
@@ -525,6 +527,11 @@ def _clean_options(spec: dict[str, Any], options: Any, node_id: str, wired: set[
             default = spec_field.get("default")
             cleaned[key] = list(default) if isinstance(default, list) else default
     return cleaned
+
+
+def _template_key(value: Any) -> str:
+    """A template key worth keeping on a rule (lowercase letters, digits and dashes), or ''."""
+    return value if isinstance(value, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,47}", value) else ""
 
 
 def check(rule: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -671,6 +678,9 @@ def check(rule: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     layout = model._layout(rule.get("layout"), ids)
     if layout:
         cleaned["layout"] = layout
+    template = _template_key(rule.get("template"))
+    if template:  # the template it was started from, so the editor's Reset can go back to it (owner, B-19)
+        cleaned["template"] = template
     collapsed = rule.get("collapsed")
     if isinstance(collapsed, list):
         kept = sorted({n for n in collapsed if isinstance(n, str) and n in ids})
