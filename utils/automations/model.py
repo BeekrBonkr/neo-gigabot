@@ -461,6 +461,99 @@ STEPS: dict[str, dict[str, Any]] = {
 # has to be quick, so nothing that waits on Discord comes before the decision.
 # Acting on the command (logging it, telling a channel) is a job for a
 # "A command was used" automation, which sees blocked commands too.
+# Help for nodes that don't carry their own (owner, 2026-12-06): one plain sentence, a Discord limit only where it
+# bites, and for events the variables they give. Shown in the node's "i" and the editor's Help menu.
+_NODE_HELP = {
+    # ---- events ----
+    "member_join": "Runs when someone joins the server, bots included. Gives: member.",
+    "member_leave": "Runs when someone leaves, is kicked or is banned; they are already gone. Gives: member.",
+    "message_sent": "Runs when someone posts a message that matches your filters. Gives: member, channel, message.",
+    "message_edited": "Runs when someone edits a message that matches your filters; message.before has the old text. Gives: member, channel, message.",
+    "message_deleted": "Runs when a message is deleted; the message is gone, but its text can still be read. Gives: member, channel, message.",
+    "reaction_added": "Runs when someone adds a reaction, optionally only one emoji or one message. Gives: member, channel, message, emoji.",
+    "reaction_removed": "Runs when someone takes a reaction back, optionally only one emoji or one message. Gives: member, channel, message, emoji.",
+    "role_added": "Runs when a member gets a role, from anyone or anything. Gives: member, role.",
+    "role_removed": "Runs when a member loses a role, from anyone or anything. Gives: member, role.",
+    "nickname_changed": "Runs when a member's server nickname changes. Gives: member, nickname (before and after).",
+    "boost_start": "Runs when a member starts boosting the server. Gives: member.",
+    "boost_stop": "Runs when a member's boost ends. Gives: member.",
+    "timeout_started": "Runs when a member is timed out, by a moderator or by the bot. Gives: member.",
+    "voice_join": "Runs when a member joins a voice channel, optionally only one. Gives: member, channel.",
+    "voice_leave": "Runs when a member leaves voice, optionally only one channel. Gives: member, channel.",
+    "voice_move": "Runs when a member moves from one voice channel to another; voice.before is the one they left. Gives: member, channel, voice.",
+    "channel_created": "Runs when a channel is created in the server. Gives: channel.",
+    "button_pressed": "Posts a button with the text you set and runs each time someone presses it. Gives: member, channel.",
+    "form_submitted": "Runs when someone sends one of the server's forms, optionally only one form. Gives: member, form.",
+    "suggestion_posted": "Runs when someone posts a suggestion with the Suggestions module. Gives: member, channel, suggestion.",
+    "case_recorded": "Runs when a moderator warns, mutes, kicks, bans or unbans someone through the bot. Gives: member, case.",
+    "command_before": "Runs just before a command runs, so your blocks can still block it. Gives: member, channel, command.",
+    "command_used": "Runs after a command was used, optionally only when it worked, failed or was refused. Gives: member, channel, command.",
+    "schedule": "Runs on the schedule you set, in the time zone you pick; there is no member or channel, so pick where to post. Gives: nothing.",
+    "signal_received": "Runs when another automation fires a signal with this name. Gives: signal, and the member and channel it was fired with.",
+
+    # ---- conditions (yes/no reporters) ----
+    "has_role": "Yes when the member has any of these roles.",
+    "lacks_role": "Yes when the member has none of these roles.",
+    "account_age": "Compares how many days old the member's Discord account is.",
+    "member_age": "Compares how many days the member has been in this server.",
+    "is_bot": "Yes when the member is a bot (or no, if you set it that way).",
+    "is_boosting": "Yes when the member is boosting the server (or no, if you set it that way).",
+    "in_channel": "Yes when the event happened in one of these channels or categories.",
+    "not_in_channel": "Yes when the event happened outside all of these channels and categories.",
+    "message_text": "Yes when the message text matches, by contains, whole word, exact, starts with or a regex.",
+    "message_has": "Yes when the message has an attachment, a link or a Discord invite (or doesn't, if you set it that way).",
+    "message_length": "Compares how many characters the message has.",
+    "time_between": "Yes when the current hour is in the range you set, in your time zone; a range like 22 to 6 wraps past midnight.",
+    "weekday": "Yes on the days of the week you tick, in your time zone.",
+    "variable": "Compares a saved variable with a value.",
+    "command_option": "Compares one option the person typed in the command with a value.",
+    "chance": "Yes at random, as often as the percent you set.",
+
+    # ---- actions ----
+    "send_message": "Posts a message, an embed or both in the channel you pick. A message can be up to 2000 characters.",
+    "reply": "Replies to the event's message in the same channel.",
+    "dm_member": "Sends the member a direct message. It fails quietly when they have DMs from server members turned off.",
+    "react": "Adds an emoji reaction to the event's message. A message can hold up to 20 different emoji.",
+    "remove_reactions": "Removes the reactions on the event's message, or only one emoji's.",
+    "delete_message": "Deletes the event's message.",
+    "pin_message": "Pins the event's message in its channel.",
+    "unpin_message": "Unpins the event's message.",
+    "publish_message": "Publishes the event's message to servers that follow the channel. Only works in announcement channels, at most 10 times an hour per channel.",
+    "create_thread": "Starts a public thread on the event's message with the name you set.",
+    "purge": "Deletes up to 100 recent messages in a channel. Discord won't bulk delete messages older than 14 days.",
+    "add_role": "Gives the member a role. The bot's own role must be above it in Server Settings.",
+    "remove_role": "Takes a role from the member. The bot's own role must be above it in Server Settings.",
+    "set_nickname": "Changes the member's server nickname, up to 32 characters. Nobody can change the server owner's nickname.",
+    "lock": "Stops @everyone from sending messages in a channel.",
+    "unlock": "Lets @everyone send messages in a channel again.",
+    "slowmode": "Sets how many seconds members wait between messages in a channel, up to 6 hours; 0 turns it off.",
+    "rename_channel": "Renames a channel. Discord allows only 2 renames per channel every 10 minutes.",
+    "set_topic": "Sets a channel's topic. Discord allows only 2 topic or name changes per channel every 10 minutes.",
+    "warn_member": "Warns the member and records a case, which counts toward the server's warning steps.",
+    "timeout_member": "Times the member out, so they can't talk or react, for up to 28 days.",
+    "remove_timeout": "Lifts the member's timeout early.",
+    "kick_member": "Removes the member from the server; they can come back with an invite. The bot can't kick the owner or anyone with a higher role.",
+    "move_voice": "Moves the member to another voice channel, if they are in voice.",
+    "disconnect_voice": "Disconnects the member from voice, if they are in voice.",
+    "music_control": "Skips, pauses, resumes, stops or shuffles the music that's playing.",
+    "music_loop": "Sets the music to loop the current song, the whole queue, or nothing.",
+    "music_volume": "Sets the music volume, up to 100 percent.",
+    "run_command": "Runs one of the bot's commands in the channel you pick.",
+    "block_command": "Stops the command from running and shows the person your message (only them).",
+
+    # ---- control and variables ----
+    "if": "Runs the then branch when the condition is yes, and the else branch when it's no.",
+    "stop": "Ends this run here; nothing after it runs.",
+    "run_automation": "Runs another automation of this server with the same member and channel, then carries on.",
+    "fire_signal": "Fires a signal that every automation listening for its name picks up.",
+    "set_variable": "Saves a value under a name, for this run, the member or the whole server.",
+    "change_variable": "Adds a number to a saved variable; use a minus sign to take away.",
+}
+for _key, _text in _NODE_HELP.items():
+    _spec = TRIGGERS.get(_key) or CONDITIONS.get(_key) or STEPS.get(_key)
+    if _spec is not None and not _spec.get("help"):
+        _spec["help"] = _text
+
 BEFORE_STEPS = ("block_command", "if", "stop", "set_variable", "change_variable")
 # Automations marked limit_exempt (only the ones the /autorole migration made,
 # owner decision 2026-12-02) skip the rate limits when one of these triggers
