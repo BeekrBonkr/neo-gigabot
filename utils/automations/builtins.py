@@ -254,7 +254,7 @@ BUILTINS: dict[str, dict[str, Any]] = {
                               "starboard_ignore_nsfw", "starboard_include_private"]}],
         "sockets": {
             "gate": {"kind": "gate", "mode": "only_if", "label": "Only post if", "provides": ["member", "channel", "message"],
-                     "help": "Asked once, when a message first has enough stars. The member is who wrote the message, the channel is where it was posted."},
+                     "help": "Asked when a message has enough stars and isn't on the board yet, so a no is asked again on its next star. The member is who wrote the message, the channel is where it was posted."},
             "after": {"kind": "after", "label": "After a message reaches the board", "provides": ["member", "channel", "message", "starboard"],
                       "help": "Runs once per message, when it is first posted on the starboard. The member wrote it; the message is the starred one."},
         },

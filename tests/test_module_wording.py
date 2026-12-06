@@ -157,3 +157,16 @@ def test_save_problems_for_a_customization_do_not_say_automation():
     assert any("circle" in m for m in messages) and not any("automation" in m.lower() for m in messages)
     assert "module spot" in store._clash("Welcome module: after the greeting", looped)  # the name clashes with a real automation
     assert "automation" not in store._changed(looped).lower() and "automation" not in store._gone(looped).lower()
+
+
+def test_the_starboard_gate_help_matches_when_it_is_asked():
+    """Audit 4 UX-85: a no is asked again on every later star, so the help doesn't say "asked once"."""
+    import inspect
+
+    from cogs import starboard
+
+    code = inspect.getsource(starboard)
+    help_text = builtins.BUILTINS["starboard"]["sockets"]["gate"]["help"]
+    asked_again = "asked again on the next star" in code
+    assert not (asked_again and "Asked once" in help_text)
+    assert "asked again" in help_text
