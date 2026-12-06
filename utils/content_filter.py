@@ -10,8 +10,9 @@ plan "neogigabot bot bans and sexual content filter" in the owner's notes).
   at up to 8 frames spread over an animation. A frame that reads as sexual is
   then checked for faces, and each face's age is guessed. Sexual and a face
   under MINOR_AGE is a minors-related hit: refused everywhere, logged and
-  alerted. When both models are very sure (SURE_NSFW and a face under
-  SURE_AGE) and the picture is the person's own upload or message, they are
+  alerted. When both models are very sure about one frame (it scores
+  SURE_NSFW and shows a clear face, SURE_FACE_CONFIDENCE and SURE_FACE_SIZE,
+  under SURE_AGE) and the picture is the person's own upload or message, they are
   also banned from the bot (utils/bans.py) for the owner to review. Someone
   else's picture is refused and alerted with both ids, never banned.
 - A server may switch off refusing adult pictures outside NSFW channels
@@ -37,7 +38,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlparse
 
 import numpy as np
@@ -57,6 +58,8 @@ SURE_NSFW = 0.95  # ... and over this, very sure
 MINOR_AGE = 16.0  # a guessed age under this is a minors-related hit (the age model is off by about 4.5 years on average)
 SURE_AGE = 12.0  # ... and under this, very sure
 FACE_CONFIDENCE = 0.6
+SURE_FACE_CONFIDENCE = 0.9  # a ban needs a face the detector is this sure of ...
+SURE_FACE_SIZE = 48  # ... at least this many pixels across, in the same frame as the very sexual score
 MAX_FRAMES = 8
 MAX_FACES = 6
 REPEAT_WINDOW = 24 * 3600
@@ -211,13 +214,24 @@ def nsfw_score(image: Image.Image) -> float:
     return float((exp / exp.sum())[1])
 
 
+class Face(NamedTuple):
+    confidence: float  # the face detector's
+    age: float  # guessed
+    size: int  # the face box's shorter side, in pixels
+
+
 def face_ages(image: Image.Image) -> list[float]:
     """Guessed ages of the faces in a picture (most confident faces first)."""
-    return [age for _, age in faces_with_ages(image)]
+    return [face.age for face in faces(image)]
 
 
 def faces_with_ages(image: Image.Image) -> list[tuple[float, float]]:
     """(detector confidence, guessed age) for each face, most confident first."""
+    return [(face.confidence, face.age) for face in faces(image)]
+
+
+def faces(image: Image.Image) -> list[Face]:
+    """Each face found in a picture with its guessed age, most confident first."""
     import cv2
 
     rgb = image.convert("RGB")
@@ -229,7 +243,7 @@ def faces_with_ages(image: Image.Image) -> list[tuple[float, float]]:
     found = sorted(((float(detections[0, 0, i, 2]), detections[0, 0, i, 3:7]) for i in range(detections.shape[2])
                     if detections[0, 0, i, 2] >= FACE_CONFIDENCE), key=lambda item: -item[0])[:MAX_FACES]
     session = _session("age.onnx")
-    ages: list[tuple[float, float]] = []
+    ages: list[Face] = []
     for confidence, box in found:
         x1, y1, x2, y2 = (box * np.array([width, height, width, height])).astype(int)
         if x2 - x1 < 12 or y2 - y1 < 12:
@@ -237,7 +251,7 @@ def faces_with_ages(image: Image.Image) -> list[tuple[float, float]]:
         pad = int(0.25 * max(x2 - x1, y2 - y1))  # the age model was trained on faces with some hair and chin around them
         face = rgb.crop((max(0, x1 - pad), max(0, y1 - pad), min(width, x2 + pad), min(height, y2 + pad)))
         output = session.run(None, {session.get_inputs()[0].name: _pixels(face, 224, (0.485, 0.456, 0.406), (0.229, 0.224, 0.225))})[0][0]
-        ages.append((confidence, float(output[0])))
+        ages.append(Face(confidence, float(output[0]), int(min(x2 - x1, y2 - y1))))
     return ages
 
 
@@ -256,12 +270,23 @@ def sample_frames(data: bytes) -> list[Image.Image]:
         return frames
 
 
-def judge(scores: list[float], ages: list[float], *, adult_allowed: bool, classifier_on: bool) -> Verdict:
-    """The decision from the frame scores and the ages of faces in sexual frames."""
+def frame_sure(score: float, found: list[Face]) -> bool:
+    """Whether both models are very sure about one frame: very sexual, and a clear,
+    large enough face in that same frame guessed very young."""
+    return score >= SURE_NSFW and any(
+        face.age < SURE_AGE and face.confidence >= SURE_FACE_CONFIDENCE and face.size >= SURE_FACE_SIZE for face in found)
+
+
+def judge(scores: list[float], ages: list[float], *, adult_allowed: bool, classifier_on: bool, sure: bool | None = None) -> Verdict:
+    """The decision from the frame scores and the ages of faces in sexual frames.
+    `sure` is whether some single frame was very sure (frame_sure); left out, the
+    scores and ages are taken as one frame's."""
     top = max(scores, default=0.0)
     youngest = min(ages) if ages else None
     if top >= NSFW_THRESHOLD and youngest is not None and youngest < MINOR_AGE:
-        return Verdict(True, "minor", top, youngest, sure=top >= SURE_NSFW and youngest < SURE_AGE)
+        if sure is None:
+            sure = top >= SURE_NSFW and youngest < SURE_AGE
+        return Verdict(True, "minor", top, youngest, sure=sure)
     if top >= NSFW_THRESHOLD and not adult_allowed and classifier_on:
         return Verdict(True, "classifier", top, youngest)
     return Verdict(False, "", top, youngest)
@@ -278,10 +303,13 @@ def check_picture(data: bytes, *, adult_allowed: bool, classifier_on: bool = Tru
     with _lock:  # one picture at a time: each run already uses THREADS cores
         scores = [nsfw_score(frame) for frame in frames]
         ages: list[float] = []
+        sure = False
         for frame, score in zip(frames, scores):
             if score >= NSFW_THRESHOLD:
-                ages += face_ages(frame)
-    return judge(scores, ages, adult_allowed=adult_allowed, classifier_on=classifier_on)
+                found = faces(frame)
+                ages += [face.age for face in found]
+                sure = sure or frame_sure(score, found)
+    return judge(scores, ages, adult_allowed=adult_allowed, classifier_on=classifier_on, sure=sure)
 
 
 def inspect_picture(data: bytes) -> dict[str, Any]:
@@ -294,17 +322,20 @@ def inspect_picture(data: bytes) -> dict[str, Any]:
         total = getattr(image, "n_frames", 1) or 1
         size = image.size
     rows = []
+    sure = False
     with _lock:
         for frame in frames:
-            rows.append({"nsfw": nsfw_score(frame), "faces": faces_with_ages(frame)})
+            score, found = nsfw_score(frame), faces(frame)
+            rows.append({"nsfw": score, "faces": [(face.confidence, face.age) for face in found]})
+            sure = sure or frame_sure(score, found)
     scores = [row["nsfw"] for row in rows]
     judged_ages = [age for row in rows if row["nsfw"] >= NSFW_THRESHOLD for _, age in row["faces"]]
     return {
         "frames": rows, "total_frames": total, "size": size, "seconds": time.monotonic() - started,
         "verdicts": {
-            "normal": judge(scores, judged_ages, adult_allowed=False, classifier_on=True),
-            "normal_classifier_off": judge(scores, judged_ages, adult_allowed=False, classifier_on=False),
-            "nsfw": judge(scores, judged_ages, adult_allowed=True, classifier_on=True),
+            "normal": judge(scores, judged_ages, adult_allowed=False, classifier_on=True, sure=sure),
+            "normal_classifier_off": judge(scores, judged_ages, adult_allowed=False, classifier_on=False, sure=sure),
+            "nsfw": judge(scores, judged_ages, adult_allowed=True, classifier_on=True, sure=sure),
         },
     }
 

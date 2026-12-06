@@ -70,6 +70,36 @@ def _gif(frames: int) -> bytes:
     return out.getvalue()
 
 
+def test_very_sure_needs_both_models_sure_about_the_same_frame(monkeypatch):
+    from utils.content_filter import Face
+
+    monkeypatch.setattr(content_filter, "models_ready", lambda: True)
+    frames = [Image.new("RGB", (64, 64), (255, 0, 0)), Image.new("RGB", (64, 64), (0, 0, 255))]
+    out = io.BytesIO()
+    frames[0].save(out, "GIF", save_all=True, append_images=frames[1:], duration=100)
+
+    def red(frame):
+        return frame.convert("RGB").getpixel((1, 1))[0] > 128
+
+    monkeypatch.setattr(content_filter, "nsfw_score", lambda frame: 0.97 if red(frame) else 0.72)
+    monkeypatch.setattr(content_filter, "faces", lambda frame: [Face(0.99, 35.0, 100)] if red(frame) else [Face(0.99, 10.0, 100)])
+    verdict = content_filter.check_picture(out.getvalue(), adult_allowed=True)
+    assert verdict.refused and verdict.minor  # a borderline frame with a young face: refused, logged, alerted
+    assert not verdict.sure  # ... but no frame is both very sexual and shows a very young face: no automatic ban
+
+
+def test_very_sure_needs_a_clear_large_face(monkeypatch):
+    from utils.content_filter import Face
+
+    monkeypatch.setattr(content_filter, "models_ready", lambda: True)
+    monkeypatch.setattr(content_filter, "nsfw_score", lambda frame: 0.99)
+    for found, sure in (([Face(0.95, 9.0, 60)], True), ([Face(0.7, 9.0, 60)], False), ([Face(0.95, 9.0, 20)], False),
+                        ([Face(0.7, 30.0, 60), Face(0.95, 9.0, 48)], True)):
+        monkeypatch.setattr(content_filter, "faces", lambda frame, found=found: found)
+        verdict = content_filter.check_picture(_png(), adult_allowed=True)
+        assert verdict.minor and verdict.sure is sure, found
+
+
 def _png() -> bytes:
     out = io.BytesIO()
     Image.new("RGB", (32, 32), "white").save(out, "PNG")
@@ -91,7 +121,7 @@ def test_any_frame_can_refuse_an_animation(monkeypatch):
         return 0.99 if len(seen) == 6 else 0.01  # one bad frame in the middle
 
     monkeypatch.setattr(content_filter, "nsfw_score", score)
-    monkeypatch.setattr(content_filter, "face_ages", lambda frame: [])
+    monkeypatch.setattr(content_filter, "faces", lambda frame: [])
     verdict = content_filter.check_picture(_gif(40), adult_allowed=False)
     assert verdict.refused and verdict.check == "classifier" and len(seen) == 8
     # without the models, pictures pass (an error is logged once)
