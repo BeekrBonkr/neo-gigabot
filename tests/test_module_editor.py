@@ -111,10 +111,13 @@ def test_publishing_checks_every_spot_before_storing_any(storage):
 
 def test_an_emptied_spot_is_cleared_on_publish_but_a_draft_keeps_what_runs(storage):
     async def scenario(w, save, get):
-        await save(action="publish", spots={"after": {"rule": after_rule()}})
+        status, reply = await save(action="publish", spots={"after": {"rule": after_rule()}})
+        version = reply["spots"]["after"]["version"]
         status, reply = await save(action="draft", spots={"after": {"rule": None}})
         assert status == 200 and AFTER in store.customizations(storage, GUILD)  # a draft never removes what runs
         status, reply = await save(action="publish", spots={"after": {"rule": None}})
+        assert status == 409 and AFTER in store.customizations(storage, GUILD)  # no version sent: someone else may have filled it
+        status, reply = await save(action="publish", spots={"after": {"rule": None, "version": version}})
         assert status == 200 and store.customizations(storage, GUILD) == {}
 
     run(storage, scenario)
@@ -128,5 +131,58 @@ def test_only_builders_may_save_and_unknown_modules_are_refused(storage):
         assert status == 404
         status, _ = await save(action="dance", spots={})
         assert status == 400
+
+    run(storage, scenario)
+
+
+# ---------- versions (audit 4 F-156) ----------
+
+def test_publishing_a_stale_module_page_is_refused(storage):
+    async def scenario(w, save, get):
+        status, reply = await save(action="publish", spots={"after": {"rule": after_rule("A")}})
+        assert status == 200
+        opened = reply["spots"]["after"]["version"]
+        status, _ = await save(action="publish", spots={"after": {"rule": after_rule("B"), "version": opened}})  # the other admin
+        assert status == 200
+        status, _ = await save(action="publish", spots={"after": {"rule": after_rule("C"), "version": opened}})  # stale page
+        assert status == 409
+        assert store.customizations(storage, GUILD)[AFTER]["rule"]["nodes"][0]["options"]["content"] == "B"
+
+    run(storage, scenario)
+
+
+def test_module_publish_with_an_old_version_does_not_wipe_a_newer_draft(storage):
+    async def scenario(w, save, get):
+        status, reply = await save(action="draft", spots={"after": {"rule": after_rule("first")}})
+        old = reply["spots"]["after"]["version"]
+        # someone else (another tab or admin) saves a newer draft of the same spot
+        status, reply = await save(action="draft", spots={"after": {"rule": after_rule("theirs"), "version": old}})
+        assert status == 200
+        status, reply = await save(action="publish", spots={"after": {"rule": after_rule("mine"), "version": old}})
+        assert status == 409, reply
+
+    run(storage, scenario)
+
+
+def test_module_draft_into_a_spot_someone_filled_since_conflicts(storage):
+    async def scenario(w, save, get):
+        await save(action="draft", spots={"after": {"rule": after_rule("theirs")}})  # the other admin
+        status, reply = await save(action="draft", spots={"after": {"rule": after_rule("mine"), "version": None}})  # page opened before
+        assert status == 409, reply
+        status, reply = await save(action="publish", spots={"after": {"rule": after_rule("mine")}})
+        assert status == 409, reply
+
+    run(storage, scenario)
+
+
+def test_a_stale_page_cannot_clear_a_spot_changed_since(storage):
+    async def scenario(w, save, get):
+        status, reply = await save(action="publish", spots={"after": {"rule": after_rule("one")}})
+        opened = reply["spots"]["after"]["version"]
+        status, _ = await save(action="publish", spots={"after": {"rule": after_rule("newer"), "version": opened}})
+        assert status == 200
+        status, _ = await save(action="publish", spots={"after": {"rule": None, "version": opened}})
+        texts = [n["options"]["content"] for n in store.customizations(storage, GUILD)[AFTER]["rule"]["nodes"]]
+        assert status == 409 and texts == ["newer"]
 
     run(storage, scenario)

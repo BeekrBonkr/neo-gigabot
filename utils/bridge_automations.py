@@ -149,6 +149,12 @@ class AutomationRoutes:
             if not empty and (rule.get("trigger") or {}).get("type") != builtins.socket_trigger(key, spot):
                 raise self.Error(400, f"{socket['label']}: a customization stays in its spot.")
             plan.append((spot, socket, found.get(builtins.socket_trigger(key, spot)), None if empty else rule, item.get("version")))
+        for spot, socket, existing, rule, version in plan:
+            # the version the page opened: a spot someone else filled or changed since is refused, not overwritten (audit 4 F-156)
+            if existing is None or (rule is None and action == "draft" and existing["published"]):
+                continue  # nothing there, or a draft that leaves what runs alone
+            if not version or str(version) != existing["version"]:
+                raise self.Error(409, f"{socket['label']}: someone else changed this spot since you opened the editor. Reload the page to see their version, then make your changes again.")
         if action == "publish":
             checked = []
             for spot, socket, existing, rule, version in plan:
@@ -177,10 +183,11 @@ class AutomationRoutes:
                     out[spot] = {"version": None, "problems": []}
                     continue
                 if action == "publish":
-                    saved = store.save(self.storage, guild.id, name, rule, member.id, existing["id"] if existing else None, enabled=True)
+                    saved = store.save(self.storage, guild.id, name, rule, member.id, existing["id"] if existing else None, enabled=True,
+                                       expected_updated_at=str(version) if existing else None)
                 else:
                     saved = store.save_draft(self.storage, guild.id, name, rule, member.id, existing["id"] if existing else None,
-                                             expected_version=str(version) if existing and version else None)
+                                             expected_version=str(version) if existing else None)
             except store.AutomationConflict as exc:
                 raise self.Error(409, f"{socket['label']}: {exc}") from None
             except model.RuleError as exc:
