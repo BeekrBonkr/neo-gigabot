@@ -85,4 +85,7 @@ COVERED["actions"]["cooldown"] = [f"{CAT}::test_cooldown_effect", f"{CAT}::test_
 COVERED["actions"]["temp_role"] = [f"{CAT}::test_temp_role_effect", f"{CAT}::test_temp_role_given_again_extends_or_keeps",
                                    f"{CAT}::test_temp_role_never_takes_back_a_role_it_did_not_give"]
 
+COVERED["actions"]["create_channel"] = [f"{CAT}::test_create_channel_effect", f"{CAT}::test_create_channel_voice_and_category",
+                                        f"{CAT}::test_create_channel_output_survives_a_wait"]
+
 UNTESTABLE: dict[str, dict[str, str]] = {}

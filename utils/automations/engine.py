@@ -664,7 +664,15 @@ class Engine:
                 LOGGER.warning("Could not fetch message %s again after a wait in guild %s", message_id, event.guild_id, exc_info=True)
                 return None
 
+        guild = event.objects.get("guild")
         for saved in outputs if isinstance(outputs, list) else []:
+            if isinstance(saved, dict) and saved.get("kind") == "channel" and str(saved.get("channel", "")).isdigit():
+                # a channel a block made (Create a channel): looked up again; one deleted meanwhile stays empty
+                find = getattr(guild, "get_channel_or_thread", None) or getattr(guild, "get_channel", None)
+                found = find(int(saved["channel"])) if find is not None else None
+                if found is not None:
+                    run.outputs[(str(saved.get("node")), str(saved.get("port")))] = found
+                continue
             if not isinstance(saved, dict) or not str(saved.get("message", "")).isdigit():
                 continue
             channel = str(saved.get("channel") or "")

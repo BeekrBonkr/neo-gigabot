@@ -18,8 +18,9 @@ ADMIN = discord.Permissions(administrator=True)
 
 
 class Channel:
-    def __init__(self, channel_id, name, guild=None, *, voice=False):
+    def __init__(self, channel_id, name, guild=None, *, voice=False, category=False):
         self.id, self.name, self.mention, self.guild = channel_id, name, f"<#{channel_id}>", guild
+        self.type = discord.ChannelType.category if category else discord.ChannelType.voice if voice else discord.ChannelType.text
         self.category_id, self.category, self.topic, self.slowmode_delay = 300, None, "", 0
         self.sent, self.calls, self.members = [], [], []
         self.overwrites = {}
@@ -146,7 +147,12 @@ class World:
         self.channel = Channel(70, "general", guild)
         self.voice = Channel(80, "lounge", guild, voice=True)
         self.log = Channel(90, "log", guild)
-        self.channels = {c.id: c for c in (self.channel, self.voice, self.log)}
+        self.category = Channel(300, "Rooms", guild, category=True)
+        self.channels = {c.id: c for c in (self.channel, self.voice, self.log, self.category)}
+        self.created = []  # (kind, name, what it was made with) for each channel a block created
+        guild.create_text_channel = self._creator("text")
+        guild.create_voice_channel = self._creator("voice")
+        guild.create_category = self._creator("category")
         guild.get_channel = self.channels.get
         guild.get_thread = lambda cid: None
         guild.member_count, guild.premium_tier, guild.premium_subscription_count = 3, 0, 0
@@ -163,6 +169,16 @@ class World:
         update_guild_settings(storage, guild.id, {"automations_enabled": True, "logging_channel_id": str(self.log.id)})
         self.cog = Automations(bot)
         self.cogs["Automations"] = self.cog
+
+    def _creator(self, kind):
+        async def create(name, **made_with):
+            channel = Channel(600 + len(self.created), name.lower().replace(" ", "-") if kind == "text" else name, self.guild,
+                              voice=kind == "voice", category=kind == "category")
+            channel.topic, channel.made_with = made_with.get("topic") or "", made_with
+            self.channels[channel.id] = channel
+            self.created.append((kind, channel.name, made_with))
+            return channel
+        return create
 
     def _dispatch(self, name, *args, **kwargs):
         self.bot.dispatched.append((name, args, kwargs))

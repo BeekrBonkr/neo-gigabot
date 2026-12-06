@@ -68,9 +68,10 @@ STEP_GIVES = {
     "reply": {"sent": ("message", "sent")},
     "dm_member": {"sent": ("message", "sent")},
     "cooldown": {"left": ("number", "cooldown_left")},  # seconds left (0 when ready)
+    "create_channel": {"channel": ("channel", "created_channel")},
 }
 # What the editor writes beside a block's data output, when the type's name alone ("Number") says too little.
-STEP_GIVES_LABELS = {("cooldown", "left"): "Left (seconds)"}
+STEP_GIVES_LABELS = {("cooldown", "left"): "Left (seconds)", ("create_channel", "channel"): "New channel"}
 
 # ---------- operators ----------
 # Built-in reporters that aren't conditions. `group` places them in the
@@ -343,7 +344,7 @@ WEIGHTS: dict[str, int] = {
     "move_voice": 10, "disconnect_voice": 10, "set_topic": 10,
     "find_member": 10, "find_channel": 10, "find_role": 10,  # each may read the whole member list (audit 3 F-128)
     "music_join": 10, "music_play": 10,  # a voice connection; a lookup on YouTube and the like
-    "rename_channel": 16,
+    "rename_channel": 16, "create_channel": 16,
     "purge": 30,
 }
 
@@ -731,6 +732,8 @@ def _check_node(node: dict[str, Any], raw: dict[str, Any], spec: dict[str, Any],
             problems.add("Name the playlist to play.", node_id, "playlist")
         elif options.get("source") != "playlist" and not options.get("query") and "query" not in wired:
             problems.add("Write what to search for, or paste a link.", node_id, "query")
+    if node_type == "create_channel" and options.get("kind") == "category" and (options.get("parent") or "parent" in wired):
+        problems.add("A category can't go inside another category.", node_id, "parent")
     if node_type == "cooldown" and options.get("per") in ("member", "channel") and options["per"] not in have:
         problems.add(f"This event has no {options['per']} to keep a cooldown for: pick another, or \"The whole server\".", node_id, "per")
     if options.get("scope") == "member" and "member" not in have:

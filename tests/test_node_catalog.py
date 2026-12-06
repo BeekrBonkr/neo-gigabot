@@ -12,6 +12,7 @@ new type is added without one."""
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -618,3 +619,57 @@ def test_temp_role_cannot_hand_out_a_moderation_role_from_a_message(storage):
     rule = model.validate_rule({"v": 2, "trigger": {"type": "message_sent", "options": {}},
                                 "nodes": [{"id": "t", "type": "temp_role", "options": {"role": "2", "seconds": 600}}], "links": [flow("trigger", "t")]})
     assert any("moderation permissions" in p for p in access.elevated_problems(world.guild, rule))
+
+
+# ---------- Create a channel (N-01) ----------
+
+def test_create_channel_effect(storage):
+    world = World(storage)
+    nodes = [{"id": "c", "type": "create_channel", "options": {"name": "{member.name} Room", "topic": "For {member.name}", "parent": "300", "roles": ["1"]}},
+             {"id": "s", "type": "send_message", "options": {"content": "Welcome to {created.channel}"}}]
+    links = [flow("trigger", "c"), flow("c", "s"), {"from": "c", "port": "channel", "to": "s", "toPort": "channel"}]
+    results = run_graph(world, nodes, links)
+    assert results[0]["status"] == "ok", results
+    kind, name, made_with = world.created[0]
+    assert (kind, name) == ("text", "sam-room") and made_with["topic"] == "For sam" and made_with["category"] is world.category
+    seen = made_with["overwrites"]
+    assert seen[world.guild.default_role].view_channel is False and seen[world.low].view_channel is True
+    new = world.channels[600]
+    assert new.sent == ["Welcome to <#600>"]  # the New channel output went into Send message
+
+
+def test_create_channel_voice_and_category(storage):
+    world = World(storage)
+    run_graph(world, [{"id": "c", "type": "create_channel", "options": {"kind": "voice", "name": "Talk", "user_limit": 5}},
+                      {"id": "d", "type": "create_channel", "options": {"kind": "category", "name": "Events"}}], [flow("trigger", "c"), flow("c", "d")])
+    assert [(k, n) for k, n, _ in world.created] == [("voice", "Talk"), ("category", "Events")]
+    assert world.created[0][2]["user_limit"] == 5 and "overwrites" not in world.created[0][2]
+
+
+def test_create_channel_output_survives_a_wait(storage):
+    world = World(storage)
+    nodes = [{"id": "c", "type": "create_channel", "options": {"name": "later"}}, {"id": "w", "type": "wait", "options": {"seconds": 60}},
+             {"id": "s", "type": "send_message", "options": {"content": "still here"}}]
+    links = [flow("trigger", "c"), flow("c", "w"), flow("w", "s"), {"from": "c", "port": "channel", "to": "s", "toPort": "channel"}]
+    results = run_graph(world, nodes, links)
+    assert results[0]["status"] == "waiting"
+    asyncio.run(world.cog.resume_due(datetime.now(timezone.utc) + timedelta(minutes=5)))
+    assert world.channels[600].sent == ["still here"] and world.channel.sent == []
+
+
+def test_create_channel_cap_and_checks(storage):
+    world = World(storage)
+    world.save({"v": 2, "trigger": {"type": "message_sent", "options": {}}, "nodes": [{"id": "c", "type": "create_channel", "options": {"name": "x"}}],
+                "links": [flow("trigger", "c")]})
+    import time
+
+    world.cog.executor._made[(world.guild.id, "created")] = deque([time.monotonic()] * 9)  # nine made in the last 10 minutes
+    assert world.process(_said(world))[0]["status"] == "ok"
+    result = world.process(_said(world))[0]
+    assert result["status"] == "failed" and "10 channels" in result["detail"]["steps"][0]["result"] and len(world.created) == 1
+    rule = {"v": 2, "trigger": {"type": "message_sent", "options": {}},
+            "nodes": [{"id": "c", "type": "create_channel", "options": {"kind": "category", "name": "x", "parent": "300"}}], "links": [flow("trigger", "c")]}
+    assert any(p["field"] == "parent" for p in graph.check(rule)[1])
+    rule["nodes"][0]["options"] = {"name": "x", "roles": ["1"]}
+    bot, editor = model.permissions_needed(model.validate_rule(rule))
+    assert "manage_roles" in bot and "manage_roles" in editor

@@ -37,6 +37,7 @@ CHANNEL_NEEDS: dict[str, dict[str, tuple[str, ...]]] = {
     "run_command": {"channel": ("send_messages",), "reply_channel": ("send_messages",)},
     "move_voice": {"channel": ("view_channel", "connect")}, "set_topic": {"channel": ("manage_channels",)},
     "music_join": {"channel": ("connect",), "announce_channel": ("send_messages",)},
+    "create_channel": {"parent": ("manage_channels",)},
 }
 
 

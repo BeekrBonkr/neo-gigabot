@@ -12,6 +12,7 @@ import heapq
 import logging
 import re
 import time
+from collections import deque
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -246,6 +247,18 @@ class DiscordExecutor:
         self._renames: dict[int, list[float]] = {}
         self._told_missing: dict[int, float] = {}  # automation id -> when the log channel last heard it lacks a permission
         self._own: dict[tuple, float] = {}
+        self._made: dict[tuple[int, str], deque] = {}  # (server, "created" or "deleted") -> when, for the per-server caps
+
+    def _under_cap(self, guild_id: int, what: str, limit: int, window: float = 600) -> bool:
+        """Count one more channel made or deleted by this server's automations; False when the cap is reached."""
+        now = time.monotonic()
+        stamps = self._made.setdefault((guild_id, what), deque())
+        while stamps and stamps[0] <= now - window:
+            stamps.popleft()
+        if len(stamps) >= limit:
+            return False
+        stamps.append(now)
+        return True
 
     def remember_own(self, *key: Any) -> None:
         now = time.monotonic()
@@ -548,6 +561,9 @@ class DiscordExecutor:
             return simple[kind]
         if kind in ("add_role", "remove_role"):
             return f"Would {'give' if kind == 'add_role' else 'take'} {role_name()} {'to' if kind == 'add_role' else 'from'} {who}"
+        if kind == "create_channel":
+            what = {"category": "a category", "voice": "a voice channel"}.get(options.get("kind"), "a text channel")
+            return f"Would create {what} called {unescaped_text(text)(options['name'])[:100]}" + (" that only some roles can see" if options.get("roles") else "")
         if kind == "temp_role":
             from utils.automations.variables import ago
 
@@ -830,6 +846,47 @@ class DiscordExecutor:
         event.values["role.until"] = f"<t:{int(until.timestamp())}:R>"
         return f"Gave {role.name} to {member.display_name} until {until:%Y-%m-%d %H:%M} UTC"
 
+    async def _create_channel(self, step: dict[str, Any], event: Event, text: Any, reason: str) -> str:
+        """Create a channel: text, voice or a category, with the rendered name and topic, in a category,
+        seen only by some roles if asked. The new channel goes out of the New channel output."""
+        options, guild = step["options"], event.objects["guild"]
+        kind = options.get("kind") or "text"
+        name = unescaped_text(text)(options["name"]).strip()[:100]
+        if not name:
+            raise StepError("The name came out empty.")
+        parent = None
+        if options.get("parent") and kind != "category":
+            parent = guild.get_channel(int(options["parent"]))
+            if parent is None or getattr(parent, "type", None) != discord.ChannelType.category:
+                raise StepError("The category it should go in doesn't exist any more.")
+        overwrites = None
+        if options.get("roles"):
+            roles = [r for r in (guild.get_role(int(x)) for x in options["roles"]) if r is not None]
+            if not roles:
+                raise StepError("None of the roles that should see it exist any more.")
+            seen = discord.PermissionOverwrite(view_channel=True, connect=True) if kind == "voice" else discord.PermissionOverwrite(view_channel=True)
+            overwrites = {guild.default_role: discord.PermissionOverwrite(view_channel=False), **{r: seen for r in roles}}
+            if guild.me is not None:
+                overwrites[guild.me] = discord.PermissionOverwrite(view_channel=True, manage_channels=True, send_messages=True, connect=True)
+        if not self._under_cap(guild.id, "created", model.LIMITS["channels_created_per_10_minutes_guild"]):
+            raise StepError(f"Skipped: this server's automations made {model.LIMITS['channels_created_per_10_minutes_guild']} channels in the last 10 minutes, which is the most.")
+        extra: dict[str, Any] = {"reason": reason}
+        if overwrites is not None:
+            extra["overwrites"] = overwrites
+        hooks.bot_channel(guild.id, name=name)  # so "A channel is created" knows the bot made it
+        if kind == "category":
+            made = await guild.create_category(name, **extra)
+        elif kind == "voice":
+            made = await guild.create_voice_channel(name, category=parent, user_limit=int(options.get("user_limit") or 0), **extra)
+        else:
+            topic = unescaped_text(text)(options.get("topic") or "")[:1024] or None
+            made = await guild.create_text_channel(name, category=parent, topic=topic, slowmode_delay=int(options.get("slowmode") or 0), **extra)
+        hooks.bot_channel(guild.id, channel_id=made.id)
+        event.objects["created_channel"] = made
+        event.values["created.channel"] = getattr(made, "mention", f"#{made.name}")
+        word = {"category": "the category", "voice": "the voice channel"}.get(kind, "#")
+        return f"Created {word}{'' if word == '#' else ' '}{made.name}" + (f" in {parent.name}" if parent is not None else "")
+
     async def perform(self, step: dict[str, Any], event: Event, automation: dict[str, Any], text: Any) -> str:
         kind, options = step["type"], step["options"]
         guild = event.objects["guild"]
@@ -968,6 +1025,8 @@ class DiscordExecutor:
                 self.remember_own(guild.id, member.id, role.id, "role_removed")
                 await member.remove_roles(role, reason=reason)
                 return f"Took {role.name} from {member.display_name}"
+            if kind == "create_channel":
+                return await self._create_channel(step, event, text, reason)
             if kind == "temp_role":
                 return await self._temp_role(options, event, automation, text, reason)
             if kind == "toggle_role":

@@ -414,6 +414,12 @@ class Run:
         work after a Wait (audit 3 F-125)."""
         saved = []
         for (node_id, port), value in self.outputs.items():
+            kind = graph.STEP_GIVES.get((self.nodes.get(node_id) or {}).get("type", ""), {}).get(port, ("message",))[0]
+            if kind == "channel" and getattr(value, "id", None) is not None:
+                saved.append({"node": node_id, "port": port, "kind": "channel", "channel": str(value.id)})
+                continue
+            if kind != "message":
+                continue  # a number or an image isn't kept: a block after the Wait that wants it says so
             message_id = getattr(value, "id", None)
             channel_id = getattr(getattr(value, "channel", None), "id", None)
             if message_id is not None:
