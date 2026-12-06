@@ -255,7 +255,7 @@ TEMPLATES += [
     {
         "key": "follow-into-voice", "name": "Play music when someone joins voice", "category": "Music",
         "description": "When a member joins a voice channel, the bot follows them in and plays what you choose. "
-                       "It leaves when everyone has gone, and picks people up again after it restarts.",
+                       "It leaves when everyone has gone, and picks people up again when the bot starts or reconnects.",
         "rule": {"trigger": {"type": "voice_join", "options": {"channel": "", "startup": True}},
                  "steps": [{"type": "music_join", "options": {"when_busy": "idle"}},
                            {"type": "music_play", "options": {"query": "", "when": "idle"}}]},

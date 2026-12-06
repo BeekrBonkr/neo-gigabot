@@ -141,7 +141,7 @@ TRIGGERS: dict[str, dict[str, Any]] = {
     "voice_join": {"label": "A member joins a voice channel", "group": "Voice", "provides": ["member", "channel"],
                    "fields": [field("channel", "Only this voice channel (optional)", "channel", channel_types=["voice"]),
                               field("startup", "Also run for people already in voice when the bot comes online", "bool", default=False,
-                                    help="After the bot restarts, it runs once for each member already in a voice channel (up to 50 per server), "
+                                    help="When the bot starts or reconnects to Discord (at most every 5 minutes), it runs once for each member already in a voice channel (up to 50 per server), "
                                          "so a \"follow members into voice\" automation picks them up again.")]},
     "voice_leave": {"label": "A member leaves a voice channel", "group": "Voice", "provides": ["member", "channel"],
                     "fields": [field("channel", "Only this voice channel (optional)", "channel")]},

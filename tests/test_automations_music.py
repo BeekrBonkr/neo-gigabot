@@ -547,3 +547,14 @@ def test_the_bridge_reports_and_sets_the_cap(storage):
     found = bridge._bot_settings()
     assert found["settings"][0]["key"] == "music_stay_sessions" and found["settings"][0]["value"] == 10
     assert found["stay_sessions"] == [{"guild_id": str(guild.id), "guild_name": "Guild", "channel": channel.name, "automation": "Radio"}]
+
+
+def test_the_startup_help_says_it_also_runs_after_a_reconnect():
+    """It runs on every new gateway session, not only after a restart (audit 4 F-183)."""
+    from utils.automations import templates
+
+    startup = next(f for f in model.TRIGGERS["voice_join"]["fields"] if f["key"] == "startup")
+    assert "starts or reconnects" in startup["help"] and "restarts" not in startup["help"]
+    assert "starts or reconnects" in model.TRIGGERS["bot_online"]["help"]
+    follow = next(t for t in templates.TEMPLATES if t["key"] == "follow-into-voice")
+    assert "restarts" not in follow["description"]
