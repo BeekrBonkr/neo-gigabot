@@ -121,3 +121,30 @@ def test_refreshing_a_stream_that_has_ended_says_so(monkeypatch) -> None:
             await cog.refresh_stream_url(track)
 
     asyncio.run(go())
+
+
+def test_the_bot_moved_into_an_empty_channel_leaves(storage) -> None:
+    async def go(target_has_people: bool) -> list[str]:
+        calls: list[str] = []
+        me = SimpleNamespace(id=99, bot=True)
+        empty = SimpleNamespace(id=5, members=[me])
+        busy = SimpleNamespace(id=6, members=[me, SimpleNamespace(id=1, bot=False)])
+        busy2 = SimpleNamespace(id=7, members=[me, SimpleNamespace(id=2, bot=False)])
+        target = busy2 if target_has_people else empty
+
+        async def disconnect(force=False):
+            calls.append("disconnect")
+
+        voice = SimpleNamespace(channel=target, disconnect=disconnect, is_connected=lambda: True)
+        guild = SimpleNamespace(id=GUILD_ID, voice_client=voice)
+        me.guild = guild
+        cog = music_module.Music.__new__(music_module.Music)
+        cog.bot = SimpleNamespace(user=me, storage_path=storage)
+        cog.guild_states = {}
+        cog.stop_playback_task = lambda guild_id: calls.append("stop")
+        cog.reset_session_volume = lambda guild_id: None
+        await cog.on_voice_state_update(me, SimpleNamespace(channel=busy), SimpleNamespace(channel=target))
+        return calls
+
+    assert "disconnect" in asyncio.run(go(False))  # a livestream would otherwise play there forever
+    assert asyncio.run(go(True)) == []

@@ -1898,18 +1898,33 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
         if me is not None and member.id == me.id:
             if before.channel is not None and after.channel is None:
                 await self.bot_left_voice(member.guild, before.channel)
+            elif before.channel is not None and after.channel != before.channel:
+                # Moved (dragged by a moderator, say) into a channel nobody is in. A move of the
+                # bot's own (join, an automation) holds the connect lock and sets its session
+                # right after: wait for it, so a session told to stay is known by then.
+                lock = getattr(self, "_connect_locks", {}).get(member.guild.id)
+                if lock is not None:
+                    async with lock:
+                        pass
+                await self._leave_if_empty(member.guild)
             return
         if member.bot:
             return
 
-        guild = member.guild
-        voice_client = guild.voice_client
+        voice_client = member.guild.voice_client
         if voice_client is None or voice_client.channel is None:
             return
 
         if before.channel != voice_client.channel and after.channel != voice_client.channel:
             return
+        await self._leave_if_empty(member.guild)
 
+    async def _leave_if_empty(self, guild: discord.Guild) -> None:
+        """Leave the bot's voice channel when no person is left in it (unless an
+        automation told this session to stay)."""
+        voice_client = guild.voice_client
+        if voice_client is None or voice_client.channel is None:
+            return
         non_bot_members = [m for m in voice_client.channel.members if not m.bot]
         if non_bot_members:
             return
