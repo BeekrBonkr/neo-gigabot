@@ -77,4 +77,6 @@ for _key, _spec in _spots().items():
         COVERED["events"][f"builtin:{_key}:{_socket}"] = SPOT_TESTS
 
 # type -> why it can't be faked (shown in the guard's message; keep it short and true)
+COVERED["actions"]["toggle_role"] = [f"{CAT}::test_toggle_role_effect", f"{CAT}::test_toggle_role_dry_run_says_which_way"]
+
 UNTESTABLE: dict[str, dict[str, str]] = {}

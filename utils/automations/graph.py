@@ -244,9 +244,19 @@ def flow_outputs(node_type: str) -> list[str]:
         return ["then", "else", "next"]
     if node_type in ("stop", "block_command"):
         return []
+    # A block with branches (Toggle role: added / removed) goes one of them, then
+    # its next, like an If; the block itself says which (flow.Run._do, "branch").
+    branches = [b["port"] for b in STEPS[node_type].get("branches", [])]
     if node_type in model.FLOW_TYPES:
-        return ["next"]
-    return ["next", "failed"]  # a block that acts on Discord can go another way when that fails
+        return [*branches, "next"]
+    return [*branches, "next", "failed"]  # a block that acts on Discord can go another way when that fails
+
+
+def branch_ports(node_type: str) -> list[str]:
+    """The flow outputs a block runs before its next: an If's then and else, a branching block's own."""
+    if node_type == "if":
+        return ["then", "else"]
+    return [b["port"] for b in (STEPS.get(node_type) or {}).get("branches", [])]
 
 
 def shown_inputs(options: dict[str, Any] | None) -> int:
@@ -285,7 +295,8 @@ def outputs_of(node_type: str) -> list[dict[str, Any]]:
     kind, spec = kind_of(node_type), spec_of(node_type)
     if spec is None:
         return []
-    found = [{"port": port, "type": "flow"} for port in flow_outputs(node_type)]
+    labels = {b["port"]: b["label"] for b in spec.get("branches", [])} if kind == "block" else {}
+    found = [{"port": port, "type": "flow", **({"label": labels[port]} if port in labels else {})} for port in flow_outputs(node_type)]
     if kind == "event":
         for group in spec.get("provides", []):
             if group in EVENT_DATA:
@@ -831,9 +842,8 @@ def flow_order(rule: Any) -> list[dict[str, Any]]:
             seen.add(node_id)
             node = by_id[node_id]
             order.append(node)
-            if node["type"] == "if":
-                walk(node_id, "then")
-                walk(node_id, "else")
+            for port in branch_ports(node["type"]):
+                walk(node_id, port)
             node_id = nxt.get((node_id, "next"))
 
     walk(EVENT_ID, "next")

@@ -142,7 +142,7 @@ def elevated_problems(guild: Any, rule: dict[str, Any]) -> list[str]:
     problems = []
     for step in model.blocks(rule):
         role_id = step.get("options", {}).get("role")
-        if step["type"] != "add_role" or not role_id or not is_digits(str(role_id)):
+        if step["type"] not in model.GIVES_ROLE or not role_id or not is_digits(str(role_id)):
             continue
         role = guild.get_role(int(role_id))
         if role is not None and role.permissions.value & elevated:

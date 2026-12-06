@@ -437,3 +437,57 @@ def test_operator_output(storage, node_type):
     run_graph(world, [{"id": "o", "type": node_type, "options": options}, send("s", "x")],
               [flow("trigger", "s"), {"from": "o", "port": "out", "to": "s", "toPort": "content"}])
     assert world.channel.sent == [wanted]
+
+
+# ---------- blocks with their own branches (P-01): one branch, then Next ----------
+
+def _branching(world, node, ports):
+    """An automation: the block, one Send message per branch port and one after Next. Gives what was sent."""
+    nodes = [node, *[send(f"b{n}", port) for n, port in enumerate(ports)], send("z", "next")]
+    links = [flow("trigger", node["id"]), *[flow(node["id"], f"b{n}", port) for n, port in enumerate(ports)], flow(node["id"], "z")]
+    return run_graph(world, nodes, links)
+
+
+@pytest.mark.parametrize("has_it", [False, True])
+def test_toggle_role_effect(storage, has_it):
+    world = World(storage)
+    if has_it:
+        has_low(world)
+    results = _branching(world, {"id": "t", "type": "toggle_role", "options": {"role": "1"}}, ["added", "removed"])
+    assert results[0]["status"] == "ok", results
+    assert (world.low in world.sam.roles) is (not has_it)
+    assert world.channel.sent == (["removed", "next"] if has_it else ["added", "next"])
+    assert results[0]["detail"]["steps"][0]["branch"] == ("removed" if has_it else "added")
+
+
+def test_toggle_role_branches_survive_saving_and_show_in_the_catalog(storage):
+    world = World(storage)
+    outputs = [o["port"] for o in graph.outputs_of("toggle_role") if o["type"] == "flow"]
+    assert outputs == ["added", "removed", "next", "failed"]
+    saved = world.save({"v": 2, "trigger": {"type": "message_sent", "options": {}},
+                        "nodes": [{"id": "t", "type": "toggle_role", "options": {"role": "1"}}, send("a", "x")],
+                        "links": [flow("trigger", "t"), flow("t", "a", "added")]})
+    assert flow("t", "a", "added") in saved["rule"]["links"]
+    assert [n["id"] for n in graph.flow_order(saved["rule"])] == ["t", "a"]
+
+
+def test_toggle_role_cannot_hand_out_a_moderation_role_from_a_message(storage):
+    from utils.automations import access
+
+    world = World(storage)
+    rule = model.validate_rule({"v": 2, "trigger": {"type": "message_sent", "options": {}},
+                                "nodes": [{"id": "t", "type": "toggle_role", "options": {"role": "2"}}], "links": [flow("trigger", "t")]})
+    assert any("moderation permissions" in p for p in access.elevated_problems(world.guild, rule))
+
+
+def test_toggle_role_dry_run_says_which_way(storage):
+    world = World(storage)
+    has_low(world)
+    world.save({"v": 2, "trigger": {"type": "message_sent", "options": {}},
+                "nodes": [{"id": "t", "type": "toggle_role", "options": {"role": "1"}}, send("r", "removed")],
+                "links": [flow("trigger", "t"), flow("t", "r", "removed")]})
+    automation = store.find(world.storage, world.guild.id, "Test")
+    event = build_event("message_sent", world.guild, member=world.sam, channel=world.channel, message=world.message())
+    result = asyncio.run(world.cog.engine.run(automation, event, dry=True))
+    assert "then run Removed" in result["detail"]["steps"][0]["result"] and world.low in world.sam.roles
+    assert result["detail"]["steps"][1]["result"].startswith("Would post")

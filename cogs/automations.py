@@ -548,6 +548,14 @@ class DiscordExecutor:
             return simple[kind]
         if kind in ("add_role", "remove_role"):
             return f"Would {'give' if kind == 'add_role' else 'take'} {role_name()} {'to' if kind == 'add_role' else 'from'} {who}"
+        if kind == "toggle_role":
+            member = event.objects.get("member")
+            role = guild.get_role(int(options["role"])) if guild is not None else None
+            if member is not None and role is not None and role in getattr(member, "roles", []):
+                event.objects["branch"] = "removed"
+                return f"Would take {role_name()} from {who} (they have it), then run Removed"
+            event.objects["branch"] = "added"
+            return f"Would give {role_name()} to {who}, then run Added"
         if kind == "create_thread":
             return f"Would start the thread {unescaped_text(text)(options['name'])[:100]}"
         if kind == "set_nickname":
@@ -927,6 +935,20 @@ class DiscordExecutor:
                 self.remember_own(guild.id, member.id, role.id, "role_removed")
                 await member.remove_roles(role, reason=reason)
                 return f"Took {role.name} from {member.display_name}"
+            if kind == "toggle_role":
+                if member is None or not hasattr(member, "add_roles"):
+                    raise StepError("The member is no longer in the server.")
+                role = self._role(step, event)
+                why = (unescaped_text(text)(options.get("reason") or "")[:400] or reason)[:500]
+                if role in member.roles:
+                    self.remember_own(guild.id, member.id, role.id, "role_removed")
+                    await member.remove_roles(role, reason=why)
+                    event.objects["branch"] = "removed"
+                    return f"Took {role.name} from {member.display_name}"
+                self.remember_own(guild.id, member.id, role.id, "role_added")
+                await member.add_roles(role, reason=why)
+                event.objects["branch"] = "added"
+                return f"Gave {role.name} to {member.display_name}"
             if kind == "set_nickname":
                 if member is None or not hasattr(member, "edit"):
                     raise StepError("The member is no longer in the server.")

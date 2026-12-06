@@ -328,11 +328,12 @@ class Run:
         flow_block = engine_module.FLOW_STEPS.get(node_type)
         if flow_block is not None:
             began = self.clock()
+            self.event.objects.pop("branch", None)
             try:
                 await flow_block(self.engine, step, self.automation, self.event, self.results, self.dry, None, text)
             finally:
                 self.awaited += self.clock() - began
-            return nxt
+            return self._branch(node_id, self.event.objects.pop("branch", None), nxt, stack)
         failed = self.flow_out.get((node_id, "failed"))  # where to go when this block fails, if anywhere
         empty = self._empty_wired_target(node, options)
         if empty:
@@ -355,6 +356,7 @@ class Run:
         self.engine.acted(self, node_type)
         for _type, key in graph.STEP_GIVES.get(node_type, {}).values():
             view.objects.pop(key, None)  # an earlier block's message is not this one's
+        view.objects.pop("branch", None)
         began = self.clock()
         try:
             await self.engine.perform_step(step, self.automation, view, self.results, self.dry, text)
@@ -368,7 +370,19 @@ class Run:
             self.awaited += self.clock() - began
         for port, (_type, key) in graph.STEP_GIVES.get(node_type, {}).items():
             self.outputs[(node_id, port)] = view.objects.get(key)
-        return nxt
+        return self._branch(node_id, view.objects.pop("branch", None), nxt, stack)
+
+    def _branch(self, node_id: str, branch: Any, nxt: str | None, stack: list[str | None]) -> str | None:
+        """Where a block goes after it ran: one of its own branches (Toggle role's
+        added or removed), then its next, like an If; else straight to its next."""
+        node = self.nodes.get(node_id) or {}
+        if not branch or branch not in graph.branch_ports(node.get("type", "")):
+            return nxt
+        if self.results:
+            self.results[-1].setdefault("branch", branch)
+        if nxt is not None and nxt not in stack:
+            stack.append(nxt)
+        return self.flow_out.get((node_id, branch))
 
     def _view(self, node: dict[str, Any]) -> Any:
         """The event as this block sees it: wired targets and wired text put in.
