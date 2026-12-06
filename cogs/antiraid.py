@@ -16,6 +16,10 @@ from utils.modules import enabled_in
 from utils.settings import get_guild_settings, get_logging_channel_id, get_mod_log_channel_id
 
 LOGGER = logging.getLogger(__name__)
+# How many turned-away joiners a minute run the After spot per server. A raid
+# can turn away hundreds, which would use up the server's automation budget
+# for the hour; the "lockdown started" spot is the summary (audit 4 F-164).
+AFTER_SPOT_PER_MINUTE = 10
 
 
 class JoinTracker:
@@ -26,6 +30,7 @@ class JoinTracker:
     def __init__(self) -> None:
         self._joins: dict[int, deque[float]] = {}
         self._locked_until: dict[int, float] = {}
+        self._after_runs: dict[int, deque[float]] = {}
 
     def record_join(self, guild_id: int, limit: int, window: float, now: float | None = None) -> bool:
         """Note a join; True when it is the `limit`-th within `window` seconds."""
@@ -35,6 +40,17 @@ class JoinTracker:
             joins.popleft()
         joins.append(now)
         return len(joins) >= limit
+
+    def after_allowed(self, guild_id: int, now: float | None = None) -> bool:
+        """Whether one more turned-away joiner may run the After spot this minute."""
+        now = time.monotonic() if now is None else now
+        runs = self._after_runs.setdefault(guild_id, deque())
+        while runs and runs[0] <= now - 60:
+            runs.popleft()
+        if len(runs) >= AFTER_SPOT_PER_MINUTE:
+            return False
+        runs.append(now)
+        return True
 
     def lock(self, guild_id: int, minutes: float, now: float | None = None) -> None:
         self._locked_until[guild_id] = (time.monotonic() if now is None else now) + minutes * 60
@@ -145,7 +161,7 @@ class AntiRaid(commands.Cog):
             values = {"antiraid.reason": reason[0]}
             if not await hooks.gate(self.bot, guild, "antiraid", member=member, values=values):
                 return  # the server's "let them in if" said so (module nodes)
-            if await self._turn_away(member, *reason):
+            if await self._turn_away(member, *reason) and self.tracker.after_allowed(guild.id):
                 hooks.after(self.bot, guild, "antiraid", member=member, values=values)
             return
         if not settings.get("antiraid_enabled"):

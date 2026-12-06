@@ -4,7 +4,7 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-from cogs.antiraid import AntiRaid, JoinTracker, account_too_new
+from cogs.antiraid import AFTER_SPOT_PER_MINUTE, AntiRaid, JoinTracker, account_too_new
 from utils.cases import list_cases
 from utils.settings import update_guild_settings
 
@@ -92,3 +92,17 @@ def test_nothing_happens_while_everything_is_off(storage):
     for joiner in joiners:
         asyncio.run(cog.on_member_join(joiner))
     assert all(j.kicked == [] for j in joiners) and alerts == []
+
+
+def test_a_raid_runs_the_after_spot_only_a_few_times_a_minute(storage):
+    """Audit 4 F-164: hundreds of turned-away joiners don't use up the server's automation budget."""
+    cog, member, _ = _world(storage)
+    dispatched = []
+    cog.bot.dispatch = lambda *args, **kwargs: dispatched.append(args)
+    update_guild_settings(storage, 1, {"antiraid_min_account_age_days": 7})
+    joiners = [member(n, age_days=0) for n in range(AFTER_SPOT_PER_MINUTE + 15)]
+    for joiner in joiners:
+        asyncio.run(cog.on_member_join(joiner))
+    assert all(j.kicked for j in joiners)
+    assert [a[1] for a in dispatched] == ["builtin:antiraid:after"] * AFTER_SPOT_PER_MINUTE
+    assert cog.tracker.after_allowed(1, now=10**9)  # a minute later it runs again
