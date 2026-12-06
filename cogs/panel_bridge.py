@@ -150,6 +150,20 @@ class SettingsValidationError(ValueError):
     """Raised with a message that is safe to show to the panel user."""
 
 
+def join_role_automation(storage_path: Path, guild_id: int) -> bool:
+    """Whether a published automation that is on (not paused, not a module
+    customization) gives a role when someone joins. The panel's Getting started
+    page shows "Give new members a role" as done from this (audit 4 F-177)."""
+    from utils.automations import model, store
+
+    return any(
+        not entry["builtin"] and entry["published"] and entry["active"]
+        and (entry["rule"].get("trigger") or {}).get("type") == "member_join"
+        and any(block.get("type") == "add_role" for block in model.blocks(entry["rule"]))
+        for entry in store.list_for_guild(storage_path, guild_id)
+    )
+
+
 def validate_settings(data: Any, defaults: dict[str, Any]) -> dict[str, Any]:
     """Check a full settings dict against the default schema and normalize it
     to the exact shapes the bot's own /settings dashboard writes. Unknown keys
@@ -690,7 +704,8 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         raw = request.match_info["guild_id"]
         if not is_digits(raw):
             raise BridgeError(400, "Invalid server ID.")
-        return web.json_response({"settings": get_guild_settings(self.storage, int(raw))})
+        return web.json_response({"settings": get_guild_settings(self.storage, int(raw)),
+                                  "join_role_automation": join_role_automation(self.storage, int(raw))})
 
     async def h_settings_put(self, request: web.Request) -> web.Response:
         raw = request.match_info["guild_id"]

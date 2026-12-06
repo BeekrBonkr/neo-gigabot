@@ -891,3 +891,26 @@ def test_the_web_player_refuses_age_restricted_tracks_and_shows_skips(storage):
             assert (await (await view()).json())["session"]["notice"] is None
 
     asyncio.run(run())
+
+
+def test_settings_say_whether_an_automation_gives_new_members_a_role(storage):
+    """Getting started on the panel marks "Give new members a role" done from this (audit 4 F-177)."""
+    from utils.automations import builtins, store
+
+    def flag():
+        async def run():
+            async with _client(storage) as client:
+                return (await (await client.get("/v1/guilds/42/settings", headers=AUTH)).json())["join_role_automation"]
+        return asyncio.run(run())
+
+    give = {"type": "add_role", "options": {"role": "5"}}
+    assert flag() is False
+    store.save(storage, 42, "Talker role", {"trigger": {"type": "message_sent"}, "steps": [give]}, 7)
+    store.save(storage, 42, "Hello", {"trigger": {"type": "member_join"}, "steps": [{"type": "send_message", "options": {"channel": "70", "content": "hi"}}]}, 7)
+    store.save(storage, 42, builtins.addon_name("welcome", "after"), {"trigger": {"type": builtins.socket_trigger("welcome", "after")}, "steps": [give]}, 7)
+    assert flag() is False  # a role for talking, a join without a role, a module customization
+    saved = store.save(storage, 42, "Auto role", {"trigger": {"type": "member_join"}, "steps": [give]}, 7)
+    assert flag() is True
+    store.set_enabled(storage, 42, saved["id"], False)
+    assert flag() is False
+
