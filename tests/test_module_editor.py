@@ -31,13 +31,15 @@ def gate_rule():
 # ---------- the canvas ----------
 
 def test_the_canvas_holds_the_module_locked_and_each_spot_at_its_place():
+    """B-12: one trigger per event (a lane) with its spots docked under it, no chained "when" nodes."""
     canvas = module_graph.compose("tempvoice", {"after": {**after_rule(), "trigger": {"type": builtins.socket_trigger("tempvoice", "after"), "options": {}}}})
     rule = canvas["rule"]
-    assert rule["trigger"]["type"] == "module:tempvoice"
-    order = [b for _, b in canvas["chain"]]
-    assert order == ["zpgate", "zmmake", "zpafter", "zmremove", "zpremoved"]  # each After spot right after the block it follows
-    ys = [rule["layout"][node][1] for node in ["trigger", *order]]
-    assert ys == sorted(ys) and len(set(rule["layout"][node][0] for node in ["trigger", *order])) == 1  # top to bottom
+    assert rule["trigger"]["type"] == "module:tempvoice" and canvas["chain"] == []
+    lane = canvas["lanes"][0]
+    assert lane["node"] in [n["id"] for n in rule["nodes"]] and "module:tempvoice:make" in lane["blocks"]
+    assert not [n for n in rule["nodes"] if n["type"].startswith("module:tempvoice:") and not n["type"].startswith("module:tempvoice:@")]  # blocks aren't nodes
+    docked = [module_graph.spot_id(s) for lane in canvas["lanes"] for s in lane["spots"]]
+    assert sorted(docked) == ["zpafter", "zpgate", "zpremoved"]
     # the customization sits where its spot is, kept relative to it, wired to the spot's node
     spot = rule["layout"]["zpafter"]
     assert rule["layout"]["s1"] == [spot[0] + 400, spot[1]]
@@ -50,10 +52,11 @@ def test_clashing_ids_are_renamed_and_no_module_node_is_a_valid_rule():
              "links": [{"from": "trigger", "port": "next", "to": "zmgreet", "toPort": "in"}]}
     rule = module_graph.compose("welcome", {"after": clash})["rule"]
     ids = [n["id"] for n in rule["nodes"]]
-    assert len(ids) == len(set(ids)) and "zmgreet1" in ids
-    assert {"from": "zpafter", "port": "next", "to": "zmgreet1", "toPort": "in"} in rule["links"]
+    assert len(ids) == len(set(ids)) and "zmgreet" in ids  # no block node holds that id any more (B-12)
+    assert {"from": "zpafter", "port": "next", "to": "zmgreet", "toPort": "in"} in rule["links"]
     catalog = model.catalog()
     assert catalog["nodes"]["module:welcome:greet"]["locked"] and catalog["triggers"]["module:welcome"]["hidden"]
+    assert catalog["nodes"]["module:welcome:@main"]["locked"] and catalog["nodes"]["module:welcome:@main"]["blocks"] == ["module:welcome:greet"]
     assert "module:welcome" not in model.TRIGGERS  # shown only: nothing can be saved with it
     assert graph.check({"v": 2, "trigger": {"type": "module:welcome", "options": {}}, "nodes": [], "links": []})[1]
 

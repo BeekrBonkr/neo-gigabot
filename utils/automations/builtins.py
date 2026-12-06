@@ -336,7 +336,7 @@ def socket_triggers(field) -> dict[str, dict[str, Any]]:
             label = f"{builtin['name']} module: {socket['label'].lower()}"
             triggers[socket_trigger(key, socket_id)] = {
                 "label": label, "group": "Modules", "provides": list(socket["provides"]), "fields": [], "hidden": True,
-                "scratch": f"When the {builtin['name']} module gets to \"{socket['label']}\"", "builtin": key, "socket": socket_id, "socket_kind": socket["kind"], "help": socket["help"],
+                "scratch": f"When the {builtin['name']} module gets to \"{socket['label']}\"", "builtin": key, "socket": socket_id, "socket_kind": socket["kind"], "mode": socket.get("mode", "only_if"), "help": socket["help"],
             }
     return triggers
 
