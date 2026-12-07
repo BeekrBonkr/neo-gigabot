@@ -95,3 +95,40 @@ def test_one_member_two_servers_and_two_buyers_one_server(storage):
     entitlements.record(storage, {**entitlements.from_api({"id": "3", "sku_id": PRO, "guild_id": "100", "user_id": "43", "type": 1}),
                                   "ends_at": int(time.time()) - 1})  # Pro is canceled and its month ran out
     assert entitlements.guild_tier(storage, 100) == "plus"  # the first buyer's Plus still counts
+
+
+def test_overlap_notices_and_status(storage):
+    def ent(id_, sku, user, guild=100):
+        return entitlements.from_api({"id": str(id_), "sku_id": sku, "guild_id": str(guild), "user_id": str(user), "type": 1,
+                                      "starts_at": "2026-12-01T00:00:00+00:00"})
+    first = ent(1, PRO, 42)
+    entitlements.record(storage, first)
+    assert entitlements.overlap_notice(storage, first, "Guild") is None  # nothing else there
+    double = ent(2, PLUS, 43)
+    entitlements.record(storage, double)
+    text = entitlements.overlap_notice(storage, double, "Guild")
+    assert "already has **Pro**" in text and "refund" in text
+    up = ent(3, ULTIMATE, 42)
+    entitlements.record(storage, up)
+    text = entitlements.overlap_notice(storage, up, "Guild")
+    assert "still paying for **Pro**" in text and "Plus" not in text  # the other member's Plus isn't theirs to cancel
+    now = 1796684424
+    assert entitlements.status({"kind": 1, "starts_at": now, "ends_at": None}, now)["label"] == "Active, renews monthly"
+    left = entitlements.status({"kind": 1, "starts_at": now, "ends_at": now + 9 * 86400 + 5}, now)
+    assert left == {"state": "canceled", "label": "Canceled: 10 days left", "days_left": 10}
+    assert entitlements.status({"kind": 1, "starts_at": now, "ends_at": now + 3600}, now)["label"] == "Canceled: 1 day left"
+    assert entitlements.status({"kind": 8, "starts_at": None, "ends_at": None}, now)["state"] == "test"
+    assert "still active" in entitlements.left_notice("Guild", "plus")
+
+
+def test_no_buy_plus_button_on_a_server_that_already_pays(storage, monkeypatch):
+    from cogs import voting
+
+    tiers.load(storage)
+    monkeypatch.setenv("PREMIUM_PURCHASE", "1")
+    monkeypatch.delenv("ENTITLEMENT_APP_ID", raising=False)
+    def premium_buttons(view):
+        return [c for c in view.children if getattr(c, "style", None) == voting.discord.ButtonStyle.premium]
+    assert premium_buttons(voting.link_view(GUILD, remind=False))
+    entitlements.record(storage, _ent(1, PRO))
+    assert not premium_buttons(voting.link_view(GUILD, remind=False))

@@ -46,9 +46,40 @@ class Premium(commands.Cog):
 
     # ---------- the gateway: only the app that sells the SKUs gets these ----------
 
+    async def _dm(self, user_id: int | None, text: str) -> None:
+        """A note to a buyer. Only the selling app sends them (Beta reads the
+        same purchases and must not message real buyers)."""
+        if not user_id or not self.selling_app_is_us():
+            return
+        try:
+            user = self.bot.get_user(int(user_id)) or await self.bot.fetch_user(int(user_id))
+            await user.send(text)
+        except (discord.HTTPException, discord.NotFound) as exc:
+            LOGGER.info("Could not message buyer %s: %s", user_id, exc)
+
+    async def _new_purchase(self, ent: dict) -> None:
+        """Warn the buyer about a double buy or an upgrade they still pay the old tier for."""
+        if not ent.get("guild_id"):
+            return
+        guild = self.bot.get_guild(int(ent["guild_id"]))
+        text = entitlements.overlap_notice(self.storage, ent, guild.name if guild else "that server")
+        if text:
+            await self._dm(ent.get("user_id"), text)
+
     @commands.Cog.listener()
     async def on_entitlement_create(self, entitlement: discord.Entitlement) -> None:
-        self._changed([entitlements.record(self.storage, entitlements.from_object(entitlement))])
+        ent = entitlements.from_object(entitlement)
+        new = ent["id"] not in entitlements.known_ids(self.storage)
+        self._changed([entitlements.record(self.storage, ent)])
+        if new:
+            await self._new_purchase(ent)
+
+    @commands.Cog.listener()
+    async def on_guild_remove(self, guild: discord.Guild) -> None:
+        """The bot left or was removed from a server someone still pays for: tell them, once per purchase."""
+        for row in entitlements.owned(self.storage, guild.id):
+            if not (row.get("ends_at")) and int(row.get("kind") or 0) != entitlements.TEST_KIND:
+                await self._dm(row.get("user_id"), entitlements.left_notice(guild.name, row["tier"]))
 
     @commands.Cog.listener()
     async def on_entitlement_update(self, entitlement: discord.Entitlement) -> None:
@@ -95,7 +126,12 @@ class Premium(commands.Cog):
         if current is None:
             return
         self.poll_ok = True
+        known = entitlements.known_ids(self.storage)
         self._changed(entitlements.sync(self.storage, current))
+        if known:  # a first poll on an empty table is catching up, not news
+            for ent in current:
+                if ent["id"] not in known and ent["sku_id"] and str(ent["sku_id"]) in entitlements.skus():
+                    await self._new_purchase(ent)
 
     @poll.before_loop
     async def _wait(self) -> None:

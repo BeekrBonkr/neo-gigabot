@@ -163,4 +163,72 @@ def by_user(storage_path: Path, user_id: int) -> list[dict[str, Any]]:
             "SELECT id, guild_id, sku_id, tier, kind, starts_at, ends_at FROM guild_entitlements WHERE user_id = ? AND deleted = 0 "
             "AND (ends_at IS NULL OR ends_at > ?) ORDER BY starts_at DESC", (int(user_id), current)).fetchall()
     return [{**dict(r), "id": str(r["id"]), "guild_id": str(r["guild_id"]) if r["guild_id"] else None, "sku_id": str(r["sku_id"]),
-             "test": int(r["kind"]) == TEST_KIND or (r["starts_at"] is None and r["ends_at"] is None)} for r in rows]
+             "test": int(r["kind"]) == TEST_KIND or (r["starts_at"] is None and r["ends_at"] is None), **{"status": status(dict(r), current)}}
+            for r in rows]
+
+
+# ---------- overlaps and status: what to tell a buyer ----------
+
+MANAGE = "Discord: User Settings, Subscriptions"
+REFUND_URL = "https://support.discord.com/hc/en-us/requests/new"
+DAY = 86400
+
+
+def known_ids(storage_path: Path) -> set[int]:
+    ensure(storage_path)
+    with connect(storage_path) as connection:
+        return {int(r[0]) for r in connection.execute("SELECT id FROM guild_entitlements")}
+
+
+def owned(storage_path: Path, guild_id: int, now: float | None = None) -> list[dict[str, Any]]:
+    """The server's active purchases, best tier first."""
+    current = int(now if now is not None else time.time())
+    ensure(storage_path)
+    with connect(storage_path) as connection:
+        rows = [dict(r) for r in connection.execute(
+            "SELECT * FROM guild_entitlements WHERE guild_id = ? AND deleted = 0 AND (starts_at IS NULL OR starts_at <= ?) "
+            "AND (ends_at IS NULL OR ends_at > ?)", (int(guild_id), current, current))]
+    return sorted(rows, key=lambda r: ORDER.index(r["tier"]) if r["tier"] in ORDER else 0, reverse=True)
+
+
+def overlap_notice(storage_path: Path, ent: dict[str, Any], server_name: str, now: float | None = None) -> str | None:
+    """What to tell the buyer of a new purchase when the server already has a
+    paid tier: a double buy (same or lower tier: it adds nothing) or an upgrade
+    over a lower tier the same member still pays for. None when there is no overlap."""
+    tier = skus().get(str(ent["sku_id"]))
+    if tier is None or not ent.get("guild_id"):
+        return None
+    names = {"plus": "Plus", "pro": "Pro", "ultimate": "Ultimate"}
+    others = [r for r in owned(storage_path, ent["guild_id"], now) if int(r["id"]) != int(ent["id"])]
+    if not others:
+        return None
+    best = others[0]["tier"]
+    if ORDER.index(best) >= ORDER.index(tier):
+        return (f"Thanks for buying **{names[tier]}** for **{server_name}**! Heads-up: that server already has **{names[best]}**, "
+                f"so {names[tier]} doesn't add anything right now. If you didn't mean to buy it, cancel it in {MANAGE}, "
+                f"and ask Discord for a refund: {REFUND_URL}")
+    mine = sorted({names[r["tier"]] for r in others if r.get("user_id") and int(r["user_id"]) == int(ent.get("user_id") or 0)})
+    if mine:
+        return (f"Thanks for upgrading **{server_name}** to **{names[tier]}**! You're still paying for **{' and '.join(mine)}** "
+                f"on that server too, which {names[tier]} already covers. To stop paying for both, cancel the old one in {MANAGE}.")
+    return None
+
+
+def left_notice(server_name: str, tier: str) -> str:
+    names = {"plus": "Plus", "pro": "Pro", "ultimate": "Ultimate"}
+    return (f"Neo-GigaBot was removed from **{server_name}**, but your **{names.get(tier, tier)}** subscription for it is still active "
+            f"and keeps renewing. It comes back if the bot is added again. To stop paying, cancel it in {MANAGE}.")
+
+
+def status(row: dict[str, Any], now: float | None = None) -> dict[str, Any]:
+    """A purchase's state for people: active and renewing, canceled with days
+    left, or a test."""
+    current = int(now if now is not None else time.time())
+    ends = row.get("ends_at")
+    test = int(row.get("kind") or 0) == TEST_KIND or (row.get("starts_at") is None and ends is None)
+    if test:
+        return {"state": "test", "label": "Test subscription", "days_left": None}
+    if ends:
+        days = max(0, -(-(int(ends) - current) // DAY))
+        return {"state": "canceled", "label": f"Canceled: {days} day{'s' if days != 1 else ''} left", "days_left": days}
+    return {"state": "active", "label": "Active, renews monthly", "days_left": None}

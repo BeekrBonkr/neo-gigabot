@@ -53,10 +53,26 @@ def link_view(guild_id: int | None, remind: bool = True) -> discord.ui.View:
         view.add_item(discord.ui.Button(label=votes.SITES[key], url=url, emoji=SITE_EMOJI[key]))
     if remind:
         view.add_item(RemindButton())
-    sku = purchase_sku("plus")
-    if sku:  # Discord's own Purchase button for Plus, once the owner turns buying on
+    sku = purchase_sku("plus") if not _paid(guild_id) else None
+    if sku:  # Discord's own Purchase button for Plus, once the owner turns buying on (not for a server that already pays)
         view.add_item(discord.ui.Button(style=discord.ButtonStyle.premium, sku_id=int(sku)))
     return view
+
+
+def _paid(guild_id: int | None) -> bool:
+    """Whether the server already has a bought tier (then Buy Plus would be a double buy)."""
+    if guild_id is None:
+        return False
+    from utils import entitlements
+
+    try:
+        return entitlements.guild_tier(bot_storage(), int(guild_id)) != "free"
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def bot_storage():
+    return tiers._storage
 
 
 def purchase_sku(tier: str) -> str | None:

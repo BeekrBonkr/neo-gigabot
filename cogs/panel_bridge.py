@@ -1720,6 +1720,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             "options": {k: v for k, v in vote_perks.options(self.storage, guild.id).items() if k != "announced"},
             "gifts": vote_perks.gifts(self.storage, guild.id), "gift_until": vote_perks.gift_until(self.storage, guild.id),
             "bought": entitlements.guild_tier(self.storage, guild.id),
+            "bought_status": (lambda rows: entitlements.status(rows[0]) if rows else None)(entitlements.owned(self.storage, guild.id)),
             "bought_test": any(e["test"] for e in entitlements.active(self.storage, guild.id)),
         })
 
