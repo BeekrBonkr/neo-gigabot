@@ -1672,6 +1672,15 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         chosen = self.bot.get_guild(int(status["vote_server"])) if status["vote_server"] else None
         status["vote_server_name"] = chosen.name if chosen else None
         status["links"] = votes.vote_links(int(status["vote_server"]) if status["vote_server"] else None)
+        subs = []
+        for sub in entitlements.by_user(self.storage, user_id):
+            guild = self.bot.get_guild(int(sub["guild_id"])) if sub["guild_id"] else None
+            gid = int(sub["guild_id"]) if sub["guild_id"] else None
+            subs.append({**sub, "tier_name": tiers.TIER_NAMES.get(sub["tier"], sub["tier"].title()),
+                         "guild_name": guild.name if guild else None,
+                         "guild_icon": str(guild.icon.url) if guild and guild.icon else None,
+                         "voted_plus": bool(gid and votes.plus_state(self.storage, gid)["plus"])})
+        status["subscriptions"] = subs
         return web.json_response(status)
 
     async def h_user_vote_server(self, request: web.Request) -> web.Response:

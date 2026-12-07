@@ -150,3 +150,17 @@ def active(storage_path: Path, guild_id: int | None = None) -> list[dict[str, An
     args = (current, int(guild_id)) if guild_id is not None else (current,)
     with connect(storage_path) as connection:
         return [{**dict(r), "test": int(r["kind"]) == TEST_KIND or (r["starts_at"] is None and r["ends_at"] is None)} for r in connection.execute(sql, args)]
+
+
+def by_user(storage_path: Path, user_id: int) -> list[dict[str, Any]]:
+    """The tiers a member bought and still owns, newest first (the website's
+    "Your subscriptions"). A subscription with no end renews monthly; once it
+    is canceled, Discord sets the end."""
+    ensure(storage_path)
+    current = int(time.time())
+    with connect(storage_path) as connection:
+        rows = connection.execute(
+            "SELECT id, guild_id, sku_id, tier, kind, starts_at, ends_at FROM guild_entitlements WHERE user_id = ? AND deleted = 0 "
+            "AND (ends_at IS NULL OR ends_at > ?) ORDER BY starts_at DESC", (int(user_id), current)).fetchall()
+    return [{**dict(r), "id": str(r["id"]), "guild_id": str(r["guild_id"]) if r["guild_id"] else None, "sku_id": str(r["sku_id"]),
+             "test": int(r["kind"]) == TEST_KIND or (r["starts_at"] is None and r["ends_at"] is None)} for r in rows]

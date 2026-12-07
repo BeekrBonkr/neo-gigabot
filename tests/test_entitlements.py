@@ -71,3 +71,13 @@ def test_a_365_day_gift_is_a_free_month_of_ultimate_that_waits_while_paid(storag
     tiers.load(storage)
     assert tiers.tier(GUILD) == "ultimate"
     assert vote_perks.gift_until(storage, GUILD, now + vote_perks.GIFT_SECONDS + 1) is None
+
+
+def test_a_members_own_subscriptions(storage):
+    entitlements.record(storage, entitlements.from_api({"id": "7", "sku_id": PLUS, "guild_id": str(GUILD), "user_id": "42", "type": 1,
+                                                       "starts_at": "2026-12-07T23:00:24+00:00"}))
+    entitlements.record(storage, entitlements.from_api({"id": "8", "sku_id": PRO, "guild_id": "5", "user_id": "42", "type": 1,
+                                                       "starts_at": "2026-01-01T00:00:00+00:00", "ends_at": "2020-01-01T00:00:00+00:00"}))
+    subs = entitlements.by_user(storage, 42)
+    assert [(s["guild_id"], s["tier"], s["test"]) for s in subs] == [(str(GUILD), "plus", False)]
+    assert entitlements.by_user(storage, 43) == []
