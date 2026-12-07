@@ -1687,6 +1687,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         """Whether a server has Plus from votes, and what it needs (phase 2c)."""
         guild = self._guild(request)
         state = votes.plus_state(self.storage, guild.id)
+        state["streak"] = votes.server_streak(self.storage, guild.id)["streak"]
         state["sites"] = votes.SITES
         state["links"] = votes.vote_links(guild.id)
         return web.json_response(state)
