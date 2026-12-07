@@ -2,8 +2,8 @@
 a few blanks ("ask"): the website opens it in the builder with the blanks
 marked, and /automation new fills them from the command's options.
 
-Slots a template can ask for: channel, role, text (what to look for) and
-message (what to say).
+Slots a template can ask for: channel, role, text (what to look for, or a
+tag's name) and message (what to say).
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-CATEGORIES = ("Welcome", "Roles", "Moderation", "Engagement", "Utility", "Commands", "Music", "Fun")
+CATEGORIES = ("Welcome", "Roles", "Moderation", "Engagement", "Utility", "Commands", "Tags", "Music", "Fun")
 SLOTS = ("channel", "role", "text", "message")
 
 
@@ -247,6 +247,32 @@ TEMPLATES: list[dict[str, Any]] = [
                            {"type": "run_command", "options": {"command": "warn", "reply": "none"},
                             "args": {"user": "{member}", "reason": "Posted an invite link in #{channel.name}"}}]},
         "ask": [],
+    },
+]
+# Tags as node trees (owner, 2026-12-06). The tag is asked for as text (its name), so /automation new can fill it too.
+_TAG = {"slot": "text", "label": "Which tag (its name)", "path": ["trigger", "options", "tags"], "list": True}
+TEMPLATES += [
+    {
+        "key": "tag-gives-role", "name": "A tag that gives a role", "category": "Tags",
+        "description": "Whoever uses the tag gets a role, and the tag still posts its reply. Good for /tag agree under your rules.",
+        "rule": {"trigger": {"type": "tag_used", "options": {"tags": []}}, "steps": [{"type": "add_role", "options": {"role": ""}}]},
+        "ask": [_TAG, {"slot": "role", "label": "Role to give", "path": ["steps", 0, "options", "role"]}],
+    },
+    {
+        "key": "tag-staff-only", "name": "A tag only staff can use", "category": "Tags",
+        "description": "Members without your staff role are stopped before the tag posts, and told why (only they see it).",
+        "rule": {"trigger": {"type": "tag_before", "options": {"tags": []}},
+                 "conditions": [{"type": "lacks_role", "options": {"roles": []}}],
+                 "steps": [{"type": "block_command", "options": {"message": "Only staff can use /tag {tag.name}."}}]},
+        "ask": [_TAG, {"slot": "role", "label": "Staff role", "path": ["conditions", 0, "options", "roles"], "list": True},
+                {"slot": "message", "label": "What they see", "path": ["steps", 0, "options", "message"], "optional": True}],
+    },
+    {
+        "key": "tag-opens-thread", "name": "A tag that opens a help thread", "category": "Tags",
+        "description": "The tag posts its reply, then starts a thread on it for the person who used it.",
+        "rule": {"trigger": {"type": "tag_used", "options": {"tags": []}},
+                 "steps": [{"type": "create_thread", "options": {"name": "{tag.name}: {member.name}"}}]},
+        "ask": [_TAG],
     },
 ]
 # Music (owner decision 2026-12-03): building blocks for a music bot, not a feature of its own.
