@@ -6,6 +6,7 @@ from discord.ext import commands
 
 from utils import tags as store
 from utils.automations import hooks
+from utils.automations.commands import option_context
 from utils.website import site_link
 
 NO_MENTIONS = discord.AllowedMentions.none()
@@ -17,6 +18,20 @@ async def tag_autocomplete(interaction: discord.Interaction, current: str) -> li
     names = [tag["name"] for tag in store.list_tags(interaction.client.storage_path, interaction.guild.id)]
     needle = current.lower()
     return [app_commands.Choice(name=name, value=name) for name in names if needle in name][:25]
+
+
+async def option_hint(interaction: discord.Interaction, current: str) -> list[app_commands.Choice[str]]:
+    """While typing in a text slot: which of the picked tag's options it fills."""
+    if interaction.guild is None:
+        return []
+    picked = str(getattr(interaction.namespace, "name", "") or "")
+    found = store.get_tag(interaction.client.storage_path, interaction.guild.id, picked) if picked else None
+    focused = next((o.get("name") for o in (interaction.data or {}).get("options", []) if o.get("focused")), "")
+    option = next((o for slot, o in store.option_slots((found or {}).get("options") or []) if slot == focused), None)
+    if option is None or not current:
+        return []
+    hint = f"{option['name']}: {option['description']}" if option["description"] else option["name"]
+    return [app_commands.Choice(name=f"{current[:40]}  ({hint})"[:100], value=current[:100])]
 
 
 class Tags(commands.Cog):
@@ -32,22 +47,48 @@ class Tags(commands.Cog):
         self.bot = bot
 
     @app_commands.command(name="tag", description="Post one of this server's saved replies.")
-    @app_commands.describe(name="Which tag to post.")
-    @app_commands.autocomplete(name=tag_autocomplete)
+    @app_commands.describe(name="Which tag to post.", text="For tags with options: a text value.", text2="For tags with options: a second text value.",
+                           text3="For tags with options: a third text value.", number="For tags with options: a number.",
+                           number2="For tags with options: a second number.", member="For tags with options: a member.",
+                           channel="For tags with options: a channel.", role="For tags with options: a role.", file="For tags with options: a file.",
+                           yes_no="For tags with options: yes or no.")
+    @app_commands.autocomplete(name=tag_autocomplete, text=option_hint, text2=option_hint, text3=option_hint)
     @app_commands.checks.cooldown(2, 5.0)
     @app_commands.guild_only()
-    async def tag(self, interaction: discord.Interaction, name: str) -> None:
+    async def tag(self, interaction: discord.Interaction, name: str, text: str | None = None, text2: str | None = None, text3: str | None = None,
+                  number: float | None = None, number2: float | None = None, member: discord.Member | None = None,
+                  channel: discord.abc.GuildChannel | None = None, role: discord.Role | None = None, file: discord.Attachment | None = None,
+                  yes_no: bool | None = None) -> None:
+        typed = {"text": text, "text2": text2, "text3": text3, "number": number, "number2": number2, "member": member, "channel": channel,
+                 "role": role, "file": file, "yes_no": yes_no}
         found = store.get_tag(self.bot.storage_path, interaction.guild.id, name)
         if found is None:
             names = [t["name"] for t in store.list_tags(self.bot.storage_path, interaction.guild.id)]
             hint = "Available: " + ", ".join(f"`{n}`" for n in names[:30]) if names else "This server has no tags yet."
             await self.bot.embeds.error_interaction(interaction, "No Such Tag", hint, ephemeral=True)
             return
+        # Its options (owner, 2026-12-06): filled from /tag's typed slots, in order by type.
+        values: dict[str, str] = {}
+        missing = []
+        for slot, option in store.option_slots(found.get("options") or []):
+            value = typed.get(slot)
+            if value is None:
+                if option["required"]:
+                    missing.append(f"`{option['name']}` (fill in **{slot}**)")
+                continue
+            if isinstance(value, float) and value.is_integer():
+                value = int(value)
+            values.update(option_context(option["name"], value, interaction.guild)[2])
+        if missing:
+            await self.bot.embeds.error_interaction(interaction, "Something's Missing", f"/tag {found['name']} needs " + ", ".join(missing) + ".",
+                                                    ephemeral=True)
+            return
+        found["option_values"] = values
         # Tags as node trees (owner, 2026-12-06): "A tag is about to run" may block it, "A tag is used" follows it.
         automations = self.bot.get_cog("Automations")
         if automations is not None and await automations.before_tag(interaction, found):
             return
-        found = store.get_tag(self.bot.storage_path, interaction.guild.id, name, count_use=True) or found
+        found = {**(store.get_tag(self.bot.storage_path, interaction.guild.id, name, count_use=True) or found), "option_values": values}
         message = None
         if found.get("reply", 1):
             # Tags are written by admins but posted by anyone, so they never ping.

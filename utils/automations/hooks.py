@@ -114,7 +114,8 @@ def command_used(bot: Any, interaction: Any, command: Any, error: str | None = N
 
 def tag_values(tag: dict[str, Any]) -> dict[str, str]:
     """A tag's variables, for "A tag is about to run" and "A tag is used"."""
-    return {"tag.name": str(tag.get("name") or ""), "tag.text": str(tag.get("content") or ""), "tag.uses": str(tag.get("uses") or 0)}
+    return {"tag.name": str(tag.get("name") or ""), "tag.text": str(tag.get("content") or ""), "tag.uses": str(tag.get("uses") or 0),
+            **(tag.get("option_values") or {})}  # option.NAME: what the person filled in for the tag's options
 
 
 def tag_used(bot: Any, guild: Any, member: Any, channel: Any, tag: dict[str, Any], message: Any = None) -> None:

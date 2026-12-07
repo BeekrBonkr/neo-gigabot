@@ -123,3 +123,35 @@ def test_tag_fields_take_tag_names():
     assert rule["trigger"]["options"]["tags"] == ["rules", "faq"]
     with pytest.raises(model.RuleError):
         model.validate_rule({"v": 2, "trigger": {"type": "tag_used", "options": {"tags": ["no spaces!"]}}, "nodes": [say("x")], "links": [flow("trigger", "s")]})
+
+
+# ---------- tag options (owner, 2026-12-06, "option A": typed slots on /tag) ----------
+
+def test_options_fill_the_typed_slots_in_order_and_become_variables(world):
+    tag_store.set_tag(world.storage, world.guild.id, "welcome", "Hi!", world.mod.id, options=[
+        {"name": "who", "type": "member", "required": True, "description": "Who to welcome"},
+        {"name": "note", "type": "text"}, {"name": "extra", "type": "text"}, {"name": "times", "type": "number"}])
+    assert [slot for slot, _ in tag_store.option_slots(tag_store.get_tag(world.storage, world.guild.id, "welcome")["options"])] == \
+        ["member", "text", "text2", "number"]
+    listen(world, "tag_used", say("{option.who.name}: {option.note} / {option.extra} x{option.times}"))
+    cog = tags_cog(world)
+    interaction, _ = command_use(world, "tag")
+    world.fire(lambda: cog.tag.callback(cog, interaction, "welcome", text="hello", text2="again", number=3.0, member=world.mod))
+    assert world.channel.sent == ["mod: hello / again x3"]
+
+
+def test_a_required_option_left_empty_stops_the_tag(world):
+    tag_store.set_tag(world.storage, world.guild.id, "welcome", "Hi!", world.mod.id, options=[{"name": "who", "type": "member", "required": True}])
+    listen(world, "tag_used", say("ran"))
+    interaction, _ = use_tag(world, "welcome")
+    assert "needs `who` (fill in **member**)" in interaction.response.sent[0][1]["embed"].description and world.channel.sent == []
+
+
+def test_tag_options_are_checked():
+    for bad, why in (([{"name": "Bad Name!", "type": "text"}], "Option names"), ([{"name": "a", "type": "sound"}], "option types"),
+                     ([{"name": "a", "type": "file"}, {"name": "b", "type": "file"}], "1 file option"),
+                     ([{"name": "a", "type": "text"}, {"name": "a", "type": "number"}], "Two options")):
+        with pytest.raises(tag_store.TagError, match=why):
+            tag_store.clean_options(bad)
+    assert tag_store.clean_options([{"name": "Who", "type": "member", "required": 1, "description": "  a   b "}]) == \
+        [{"name": "who", "type": "member", "required": True, "description": "a b"}]
