@@ -14,7 +14,7 @@ from typing import Any
 import discord
 from aiohttp import web
 
-from utils.automations import access, builtins, graph, model, module_graph, store, templates, variables
+from utils.automations import access, builtins, graph, loops, model, module_graph, store, templates, variables
 from utils.automations import commands as command_catalog
 from utils.automations.engine import Engine
 from utils.automations.variables import available
@@ -235,7 +235,8 @@ class AutomationRoutes:
         names = self._names(guild)
         view = self._automation_view(guild, entry, store.run_stats(self.storage, guild.id), names)
         try:  # what the editor opens (the draft if there is one), with its problems listed by node
-            view["problems"] = graph.check(entry["draft"] or entry["rule"])[1] + access.bot_problems(guild, entry["draft"] or entry["rule"])
+            view["problems"] = (graph.check(entry["draft"] or entry["rule"])[1] + access.bot_problems(guild, entry["draft"] or entry["rule"])
+                                + loops.problems(store.list_for_guild(self.storage, guild.id), entry["id"], entry["draft"] or entry["rule"]))
         except model.RuleError as exc:
             view["problems"] = [{"level": "error", "message": str(exc), "node": None, "field": None}]
         view["runs"] = store.runs(self.storage, guild.id, entry["id"], int(request.query.get("runs", "100")) if is_digits(request.query.get("runs", "100")) else 100)
@@ -357,6 +358,9 @@ class AutomationRoutes:
             problems = access.editor_problems(guild, member, rule)
             if problems:
                 raise self.Error(403, problems[0])
+            looping = loops.problems(store.list_for_guild(self.storage, guild.id), automation_id, rule)
+            if looping:
+                raise self.Error(400, looping[0]["message"])
             unconfirmed = [warning for warning in model.dangers(rule) if not body.get("confirmed")]
             if unconfirmed:
                 raise self.Error(409, f"Confirm this first: {unconfirmed[0]}", field="confirm")
@@ -389,7 +393,9 @@ class AutomationRoutes:
                 raise self.Error(400, str(exc), field=exc.where) from None
             except store.AutomationError as exc:
                 raise self.Error(400, str(exc), field="name") from None
-            problems = graph.check(saved["draft"] or saved["rule"])[1] + access.bot_problems(guild, saved["draft"] or saved["rule"])
+            current = saved["draft"] or saved["rule"]
+            problems = (graph.check(current)[1] + access.bot_problems(guild, current)
+                        + loops.problems(store.list_for_guild(self.storage, guild.id), saved["id"], current))
             return web.json_response({"ok": True, "detail": f"Saved a draft of {saved['name']}", "id": saved["id"], "version": saved["version"],
                                       "problems": problems, "published": saved["published"]})
         if action == "dryrun":
