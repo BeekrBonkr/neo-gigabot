@@ -57,6 +57,7 @@ COGS = [
     "cogs.starboard",
     "cogs.automations",
     "cogs.upkeep",
+    "cogs.onboarding",
     "cogs.owner",
     "cogs.panel_bridge",
 ]
