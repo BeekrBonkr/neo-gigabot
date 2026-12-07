@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS tags (
     PRIMARY KEY (guild_id, name)
 );
 """
+# reply: 0 when the tag posts nothing and only its automations run (owner, 2026-12-06).
+ADDED_COLUMNS = (("reply", "INTEGER NOT NULL DEFAULT 1"),)
 
 
 class TagError(ValueError):
@@ -35,6 +37,10 @@ class TagError(ValueError):
 def ensure_table(storage_path: Path) -> None:
     with connect(storage_path) as connection:
         connection.executescript(CREATE_SQL)
+        have = {row[1] for row in connection.execute("PRAGMA table_info(tags)").fetchall()}
+        for column, kind in ADDED_COLUMNS:
+            if column not in have:
+                connection.execute(f"ALTER TABLE tags ADD COLUMN {column} {kind}")
 
 
 def normalize_name(name: str) -> str:
@@ -55,28 +61,38 @@ def get_tag(storage_path: Path, guild_id: int, name: str, *, count_use: bool = F
         row = connection.execute("SELECT * FROM tags WHERE guild_id = ? AND name = ?", (int(guild_id), key)).fetchone()
         if row is not None and count_use:
             connection.execute("UPDATE tags SET uses = uses + 1 WHERE guild_id = ? AND name = ?", (int(guild_id), key))
-    return dict(row) if row else None
+    if row is None:
+        return None
+    found = dict(row)
+    if count_use:
+        found["uses"] = int(found.get("uses") or 0) + 1  # this use counts
+    return found
 
 
-def set_tag(storage_path: Path, guild_id: int, name: str, content: str, author_id: int) -> tuple[dict[str, Any], bool]:
-    """Create a tag or replace its text. Returns (tag, created)."""
+def set_tag(storage_path: Path, guild_id: int, name: str, content: str, author_id: int, *, reply: bool | None = None) -> tuple[dict[str, Any], bool]:
+    """Create a tag or replace its text. `reply` switches its reply on or off
+    (None keeps it as it is; a new tag replies). A tag that replies needs text.
+    Returns (tag, created)."""
     key, content = normalize_name(name), (content or "").strip()
     if not NAME_PATTERN.fullmatch(key):
         raise TagError(f"Tag names use letters, numbers, hyphens and underscores, up to {MAX_NAME_LENGTH} characters.")
-    if not content:
-        raise TagError("A tag needs some text.")
     if len(content) > MAX_CONTENT_LENGTH:
         raise TagError(f"Tag text can be up to {MAX_CONTENT_LENGTH} characters.")
     ensure_table(storage_path)
     with connect(storage_path) as connection:
-        existing = connection.execute("SELECT 1 FROM tags WHERE guild_id = ? AND name = ?", (int(guild_id), key)).fetchone()
+        existing = connection.execute("SELECT reply FROM tags WHERE guild_id = ? AND name = ?", (int(guild_id), key)).fetchone()
+        replies = bool(existing[0]) if reply is None and existing is not None else (True if reply is None else bool(reply))
+        if not content and replies:
+            raise TagError("A tag needs some text, unless its reply is switched off.")
         if existing is None:
             count = connection.execute("SELECT COUNT(*) FROM tags WHERE guild_id = ?", (int(guild_id),)).fetchone()[0]
             if count >= MAX_TAGS_PER_GUILD:
                 raise TagError(f"This server already has {MAX_TAGS_PER_GUILD} tags. Delete one first.")
-            connection.execute("INSERT INTO tags (guild_id, name, content, created_by) VALUES (?, ?, ?, ?)", (int(guild_id), key, content, int(author_id)))
+            connection.execute("INSERT INTO tags (guild_id, name, content, created_by, reply) VALUES (?, ?, ?, ?, ?)",
+                               (int(guild_id), key, content, int(author_id), int(replies)))
         else:
-            connection.execute("UPDATE tags SET content = ?, updated_at = CURRENT_TIMESTAMP WHERE guild_id = ? AND name = ?", (content, int(guild_id), key))
+            connection.execute("UPDATE tags SET content = ?, reply = ?, updated_at = CURRENT_TIMESTAMP WHERE guild_id = ? AND name = ?",
+                               (content, int(replies), int(guild_id), key))
         row = connection.execute("SELECT * FROM tags WHERE guild_id = ? AND name = ?", (int(guild_id), key)).fetchone()
     return dict(row), existing is None
 

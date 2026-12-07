@@ -320,7 +320,7 @@ class AutomationRoutes:
                     items.append(entry)
                     continue
                 automation = {"id": 0, "guild_id": guild.id, "name": builtins.addon_name(key, item), "updated_by": member.id, "rule": rule}
-                event = sample_event(automation, guild, member, channel)
+                event = sample_event(automation, guild, member, channel, self.storage)
                 for provided in socket["provides"]:  # what only the module fills in, with sample values
                     for name, _, sample in variables.CATALOG.get(provided, []):
                         event.values.setdefault(name, sample)
@@ -401,7 +401,7 @@ class AutomationRoutes:
             if channel is None:
                 channel = next((c for c in getattr(guild, "text_channels", []) if c.permissions_for(member).view_channel), None)
             automation = {"id": 0, "guild_id": guild.id, "name": str(body.get("name") or "Draft"), "updated_by": member.id, "rule": rule}
-            event = sample_event(automation, guild, member, channel)
+            event = sample_event(automation, guild, member, channel, self.storage)
             sample = str(body.get("sample_text", ""))[:2000]
             if sample and "message" in model.provides(rule["trigger"]["type"]):
                 event.facts["content"] = sample

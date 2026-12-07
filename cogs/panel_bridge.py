@@ -2158,10 +2158,12 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         action, name = str(body.get("action", "")), str(body.get("name", ""))
         if action == "set":
             try:
-                saved, created = tag_store.set_tag(self.storage, guild.id, name, str(body.get("content", "")), admin.id)
+                reply = body.get("reply")  # absent: keep the tag's reply switch as it is
+                saved, created = tag_store.set_tag(self.storage, guild.id, name, str(body.get("content", "")), admin.id,
+                                                   reply=None if reply is None else (reply is True or str(reply).lower() in ("1", "true", "on")))
             except tag_store.TagError as exc:
                 raise BridgeError(400, str(exc)) from exc
-            return web.json_response({"ok": True, "detail": f"{'Created' if created else 'Updated'} the tag {saved['name']}", "tag": saved["name"]})
+            return web.json_response({"ok": True, "detail": f"{'Created' if created else 'Updated'} the tag {saved['name']}", "tag": saved["name"], "reply": bool(saved.get("reply", 1))})
         if action == "delete":
             removed = tag_store.delete_tag(self.storage, guild.id, name)
             if removed is None:

@@ -30,7 +30,7 @@ PERMISSION_LABELS = {
 
 # What the person saving needs in a channel a step names (besides seeing it), by step and option (audit F-74).
 CHANNEL_NEEDS: dict[str, dict[str, tuple[str, ...]]] = {
-    "send_message": {"channel": ("send_messages",)},
+    "send_message": {"channel": ("send_messages",)}, "run_tag": {"channel": ("send_messages",)},
     "lock": {"channel": ("manage_channels",)}, "unlock": {"channel": ("manage_channels",)},
     "slowmode": {"channel": ("manage_channels",)}, "rename_channel": {"channel": ("manage_channels",)},
     "purge": {"channel": ("manage_messages", "read_message_history")},

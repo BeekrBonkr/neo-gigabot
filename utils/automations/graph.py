@@ -65,6 +65,7 @@ TARGETS = {"member": ("@member", "member"), "message": ("@message", "message"), 
 STEP_GIVES = {
     "send_to_log": {"sent": ("message", "sent")},
     "send_message": {"sent": ("message", "sent")},
+    "run_tag": {"sent": ("message", "sent")},
     "reply": {"sent": ("message", "sent")},
     "dm_member": {"sent": ("message", "sent")},
     "cooldown": {"left": ("number", "cooldown_left")},  # seconds left (0 when ready)
@@ -711,13 +712,14 @@ def _check_node(node: dict[str, Any], raw: dict[str, Any], spec: dict[str, Any],
     needs = spec.get("needs")
     target = TARGETS.get(needs, (None,))[0]
     if node_type == "block_command" and "block" not in have:
-        problems.add("Only a \"A command is about to run\" automation can block a command.", node_id)
+        problems.add("Only a \"A command is about to run\" or \"A tag is about to run\" automation can block.", node_id)
     elif needs and needs not in have and target not in wired:
         problems.add(f"Needs a {needs}: wire one in, or pick a trigger that has one.", node_id, target)
-    if trigger_type == "command_before" and kind_of(node_type) == "block" and node_type not in model.BEFORE_STEPS:
-        problems.add(f"\"{spec['label']}\" can't come before a command runs: there is only a moment to decide. "
-                     "Use Block the command, If, Stop and variables here, and a \"A command was used\" automation "
-                     "(it sees blocked commands too) for the rest.", node_id)
+    if trigger_type in model.DECIDING_TRIGGERS and kind_of(node_type) == "block" and node_type not in model.BEFORE_STEPS:
+        what = "a tag" if trigger_type == "tag_before" else "a command"
+        problems.add(f"\"{spec['label']}\" can't come before {what} runs: there is only a moment to decide. "
+                     f"Use Block it, If, Stop and variables here, and a \"{'A tag is used' if trigger_type == 'tag_before' else 'A command was used'}\" "
+                     "automation for the rest.", node_id)
     # A channel left empty means the event's own; some events don't happen in one (a join, a schedule).
     if (kind_of(node_type) == "block" and node_type not in ("run_command", "music_join") and "channel" not in have and "channel" not in wired
             and not options.get("channel") and any(f["key"] == "channel" and f["kind"] == "channel" for f in spec["fields"])):

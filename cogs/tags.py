@@ -5,6 +5,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from utils import tags as store
+from utils.automations import hooks
 from utils.website import site_link
 
 NO_MENTIONS = discord.AllowedMentions.none()
@@ -36,14 +37,33 @@ class Tags(commands.Cog):
     @app_commands.checks.cooldown(2, 5.0)
     @app_commands.guild_only()
     async def tag(self, interaction: discord.Interaction, name: str) -> None:
-        found = store.get_tag(self.bot.storage_path, interaction.guild.id, name, count_use=True)
+        found = store.get_tag(self.bot.storage_path, interaction.guild.id, name)
         if found is None:
             names = [t["name"] for t in store.list_tags(self.bot.storage_path, interaction.guild.id)]
             hint = "Available: " + ", ".join(f"`{n}`" for n in names[:30]) if names else "This server has no tags yet."
             await self.bot.embeds.error_interaction(interaction, "No Such Tag", hint, ephemeral=True)
             return
-        # Tags are written by admins but posted by anyone, so they never ping.
-        await interaction.response.send_message(found["content"], allowed_mentions=NO_MENTIONS)
+        # Tags as node trees (owner, 2026-12-06): "A tag is about to run" may block it, "A tag is used" follows it.
+        automations = self.bot.get_cog("Automations")
+        if automations is not None and await automations.before_tag(interaction, found):
+            return
+        found = store.get_tag(self.bot.storage_path, interaction.guild.id, name, count_use=True) or found
+        message = None
+        if found.get("reply", 1):
+            # Tags are written by admins but posted by anyone, so they never ping.
+            await interaction.response.send_message(found["content"], allowed_mentions=NO_MENTIONS)
+            try:
+                message = await interaction.original_response()
+            except discord.HTTPException:
+                message = None
+        else:
+            # Reply switched off: only its automations run. Discord needs an answer, so answer and take it away.
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                await interaction.delete_original_response()
+            except discord.HTTPException:
+                pass
+        hooks.tag_used(self.bot, interaction.guild, interaction.user, interaction.channel, found, message)
 
     @tags.command(name="list", description="List this server's tags.")
     @app_commands.checks.has_permissions(manage_guild=True)

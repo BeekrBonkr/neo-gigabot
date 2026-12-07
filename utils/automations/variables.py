@@ -73,6 +73,8 @@ CATALOG: dict[str, list[tuple[str, str, str]]] = {
         ("suggestion.number", "The suggestion's number", "12"),
         ("suggestion.link", "Link to the posted suggestion", "https://discord.com/channels/1/2/3"),
     ],
+    "tag": [("tag.name", "The tag's name", "rules"), ("tag.text", "What the tag posts", "Read the rules in #rules first."),
+            ("tag.uses", "How many times the tag was used", "12")],
     "voice": [("voice.before", "The voice channel they left", "Lounge")],
     "track": [
         ("track.title", "The song's title", "lofi hip hop radio"),

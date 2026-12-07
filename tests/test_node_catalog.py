@@ -32,7 +32,7 @@ CATALOGS = {"events": model.TRIGGERS, "conditions": model.CONDITIONS, "actions":
 
 # ---------- example options from a type's fields ----------
 
-EXAMPLES = {"channel": "70", "channels": ["70"], "role": "1", "roles": ["1"], "text": "hello", "template": "Hi {member.name}",
+EXAMPLES = {"tag": "rules", "tags": ["rules"], "channel": "70", "channels": ["70"], "role": "1", "roles": ["1"], "text": "hello", "template": "Hi {member.name}",
             "emoji": "👍", "name": "count", "timezone": "UTC", "duration": 60, "integer": 1, "number": 1, "decimal": 1}
 # a few fields need one particular kind of value
 SPECIAL = {("wait_until", "at"): "09:00", ("move_voice", "channel"): "80", ("weekday", "days"): ["mon"], ("time_between", "end"): 23,
@@ -68,7 +68,7 @@ def graph_with(kind, node_type):
         if builtins.is_gate(node_type):  # a gate only decides: one condition into Only if
             return {"v": 2, "trigger": trigger, "nodes": [{"id": "c", "type": "chance", "options": {"percent": 50}}],
                     "links": [{"from": "c", "port": "out", "to": "trigger", "toPort": "only_if"}]}
-        if node_type == "command_before":
+        if node_type in model.DECIDING_TRIGGERS:
             return {"v": 2, "trigger": trigger, "nodes": [{"id": "b", "type": "block_command", "options": {}}], "links": [flow("trigger", "b")]}
         return {"v": 2, "trigger": trigger, "nodes": [send()], "links": [flow("trigger", "s")]}
     spec = CATALOGS[kind][node_type]

@@ -154,7 +154,7 @@ def build_event(kind: str, guild: Any, *, member: Any = None, channel: Any = Non
     return Event(guild_id=guild.id, type=kind, facts=facts, values=values, objects=objects, by_bot=by_bot, summary=summary[:300])
 
 
-def sample_event(automation: dict[str, Any], guild: Any, member: Any, channel: Any) -> Event:
+def sample_event(automation: dict[str, Any], guild: Any, member: Any, channel: Any, storage_path: Any = None) -> Event:
     """An event as if `member` had just set the trigger off in `channel`."""
     trigger = automation["rule"]["trigger"]
     provides = model.provides(trigger["type"])
@@ -171,6 +171,16 @@ def sample_event(automation: dict[str, Any], guild: Any, member: Any, channel: A
         emoji=trigger["options"].get("emoji") or "⭐" if "emoji" in provides else None, role=role,
     )
     event.objects["message_id"] = None  # a test never acts on someone's real message
+    if trigger["type"].startswith("tag_"):
+        from utils import tags as tag_store
+
+        picked = (trigger["options"].get("tags") or [None])[0]
+        found = None
+        if storage_path is not None:
+            found = tag_store.get_tag(storage_path, guild.id, picked) if picked else next(iter(tag_store.list_tags(storage_path, guild.id)), None)
+        tag = found or {"name": picked or "rules", "content": "Read the rules first.", "uses": 0}
+        event.values.update(hooks.tag_values(tag))
+        event.facts["tag_name"] = tag["name"]
     if trigger["type"].startswith("command_"):
         facts, values = command_catalog.sample_context(trigger["options"].get("command") or "", trigger["options"].get("result"),
                                                        before=trigger["type"] == "command_before")
@@ -548,6 +558,8 @@ class DiscordExecutor:
         who = event.values.get("member.name", "the member")
         if kind == "send_message":
             return f"Would post in {channel_name()}: {message_text()}"
+        if kind == "run_tag":
+            return f"Would run the tag {options['tag']} in {channel_name()}"
         if kind == "reply":
             return f"Would reply: {message_text()}"
         if kind == "dm_member":
@@ -928,6 +940,20 @@ class DiscordExecutor:
         reason = f"Automation: {automation['name']}"[:500]
         member = event.objects.get("member")
         try:
+            if kind == "run_tag":
+                from utils import tags as tag_store
+
+                channel = self._channel(step, event)
+                tag = tag_store.get_tag(self.bot.storage_path, guild.id, options["tag"], count_use=True)
+                if tag is None:
+                    raise StepError(f"This server has no tag called {options['tag']} any more.")
+                sent = None
+                if tag.get("reply", 1):
+                    self._no_adult_links(channel, tag["content"], None)
+                    sent = await channel.send(tag["content"], allowed_mentions=discord.AllowedMentions.none())
+                    event.objects["sent"] = sent
+                hooks.tag_used(self.bot, guild, member, channel, tag, sent)
+                return f"Ran the tag {tag['name']}" + (f" in #{getattr(channel, 'name', channel.id)}" if sent is not None else " (it has no reply)")
             if kind == "send_message":
                 channel = self._channel(step, event)
                 parts = self._message_parts(step, text)
@@ -1711,6 +1737,31 @@ class Automations(commands.Cog):
         hooks.command_used(self.bot, interaction, command, "blocked", f"blocked by {block['automation']}")
         return True
 
+    async def before_tag(self, interaction: Any, tag: dict[str, Any]) -> bool:
+        """Whether a "A tag is about to run" automation blocks this use of a tag
+        (cogs/tags.py asks before posting it). Tells the person privately. Fails open."""
+        guild = interaction.guild
+        try:
+            if guild is None or not self._listening(guild, "tag_before"):
+                return False
+            member = interaction.user if hasattr(interaction.user, "roles") else guild.get_member(interaction.user.id)
+            event = build_event("tag_before", guild, member=member, channel=interaction.channel, extra_values=hooks.tag_values(tag))
+            event.facts["tag_name"] = str(tag.get("name") or "")
+            who = getattr(member, "display_name", None) or getattr(interaction.user, "name", "someone")
+            event.summary = f"{who} used the tag {tag.get('name')}"
+        except Exception:  # noqa: BLE001 - failing open
+            LOGGER.exception("Could not check tag automations")
+            return False
+        block = await self.engine.decide(event)
+        if block is None:
+            return False
+        try:
+            embed = self.bot.embeds.warning_embed("Not Now", block["message"] or "An automation in this server stopped this tag.")
+            await interaction.response.send_message(embed=embed, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            pass
+        return True
+
     @commands.Cog.listener()
     async def on_automation_command(self, interaction: Any, command: Any, error: str | None = None, error_text: str = "") -> None:
         """A command someone used has finished, or was refused or blocked (utils/automations/hooks.py command_used)."""
@@ -1910,7 +1961,7 @@ class Automations(commands.Cog):
         entry = await self._pick(interaction, name)
         if entry is None:
             return
-        event = sample_event(entry, interaction.guild, interaction.user, interaction.channel)
+        event = sample_event(entry, interaction.guild, interaction.user, interaction.channel, self.bot.storage_path)
         if for_real:
             # Running it for real needs the invoker's own permissions for its steps too (audit F-85),
             # and only what was published runs for real; a draft can still be tried as a dry run (audit 3 F-129).

@@ -92,3 +92,11 @@ COVERED["actions"]["delete_channel"] = [f"{CAT}::test_delete_channel_effect", f"
                                         f"{CAT}::test_delete_channel_dry_run_deletes_nothing"]
 
 UNTESTABLE: dict[str, dict[str, str]] = {}
+
+TAGS = "test_automations_tags.py"
+COVERED["events"]["tag_used"] = [f"{TAGS}::test_a_tag_used_runs_its_automation_with_the_tags_variables",
+                                 f"{TAGS}::test_only_these_tags_leaves_other_tags_alone",
+                                 f"{TAGS}::test_a_tag_with_its_reply_off_posts_nothing_and_still_runs_its_automations"]
+COVERED["events"]["tag_before"] = [f"{TAGS}::test_a_tag_about_to_run_can_block_it"]
+COVERED["actions"]["run_tag"] = [f"{TAGS}::test_the_run_a_tag_block_posts_the_tag_and_sets_off_automations_that_take_bot_actions",
+                                 f"{TAGS}::test_the_run_a_tag_block_says_when_the_tag_is_gone"]

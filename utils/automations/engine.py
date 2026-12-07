@@ -120,6 +120,8 @@ def trigger_matches(rule: dict[str, Any], event: Event) -> bool:
         return False
     if options.get("form") and options["form"].strip().lower() != str(facts.get("form_title", "")).strip().lower():
         return False
+    if options.get("tags") and str(facts.get("tag_name", "")) not in options["tags"]:
+        return False
     if event.type.startswith("voice_") and options.get("channel") and str(options["channel"]) != str(facts.get("channel_id")):
         return False
     if facts.get("startup") and not options.get("startup"):
@@ -551,7 +553,7 @@ class Engine:
         # their own (extra events are dropped quietly), and only what the bot
         # caused can look like a loop and pause the automation. A command
         # block is never throttled away: a blocked command stays blocked.
-        deciding = event.type == "command_before"
+        deciding = event.type in model.DECIDING_TRIGGERS
         loop_check = event.by_bot or event.depth > 0
         member_id = None if loop_check or deciding else event.facts.get("member_id")
         if not dry:

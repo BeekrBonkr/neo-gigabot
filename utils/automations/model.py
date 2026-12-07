@@ -90,7 +90,8 @@ class RuleError(ValueError):
 def field(key: str, label: str, kind: str, *, required: bool = False, default: Any = None, **extra: Any) -> dict[str, Any]:
     """One input of a trigger, condition or step. Kinds: text, template (text
     with {variables}), number, bool, choice, channel, channels, role, roles,
-    emoji, duration (seconds), timezone, decimal (any number, for operators)."""
+    emoji, duration (seconds), timezone, decimal (any number, for operators),
+    tag and tags (a server's tag names)."""
     return {"key": key, "label": label, "kind": kind, "required": required, "default": default, **extra}
 
 
@@ -183,6 +184,17 @@ TRIGGERS: dict[str, dict[str, Any]] = {
                          help="Leave empty for every command. A group (like music) means every command in it. Fires after the command has run."),
                    field("result", "Only when it", "choice", default="worked", choices=["any", "worked", "refused", "wrong_channel", "failed", "blocked"],
                          help="Refused: the command said no (a missing permission, a cooldown, the wrong channel, switched off). Failed: it broke.")],
+    },
+    # Tags as node trees (owner, 2026-12-06): a tag can start automations, and an automation can post a tag.
+    "tag_before": {
+        "label": "A tag is about to run", "group": "Tags", "provides": ["member", "channel", "tag", "block"],
+        "fields": [field("tags", "Only these tags", "tags", help="Leave empty for every tag. The automation has about 1.5 seconds to decide; "
+                                                                 "if it takes longer or breaks, the tag runs as usual.")],
+    },
+    "tag_used": {
+        "label": "A tag is used", "group": "Tags", "provides": ["member", "channel", "tag", "message"],
+        "fields": [field("tags", "Only these tags", "tags", help="Leave empty for every tag. The message is the tag's reply; "
+                                                                 "a tag with its reply switched off has none, so message steps are skipped.")],
     },
     # New events (node editor v2 plan, 2026-12-03). No new privileged intents: bans come with the default ones.
     "member_banned": {"label": "A member is banned", "group": "Moderation", "provides": ["member"], "fields": [],
@@ -488,7 +500,10 @@ STEPS: dict[str, dict[str, Any]] = {
                                         choice_labels={"on": "On", "off": "Off", "server": "As the server's music settings say"})]},
     "music_leave": {"label": "Leave the voice channel", "group": "Music", "bot": [], "editor": ["manage_guild"],
                     "help": "Stops the music, clears the queue and leaves.", "fields": []},
-    "block_command": {"label": "Block the command", "group": "Commands", "needs": "block", "bot": [], "editor": [],
+    "run_tag": {"label": "Run a tag", "group": "Tags", "bot": ["send_messages"], "editor": [],
+                "fields": [field("tag", "Tag", "tag", required=True),
+                           field("channel", "Channel", "channel", help="Leave empty for the channel it happened in.")]},
+    "block_command": {"label": "Block the command or tag", "group": "Commands", "needs": "block", "bot": [], "editor": [],
                       "fields": [field("message", "What the person sees (only them)", "template", max=500, default="You can't use this command right now.",
                                        help="Leave empty to block without a message. The rest of this automation stops here.")]},
 }
@@ -523,6 +538,8 @@ _NODE_HELP = {
     "case_recorded": "Runs when a moderator warns, mutes, kicks, bans or unbans someone through the bot. Gives: member, case.",
     "command_before": "Runs just before a command runs, so your blocks can still block it. Gives: member, channel, command.",
     "command_used": "Runs after a command was used, optionally only when it worked, failed or was refused. Gives: member, channel, command.",
+    "tag_before": "Runs just before a tag posts, so your blocks can still block it. Gives: member, channel, tag.",
+    "tag_used": "Runs after someone used a tag. Gives: member, channel, tag, and the tag's reply as the message.",
     "schedule": "Runs on the schedule you set, in the time zone you pick; there is no member or channel, so pick where to post. Gives: nothing.",
     "signal_received": "Runs when another automation fires a signal with this name. Gives: signal, and the member and channel it was fired with.",
 
@@ -578,7 +595,8 @@ _NODE_HELP = {
     "music_loop": "Sets the music to loop the current song, the whole queue, or nothing.",
     "music_volume": "Sets the music volume, up to 100 percent.",
     "run_command": "Runs one of the bot's commands in the channel you pick.",
-    "block_command": "Stops the command from running and shows the person your message (only them).",
+    "block_command": "Stops the command or tag from running and shows the person your message (only them).",
+    "run_tag": "Posts one of the server's tags in the channel you pick, the same way /tag does. \"A tag is used\" automations see it only if they let the bot's own actions start them.",
 
     # ---- control and variables ----
     "if": "Runs the then branch when the condition is yes, and the else branch when it's no.",
@@ -595,6 +613,7 @@ for _key, _text in _NODE_HELP.items():
         _spec["help"] = _text
 
 BEFORE_STEPS = ("block_command", "if", "stop", "set_variable", "change_variable")
+DECIDING_TRIGGERS = ("command_before", "tag_before")  # run at once, and may block what is about to happen
 # Automations marked limit_exempt (only the ones the /autorole migration made,
 # owner decision 2026-12-02) skip the rate limits when one of these triggers
 # starts them directly. The bot can't cause these, so such a run can't loop;
@@ -686,6 +705,21 @@ def _clean_value(spec: dict[str, Any], raw: Any, where: str) -> Any:
         if not _NAME.match(text):
             raise RuleError(f"{label}: use up to 32 lowercase letters, numbers, - and _.", where=where)
         return text
+    if kind in ("tag", "tags"):
+        from utils.tags import NAME_PATTERN, normalize_name
+
+        names = []
+        for value in (raw if isinstance(raw, list) else [raw] if kind == "tag" else str(raw).replace(",", " ").split()):
+            name = normalize_name(str(value))
+            if not NAME_PATTERN.fullmatch(name):
+                raise RuleError(f"{label}: choose a tag from the list.", where=where)
+            if name not in names:
+                names.append(name)
+        if len(names) > 25:
+            raise RuleError(f"{label}: at most 25.", where=where)
+        if kind == "tag":
+            return names[0]
+        return names
     if kind == "automation":
         text = str(raw).strip()
         if not is_digits(text):
@@ -947,6 +981,7 @@ SCRATCH_LABELS: dict[str, str] = {
     "voice_move": "When a member moves voice channel", "case_recorded": "When a moderator acts on a member",
     "form_submitted": "When a form is sent", "suggestion_posted": "When a suggestion is posted", "button_pressed": "When a button is pressed",
     "signal_received": "When I receive a broadcast", "command_before": "When a command is about to run", "command_used": "When a command is used",
+    "tag_before": "When a tag is about to run", "tag_used": "When a tag is used",
     "member_banned": "When a member is banned", "member_unbanned": "When a member is unbanned",
     "timeout_started": "When a member is timed out", "timeout_ended": "When a member's timeout is lifted",
     "thread_created": "When a thread is created", "channel_created": "When a channel is created", "channel_deleted": "When a channel is deleted",
@@ -969,7 +1004,7 @@ SCRATCH_LABELS: dict[str, str] = {
     "set_topic": "Set topic to", "send_to_log": "Post in log channel", "timeout_member": "Timeout member for", "kick_member": "Kick member",
     "if": "If then / else", "wait": "Wait", "wait_until": "Wait until", "run_automation": "Call automation", "fire_signal": "Broadcast",
     "set_variable": "Set variable to", "change_variable": "Change variable by", "stop": "Stop", "cooldown": "Cooldown", "run_command": "Run command",
-    "block_command": "Block the command",
+    "block_command": "Block it", "run_tag": "Run tag",
     "music_join": "Join voice channel", "music_play": "Play music", "music_control": "Control music", "music_volume": "Set music volume to",
     "music_loop": "Set music loop to", "music_autoplay": "Set music autoplay to", "music_leave": "Leave voice channel",
 }
