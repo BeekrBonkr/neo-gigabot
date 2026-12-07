@@ -60,6 +60,7 @@ COGS = [
     "cogs.upkeep",
     "cogs.onboarding",
     "cogs.voting",
+    "cogs.premium",
     "cogs.owner",
     "cogs.panel_bridge",
 ]

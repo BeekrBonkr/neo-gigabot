@@ -53,7 +53,23 @@ def link_view(guild_id: int | None, remind: bool = True) -> discord.ui.View:
         view.add_item(discord.ui.Button(label=votes.SITES[key], url=url, emoji=SITE_EMOJI[key]))
     if remind:
         view.add_item(RemindButton())
+    sku = purchase_sku("plus")
+    if sku:  # Discord's own Purchase button for Plus, once the owner turns buying on
+        view.add_item(discord.ui.Button(style=discord.ButtonStyle.premium, sku_id=int(sku)))
     return view
+
+
+def purchase_sku(tier: str) -> str | None:
+    """The SKU to sell in a Purchase button: only when the owner turned buying
+    on (PREMIUM_PURCHASE=1) and this bot is the app that sells it (Beta reads
+    the live app's purchases but can't sell them)."""
+    import os
+
+    from utils import entitlements
+
+    if os.getenv("PREMIUM_PURCHASE", "").strip() != "1" or os.getenv("ENTITLEMENT_APP_ID", "").strip():
+        return None
+    return entitlements.sku_for(tier)
 
 
 def week_text(storage: Any, guild_id: int, site: str) -> str:

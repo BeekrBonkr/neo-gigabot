@@ -51,8 +51,22 @@ PLUS: dict[str, int] = {
     "songs": 100,
 }
 
-TIERS: dict[str, dict[str, int]] = {"free": FREE, "plus": PLUS}
-TIER_NAMES = {"free": "Free", "plus": "Plus"}
+# Pro and Ultimate: sold through Discord as server subscriptions (utils/entitlements.py).
+# The owner's sheet; /premium shows the same numbers (panel/premium.py).
+PRO: dict[str, int] = {
+    "automations": 50, "tags": 150, "forms": 25, "questions": 30, "responses": 15000,
+    "role_menus": 50, "reaction_roles": 250, "activity_rows": 25000,
+    "playlists": 10, "songs": 100,  # per member: playlists follow the member's own votes
+}
+ULTIMATE: dict[str, int] = {
+    "automations": 100, "tags": 500, "forms": 50, "questions": 40, "responses": 50000,
+    "role_menus": 100, "reaction_roles": 500, "activity_rows": 100000,
+    "playlists": 10, "songs": 100,
+}
+
+TIERS: dict[str, dict[str, int]] = {"free": FREE, "plus": PLUS, "pro": PRO, "ultimate": ULTIMATE}
+TIER_NAMES = {"free": "Free", "plus": "Plus", "pro": "Pro", "ultimate": "Ultimate"}
+TIER_ORDER = ("free", "plus", "pro", "ultimate")
 TIER_CACHE_SECONDS = 60
 
 # What a boost can change, with names for the owner panel and the most any one
@@ -91,8 +105,9 @@ MEMBER_TIERS: dict[str, dict[str, int]] = {
 
 
 def tier(guild_id: int | None = None) -> str:
-    """The server's tier: Plus while its votes earn it (and for the 2-day grace
-    after), else Free. Cached for a minute; crediting a vote clears it."""
+    """The server's tier: the best of what it bought through Discord and Plus
+    while its votes earn it (and for the 2-day grace after), else Free.
+    Cached for a minute; a vote or a purchase clears it."""
     if guild_id is None or _storage is None:
         return "free"
     return _standing(int(guild_id))[0]
@@ -110,12 +125,21 @@ def _standing(gid: int) -> tuple[str, float]:
     now = time.monotonic()
     if cached and cached[0] > now:
         return cached[1], cached[2]
-    from utils import votes  # votes keeps the votes; this only reads them
+    from utils import entitlements, votes  # they keep the votes and purchases; this only reads them
     try:
         found = "plus" if votes.plus_state(_storage, gid)["plus"] else "free"
-        extra = votes.server_streak(_storage, gid)["bonus"] if found != "free" else 0.0
     except Exception:  # noqa: BLE001 - a broken votes table must never stop a limit check
-        found, extra = "free", 0.0
+        found = "free"
+    try:
+        bought = entitlements.guild_tier(_storage, gid)
+    except Exception:  # noqa: BLE001
+        bought = "free"
+    if TIER_ORDER.index(bought) > TIER_ORDER.index(found):
+        found = bought
+    try:
+        extra = votes.server_streak(_storage, gid)["bonus"] if found != "free" else 0.0
+    except Exception:  # noqa: BLE001
+        extra = 0.0
     _tier_cache[gid] = (now + TIER_CACHE_SECONDS, found, extra)
     return found, extra
 

@@ -1,0 +1,57 @@
+"""Paid tiers from Discord entitlements (utils/entitlements.py, utils/tiers.py)."""
+
+from __future__ import annotations
+
+import time
+
+from utils import entitlements, tiers
+
+PLUS, PRO, ULTIMATE = "1579623221928403056", "1579625067619553430", "1579625280916557904"
+GUILD = 1334726326506229770
+
+
+def _ent(id_, sku, guild=GUILD, **extra):
+    return entitlements.from_api({"id": str(id_), "sku_id": sku, "guild_id": str(guild), "type": 4, **extra})
+
+
+def test_a_bought_tier_raises_limits_and_the_best_tier_wins(storage):
+    tiers.load(storage)
+    assert tiers.tier(GUILD) == "free"
+    assert entitlements.record(storage, _ent(1, PRO)) == GUILD
+    tiers.forget(GUILD)
+    assert tiers.tier(GUILD) == "pro" and tiers.limit("tags", GUILD) == 150 and tiers.limit("automations", GUILD) == 50
+    entitlements.record(storage, _ent(2, ULTIMATE))
+    tiers.forget(GUILD)
+    assert tiers.tier(GUILD) == "ultimate" and tiers.limit("activity_rows", GUILD) == 100000
+    assert entitlements.record(storage, _ent(3, "999")) is None  # not one of our SKUs
+
+
+def test_ended_and_deleted_entitlements_stop_counting(storage):
+    now = time.time()
+    entitlements.record(storage, _ent(1, PLUS, ends_at="2020-01-01T00:00:00+00:00"))
+    assert entitlements.guild_tier(storage, GUILD, now) == "free"
+    entitlements.record(storage, _ent(2, PRO))
+    assert entitlements.guild_tier(storage, GUILD, now) == "pro"
+    entitlements.record(storage, _ent(2, PRO), deleted=True)
+    assert entitlements.guild_tier(storage, GUILD, now) == "free"
+
+
+def test_a_full_poll_marks_missing_ones_deleted(storage):
+    entitlements.record(storage, _ent(1, PRO))
+    entitlements.record(storage, _ent(2, PLUS, guild=5))
+    changed = entitlements.sync(storage, [_ent(2, PLUS, guild=5), _ent(3, ULTIMATE, guild=6)])
+    assert changed == {GUILD, 5, 6}
+    assert entitlements.guild_tier(storage, GUILD) == "free" and entitlements.guild_tier(storage, 6) == "ultimate"
+    assert [e["id"] for e in entitlements.active(storage, 6)] == [3] and entitlements.active(storage, 6)[0]["test"]
+
+
+def test_purchase_buttons_only_when_buying_is_on_and_this_bot_sells(monkeypatch):
+    from cogs import voting
+
+    monkeypatch.delenv("PREMIUM_PURCHASE", raising=False)
+    monkeypatch.delenv("ENTITLEMENT_APP_ID", raising=False)
+    assert voting.purchase_sku("plus") is None
+    monkeypatch.setenv("PREMIUM_PURCHASE", "1")
+    assert voting.purchase_sku("plus") == PLUS
+    monkeypatch.setenv("ENTITLEMENT_APP_ID", "1048763611687948421")  # Beta reading the live app's purchases
+    assert voting.purchase_sku("plus") is None
