@@ -40,6 +40,7 @@ from discord.ext import commands
 from utils import bans as bot_bans
 from utils import ratelimits
 from utils import tiers
+from utils import votes
 from utils import content_filter
 from utils import bot_settings
 from utils import site_access
@@ -378,6 +379,8 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         r.add_post("/v1/guilds/{guild_id}/invite", self.h_guild_invite)
         r.add_get("/v1/guilds/{guild_id}/limits", self.h_limits_get)
         r.add_put("/v1/guilds/{guild_id}/limits", self.h_limits_put)
+        r.add_get("/v1/votes", self.h_votes_get)
+        r.add_post("/v1/votes", self.h_votes_post)
         r.add_get("/v1/defaults", self.h_defaults_get)
         r.add_get("/v1/bans", self.h_bans_get)
         r.add_get("/v1/content-filter", self.h_content_filter_get)
@@ -1608,6 +1611,24 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         except tiers.BoostError as exc:
             raise BridgeError(400, str(exc)) from exc
         return web.json_response(view)
+
+    async def h_votes_get(self, request: web.Request) -> web.Response:
+        """The owner panel's Votes page (premium plan phase 2a, 2026-12-07)."""
+        return web.json_response(votes.overview(self.storage))
+
+    async def h_votes_post(self, request: web.Request) -> web.Response:
+        """One vote from a bot list. The website has already checked that the
+        list sent it; this keeps it (once)."""
+        body = await self._json(request)
+        try:
+            result = votes.record(self.storage, str(body.get("site") or ""), body.get("user_id"), voted_at=body.get("voted_at"),
+                                  site_vote_id=body.get("site_vote_id"), server_hint=body.get("server_hint"),
+                                  source=str(body.get("source") or "webhook"))
+        except votes.VoteError as exc:
+            raise BridgeError(400, str(exc)) from exc
+        if result["recorded"]:
+            log.info("Vote on %s from user %s (%s)", votes.SITES[body["site"]], body.get("user_id"), body.get("source") or "webhook")
+        return web.json_response(result)
 
     async def h_guild_leave(self, request: web.Request) -> web.Response:
         guild = self._guild(request)
