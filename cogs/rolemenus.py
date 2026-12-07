@@ -107,7 +107,7 @@ class RoleMenus(commands.Cog):
         try:
             used, cap = store.count_menus(self.bot.storage_path, interaction.guild.id), tiers.limit("role_menus", interaction.guild.id)
             if used >= cap:
-                raise store.RoleMenuError(f"This server has {used} of {cap} role menus. Delete one with `/rolemenu delete`.")
+                raise store.RoleMenuError(f"This server has {used} of {cap} role menus. Delete one with `/rolemenu delete`." + tiers.vote_hint("role_menus", interaction.guild.id))
             chosen = self._check_roles(interaction.guild, interaction.user, store.parse_role_ids(roles))
         except store.RoleMenuError as exc:
             await self.bot.embeds.error_interaction(interaction, "Role Menu Not Created", str(exc), ephemeral=True)

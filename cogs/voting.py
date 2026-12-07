@@ -23,16 +23,52 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from utils import bot_settings, tiers, vote_perks, votes
+from utils.settings import get_guild_settings
 
 LOGGER = logging.getLogger(__name__)
 SITE_EMOJI = {"topgg": "🔺", "dbl": "🤖", "ranktop": "🏆"}
 
 
-def link_view(guild_id: int | None) -> discord.ui.View:
+REMIND_ID = "vote:remind"
+
+
+class RemindButton(discord.ui.Button):
+    """Turns vote reminders on or off for whoever presses it (opt-in, phase 2e)."""
+
+    def __init__(self) -> None:
+        super().__init__(label="Remind me", emoji="🔔", style=discord.ButtonStyle.secondary, custom_id=REMIND_ID)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        storage = interaction.client.storage_path
+        on = not votes.has_reminder(storage, interaction.user.id)
+        votes.set_reminder(storage, interaction.user.id, on)
+        text = ("🔔 I'll DM you when you can vote again on a list (12 hours after your last vote there). Press again to stop."
+                if on else "🔕 Vote reminders are off.")
+        await interaction.response.send_message(text, ephemeral=True)
+
+
+def link_view(guild_id: int | None, remind: bool = True) -> discord.ui.View:
     view = discord.ui.View(timeout=None)
     for key, url in votes.vote_links(guild_id).items():
         view.add_item(discord.ui.Button(label=votes.SITES[key], url=url, emoji=SITE_EMOJI[key]))
+    if remind:
+        view.add_item(RemindButton())
     return view
+
+
+def week_text(storage: Any, guild_id: int, site: str) -> str:
+    plus = votes.plus_state(storage, guild_id)
+    return f"{votes.SITES[site]} {min(plus['counts'][site], plus['per_site'])} of {plus['per_site']} this week"
+
+
+def vote_channel(bot: Any, guild: discord.Guild) -> Any:
+    """The Voting module's channel, if set and the bot can post there."""
+    raw = str(get_guild_settings(bot.storage_path, guild.id).get("vote_channel_id") or "")
+    channel = guild.get_channel(int(raw)) if raw.isdigit() else None
+    if channel is None or not hasattr(channel, "send"):
+        return None
+    mine = channel.permissions_for(guild.me)
+    return channel if mine.view_channel and mine.send_messages and mine.embed_links else None
 
 
 def plural(count: int, word: str) -> str:
@@ -81,12 +117,69 @@ class Voting(commands.Cog):
         self.bot = bot
 
     async def cog_load(self) -> None:
+        persistent = discord.ui.View(timeout=None)
+        persistent.add_item(RemindButton())
+        self.bot.add_view(persistent)
         self.grace_warnings.start()
         self.perk_upkeep.start()
+        self.reminders.start()
 
     async def cog_unload(self) -> None:
         self.grace_warnings.cancel()
         self.perk_upkeep.cancel()
+        self.reminders.cancel()
+
+    @tasks.loop(minutes=10)
+    async def reminders(self) -> None:
+        """DM members who asked to be reminded, once a list lets them vote again."""
+        try:
+            due = votes.reminders_due(self.bot.storage_path)
+        except Exception:  # noqa: BLE001
+            LOGGER.exception("Could not check vote reminders")
+            return
+        for person in due:
+            user = self.bot.get_user(person["user_id"])
+            if user is None:
+                continue
+            chosen = votes.vote_server(self.bot.storage_path, user.id)
+            names = ", ".join(votes.SITES[s] for s in person["sites"])
+            embed = self.bot.embeds.info_embed("🔔 You can vote again", f"You can vote again on {names}. Every vote counts toward Plus for your server.")
+            try:
+                await user.send(embed=embed, view=link_view(chosen["guild_id"] if chosen else None))
+            except discord.HTTPException:
+                votes.set_reminder(self.bot.storage_path, user.id, False)  # DMs closed: stop trying
+
+    @reminders.before_loop
+    async def before_reminders(self) -> None:
+        await self.bot.wait_until_ready()
+
+    async def announce_changes(self) -> None:
+        """"Got Plus" and streak milestones, in each server's vote channel (phase 2e)."""
+        storage = self.bot.storage_path
+        for guild_id in votes.guilds_with_votes(storage):
+            guild = self.bot.get_guild(guild_id)
+            if guild is None:
+                continue
+            plus = votes.plus_state(storage, guild_id)
+            streak = votes.server_streak(storage, guild_id)
+            known = vote_perks.options(storage, guild_id)["announced"]
+            news = []
+            if plus["plus"] and not known.get("plus"):
+                news.append(f"⭐ **{guild.name} has Plus!** Thanks to everyone who voted. Limits are higher while the server keeps "
+                            f"{plus['per_site']} votes on each list every 7 days.")
+            reached = max([d for d, _, _ in votes.PERKS if streak["streak"] >= d] + [0])
+            if reached > int(known.get("milestone") or 0):
+                label = next(label for d, _, label in votes.PERKS if d == reached)
+                news.append(f"🔥 **{reached}-day voting streak!** Unlocked: {label}.")
+            state = {"plus": plus["plus"], "milestone": reached}
+            if state != {"plus": bool(known.get("plus")), "milestone": int(known.get("milestone") or 0)}:
+                vote_perks.set_option(storage, guild_id, "announced", state)
+            channel = vote_channel(self.bot, guild) if news else None
+            if channel is not None:
+                try:
+                    await channel.send(embed=self.bot.embeds.info_embed("🗳️ Voting news", "\n\n".join(news)), view=link_view(guild_id))
+                except discord.HTTPException as exc:
+                    LOGGER.info("Could not post voting news in %s: %s", guild_id, exc)
 
     def _setting_role(self, key: str) -> discord.Role | None:
         """A role from a bot setting (a role ID), found in whichever server has it."""
@@ -101,7 +194,21 @@ class Voting(commands.Cog):
 
     @commands.Cog.listener()
     async def on_vote_recorded(self, vote: dict[str, Any]) -> None:
-        """A new vote: the Voter role for 12 hours (phase 2d)."""
+        """A new vote: a thank-you in the server's vote channel (or privately,
+        on the member's next command), and the Voter role for 12 hours."""
+        guild = self.bot.get_guild(vote["guild_id"]) if vote.get("guild_id") else None
+        channel = vote_channel(self.bot, guild) if guild else None
+        if channel is not None:
+            text = f"Thanks, <@{vote['user_id']}>! Your {votes.SITES[vote['site']]} vote counts for **{guild.name}** ({week_text(self.bot.storage_path, guild.id, vote['site'])})."
+            try:
+                await channel.send(embed=self.bot.embeds.info_embed("🗳️ Thanks for voting", text), view=link_view(guild.id),
+                                   allowed_mentions=discord.AllowedMentions(users=False))
+                votes.mark_thanked(self.bot.storage_path, vote["id"])
+            except discord.HTTPException as exc:
+                LOGGER.info("Could not thank a voter in %s: %s", guild.id, exc)
+        await self._give_voter_role(vote)
+
+    async def _give_voter_role(self, vote: dict[str, Any]) -> None:
         role = self._setting_role("voter_role")
         if role is None:
             return
@@ -214,6 +321,10 @@ class Voting(commands.Cog):
         except Exception:  # noqa: BLE001
             LOGGER.exception("Could not check Plus grace periods")
             return
+        try:
+            await self.announce_changes()
+        except Exception:  # noqa: BLE001
+            LOGGER.exception("Could not post voting news")
         for state in due:
             tiers.forget(state["guild_id"])
             guild = self.bot.get_guild(state["guild_id"])
@@ -277,17 +388,27 @@ class Voting(commands.Cog):
 
 
 async def uncredited_notice(bot: Any, interaction: discord.Interaction, command: Any) -> None:
-    """After any command: one private note about votes waiting for a server."""
+    """After any command: one private note thanking the member for votes
+    counted without a public thank-you, and about votes waiting for a server."""
     if getattr(command, "qualified_name", "") == "vote" or interaction.user.bot or not interaction.response.is_done():
         return
     try:
-        waiting = votes.take_notice(bot.storage_path, interaction.user.id)
-        if not waiting:
+        storage = bot.storage_path
+        lines = []
+        thanks = votes.take_thanks(storage, interaction.user.id)
+        if thanks:
+            last = thanks[-1]
+            guild = bot.get_guild(int(last["guild_id"]))
+            where = guild.name if guild else "your server"
+            lines.append(f"Thanks for voting! {plural(len(thanks), 'vote')} counted for **{where}**"
+                         + (f" ({week_text(storage, guild.id, last['site'])})." if guild else "."))
+        waiting = votes.take_notice(storage, interaction.user.id)
+        if waiting:
+            lines.append(f"You have {plural(waiting, 'vote')} not counted for any server yet. Run `/vote` in a server "
+                         "(or pick one with `/vote server:`) to count them there and raise its limits.")
+        if not lines:
             return
-        embed = bot.embeds.info_embed(
-            "🗳️ You have votes to count",
-            f"You have {plural(waiting, 'vote')} not counted for any server yet. Run `/vote` in a server "
-            "(or pick one with `/vote server:`) to count them there and raise its limits.")
+        embed = bot.embeds.info_embed("🗳️ Your votes", "\n\n".join(lines))
         await interaction.followup.send(embed=embed, ephemeral=True)
     except Exception:  # noqa: BLE001 - a note is never worth breaking a command over
         LOGGER.exception("Could not send the uncredited votes note")

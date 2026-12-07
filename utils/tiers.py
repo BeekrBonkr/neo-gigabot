@@ -227,3 +227,52 @@ def set_boost(storage_path: Path, guild_id: int, multiplier: Any = 1, overrides:
                 (int(guild_id), factor, json.dumps(cleaned), text))
             _boosts[int(guild_id)] = {"multiplier": factor, "overrides": cleaned, "note": text}
     return boost_view(guild_id)
+
+
+# ---------- phase 2e: what voting would unlock, and what a server uses ----------
+
+NOUNS = {"automations": "automations", "tags": "tags", "forms": "forms", "questions": "questions per form",
+         "responses": "responses per form", "role_menus": "role menus", "reaction_roles": "reaction roles",
+         "activity_rows": "activity log entries"}
+USAGE_SQL = {
+    "automations": "SELECT COUNT(*) FROM automations WHERE guild_id = ? AND builtin = ''",
+    "tags": "SELECT COUNT(*) FROM tags WHERE guild_id = ?",
+    "forms": "SELECT COUNT(*) FROM forms WHERE guild_id = ? AND kind = 'general'",
+    "role_menus": "SELECT COUNT(*) FROM role_menus WHERE guild_id = ?",
+    "reaction_roles": "SELECT COUNT(*) FROM reaction_roles WHERE guild_id = ?",
+    "activity_rows": "SELECT COUNT(*) FROM activity_log WHERE guild_id = ?",
+}
+
+
+def vote_hint(key: str, guild_id: int | None) -> str:
+    """Added to a limit message on Free: what Plus gives, and that votes get it."""
+    if guild_id is None or key not in NOUNS or tier(guild_id) != "free":
+        return ""
+    plus = PLUS[key]
+    if plus <= limit(key, guild_id):
+        return ""
+    return f" Servers that vote get Plus for free, with {plus:,} {NOUNS[key]}: see `/vote`."
+
+
+def usage(guild_id: int) -> list[dict[str, Any]]:
+    """Each server-wide limit with how much of it the server uses, for its
+    Premium card. A count the bot can't read shows as None."""
+    rows = []
+    for key, sql in USAGE_SQL.items():
+        used = None
+        if _storage is not None:
+            try:
+                with connect(_storage) as connection:
+                    used = int(connection.execute(sql, (int(guild_id),)).fetchone()[0])
+            except Exception:  # noqa: BLE001 - a table that doesn't exist yet: nothing used
+                used = 0
+        rows.append({"key": key, "label": BOOSTABLE[key][0], "used": used, "limit": limit(key, guild_id),
+                     "plus": PLUS[key], "free": base_for("free", key)})
+    return rows
+
+
+def base_for(level: str, key: str) -> int:
+    if key == "automations" and level == "free":
+        from utils.automations import model
+        return int(model.LIMITS["automations_per_guild"])
+    return TIERS[level][key]

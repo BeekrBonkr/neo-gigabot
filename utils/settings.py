@@ -108,6 +108,9 @@ DEFAULT_GUILD_SETTINGS: dict[str, Any] = {
     **{key: site_access.DEFAULT_PERMISSION for key in site_access.KEYS},
     # Where /suggest posts. Empty turns suggestions off.
     "suggestions_channel_id": "",
+    # Voting module (premium plan 2e): where vote thank-yous, "got Plus" and
+    # streak milestones are posted. Empty: thank-yous are private.
+    "vote_channel_id": "",
     # Richer welcomes: which forms the join greeting takes (any of text,
     # embed, image; all that are listed are posted), and an optional DM.
     "welcome_styles": ["text"],
@@ -229,7 +232,7 @@ SETTING_COLORS: set[str] = {"welcome_embed_color", "welcome_card_color_start", "
 SETTING_URLS: set[str] = {"welcome_embed_image_url"}
 SETTING_DURATIONS: set[str] = {"automod_mute_duration"}
 SETTING_ID_LISTS: set[str] = {"automod_exempt_roles", "automod_exempt_channels", "honeypot_exempt_roles", "honeypot_exempt_users"}
-SETTING_IDS: set[str] = {"verify_role_id", "honeypot_channel_id", "suggestions_channel_id", "tempvoice_hub_channel_id", "appeals_channel_id"}
+SETTING_IDS: set[str] = {"verify_role_id", "honeypot_channel_id", "suggestions_channel_id", "tempvoice_hub_channel_id", "appeals_channel_id", "vote_channel_id"}
 SETTING_INT_RANGES: dict[str, tuple[int, int]] = {
     "automod_mention_limit": (2, 50),
     "automod_crosspost_limit": (2, 10),

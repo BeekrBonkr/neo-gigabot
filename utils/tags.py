@@ -155,7 +155,7 @@ def set_tag(storage_path: Path, guild_id: int, name: str, content: str, author_i
             count = connection.execute("SELECT COUNT(*) FROM tags WHERE guild_id = ?", (int(guild_id),)).fetchone()[0]
             cap = tiers.limit("tags", guild_id)
             if count >= cap:
-                raise TagError(f"This server has {count} of {cap} tags. Delete one first.")
+                raise TagError(f"This server has {count} of {cap} tags. Delete one first." + tiers.vote_hint("tags", guild_id))
             connection.execute("INSERT INTO tags (guild_id, name, content, created_by, reply, options) VALUES (?, ?, ?, ?, ?, ?)",
                                (int(guild_id), key, content, int(author_id), int(replies), saved_options))
         else:

@@ -309,7 +309,7 @@ class Help(commands.Cog):
             + (f"\n\n🌐 **Website** - {site_link(self.bot, 'open it')} for the web music player, playlists, the full command list, "
                "and a settings dashboard for admins." if site_url(self.bot) else ""),
             color=HELP_COLOR,
-            footer="Only you can see this menu.",
+            footer="Only you can see this menu. · Vote with /vote to unlock Plus for your server.",
         )
 
     def _category_lines(self, key: str) -> list[str]:

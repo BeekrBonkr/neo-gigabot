@@ -283,7 +283,7 @@ def _place_checks(connection, guild_id: int, automation_id: int | None, socket: 
         count = connection.execute("SELECT COUNT(*) FROM automations WHERE guild_id = ? AND builtin = ''", (int(guild_id),)).fetchone()[0]
         limit = tiers.limit("automations", guild_id)
         if count >= limit:
-            raise AutomationError(f"This server has {count} of {limit} automations. Delete one first.")
+            raise AutomationError(f"This server has {count} of {limit} automations. Delete one first." + tiers.vote_hint("automations", guild_id))
         return
     row = connection.execute("SELECT builtin FROM automations WHERE id = ? AND guild_id = ?", (int(automation_id), int(guild_id))).fetchone()
     if row is not None and (row["builtin"] or "") != socket:

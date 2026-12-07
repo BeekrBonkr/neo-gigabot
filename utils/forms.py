@@ -193,7 +193,7 @@ def clean_items(value: Any, allow: int = 0, guild_id: int | None = None) -> list
     when the limit was higher keeps its questions (it just can't add more)."""
     most = max(tiers.limit("questions", guild_id), int(allow or 0))
     if not isinstance(value, list) or len(value) > most + (MAX_ITEMS - MAX_QUESTIONS):
-        raise FormError(f"A form can have up to {most} questions.")
+        raise FormError(f"A form can have up to {most} questions." + tiers.vote_hint("questions", guild_id))
     taken = {str(item.get("id")) for item in value if isinstance(item, dict) and re.fullmatch(r"q\d{1,4}", str(item.get("id") or ""))}
     counter = max([int(found[1:]) for found in taken] or [0])
     items: list[dict[str, Any]] = []
@@ -205,7 +205,7 @@ def clean_items(value: Any, allow: int = 0, guild_id: int | None = None) -> list
             exc.field = exc.field or f"item:{number - 1}"
             raise
     if sum(1 for item in items if item["kind"] != SECTION) > most:
-        raise FormError(f"A form can have up to {most} questions.", f"item:{len(items) - 1}")
+        raise FormError(f"A form can have up to {most} questions." + tiers.vote_hint("questions", guild_id), f"item:{len(items) - 1}")
     return items
 
 
@@ -576,7 +576,7 @@ def create_form(storage_path: Path, guild_id: int, created_by: int, *, title: st
         general = sum(1 for row in existing if row["kind"] == GENERAL)
         cap = tiers.limit("forms", guild_id)
         if general >= cap and kind == GENERAL:
-            raise FormError(f"This server has {general} of {cap} forms. Delete one first.")
+            raise FormError(f"This server has {general} of {cap} forms. Delete one first." + tiers.vote_hint("forms", guild_id))
         slug = _slug(title, {row["slug"] for row in existing})
         cursor = connection.execute(
             "INSERT INTO forms (guild_id, slug, kind, title, description, items, options, status, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",

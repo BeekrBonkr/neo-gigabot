@@ -98,7 +98,7 @@ def add_mapping(
             cap = tiers.limit("reaction_roles", guild_id)
             if count >= cap:
                 raise ReactionRoleError(
-                    f"This server has {count} of {cap} reaction roles. Delete one first."
+                    f"This server has {count} of {cap} reaction roles. Delete one first." + tiers.vote_hint("reaction_roles", guild_id)
                 )
 
         connection.execute(

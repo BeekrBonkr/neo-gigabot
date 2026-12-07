@@ -148,6 +148,9 @@ VOTE_SERVER_SQL = (
     "CREATE TABLE IF NOT EXISTS vote_servers (user_id INTEGER PRIMARY KEY, guild_id INTEGER NOT NULL, "
     "how TEXT NOT NULL DEFAULT 'auto', set_at INTEGER NOT NULL)"
 )
+REMINDER_SQL = "CREATE TABLE IF NOT EXISTS vote_reminders (user_id INTEGER PRIMARY KEY, last_sent INTEGER NOT NULL DEFAULT 0)"
+REMIND_AFTER = 12 * 3600
+
 VOTE_LINKS: dict[str, str] = {
     "topgg": "https://top.gg/bot/1048763611687948421/vote",
     "dbl": "https://discordbotlist.com/bots/neo-gigabot/upvote",
@@ -169,6 +172,9 @@ def _ensure_2b(connection: Any) -> None:
     columns = {row[1] for row in connection.execute("PRAGMA table_info(votes)")}
     if "notified" not in columns:
         connection.execute("ALTER TABLE votes ADD COLUMN notified INTEGER NOT NULL DEFAULT 0")
+    if "thanked" not in columns:
+        connection.execute("ALTER TABLE votes ADD COLUMN thanked INTEGER NOT NULL DEFAULT 0")
+    connection.execute(REMINDER_SQL)
     _ready.add(key)
 
 
@@ -475,3 +481,59 @@ def member_tier(storage_path: Path, user_id: int, now: float | None = None) -> s
     if member_vote_days(storage_path, user_id, now=now) >= 5:
         return "plus"
     return "free"
+
+
+# ---------- phase 2e: thank-yous and reminders (owner, 2026-12-07) ----------
+
+def mark_thanked(storage_path: Path, vote_id: int) -> None:
+    with connect(storage_path) as connection:
+        _ensure_2b(connection)
+        connection.execute("UPDATE votes SET thanked = 1 WHERE id = ?", (int(vote_id),))
+
+
+def take_thanks(storage_path: Path, user_id: int) -> list[dict[str, Any]]:
+    """Credited votes the member hasn't been thanked for yet, marking them thanked."""
+    with connect(storage_path) as connection:
+        _ensure_2b(connection)
+        rows = [dict(r) for r in connection.execute(
+            "SELECT id, site, guild_id, voted_at FROM votes WHERE user_id = ? AND guild_id IS NOT NULL AND thanked = 0 ORDER BY voted_at",
+            (int(user_id),))]
+        if rows:
+            connection.executemany("UPDATE votes SET thanked = 1 WHERE id = ?", [(r["id"],) for r in rows])
+    return rows
+
+
+def set_reminder(storage_path: Path, user_id: int, on: bool) -> bool:
+    with connect(storage_path) as connection:
+        _ensure_2b(connection)
+        if on:
+            connection.execute("INSERT INTO vote_reminders (user_id, last_sent) VALUES (?, ?) ON CONFLICT(user_id) DO NOTHING",
+                               (int(user_id), int(time.time())))
+        else:
+            connection.execute("DELETE FROM vote_reminders WHERE user_id = ?", (int(user_id),))
+    return on
+
+
+def has_reminder(storage_path: Path, user_id: int) -> bool:
+    with connect(storage_path) as connection:
+        _ensure_2b(connection)
+        return connection.execute("SELECT 1 FROM vote_reminders WHERE user_id = ?", (int(user_id),)).fetchone() is not None
+
+
+def reminders_due(storage_path: Path, now: float | None = None) -> list[dict[str, Any]]:
+    """Members with reminders on who can vote again on a list since the last
+    reminder: once a list's 12 hours since their last vote there are up. Marks
+    them reminded."""
+    current = int(now if now is not None else time.time())
+    due = []
+    with connect(storage_path) as connection:
+        _ensure_2b(connection)
+        people = connection.execute("SELECT user_id, last_sent FROM vote_reminders").fetchall()
+        for person in people:
+            last = {r["site"]: int(r["at"]) for r in connection.execute(
+                "SELECT site, MAX(voted_at) AS at FROM votes WHERE user_id = ? GROUP BY site", (int(person["user_id"]),))}
+            ready = {site: at + REMIND_AFTER for site, at in last.items() if at + REMIND_AFTER <= current and at + REMIND_AFTER > int(person["last_sent"])}
+            if ready:
+                due.append({"user_id": int(person["user_id"]), "sites": sorted(ready)})
+        connection.executemany("UPDATE vote_reminders SET last_sent = ? WHERE user_id = ?", [(current, d["user_id"]) for d in due])
+    return due

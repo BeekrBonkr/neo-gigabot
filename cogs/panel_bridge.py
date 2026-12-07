@@ -41,6 +41,7 @@ from utils import bans as bot_bans
 from utils import ratelimits
 from utils import tiers
 from utils import votes
+from utils import vote_perks
 from utils import content_filter
 from utils import bot_settings
 from utils import site_access
@@ -385,6 +386,10 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         r.add_post("/v1/users/{user_id}/votes/server", self.h_user_vote_server)
         r.add_get("/v1/guilds/{guild_id}/voters", self.h_guild_voters)
         r.add_get("/v1/guilds/{guild_id}/plus", self.h_guild_plus)
+        r.add_get("/v1/guilds/{guild_id}/voting", self.h_guild_voting)
+        r.add_post("/v1/guilds/{guild_id}/voting/options", self.h_guild_voting_options)
+        r.add_post("/v1/guilds/{guild_id}/voting/profile", self.h_guild_voting_profile)
+        r.add_get("/v1/supporters", self.h_supporters)
         r.add_get("/v1/defaults", self.h_defaults_get)
         r.add_get("/v1/bans", self.h_bans_get)
         r.add_get("/v1/content-filter", self.h_content_filter_get)
@@ -1686,6 +1691,71 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         state["links"] = votes.vote_links(guild.id)
         return web.json_response(state)
 
+    async def h_guild_voting(self, request: web.Request) -> web.Response:
+        """Everything the Voting module and the Premium card show (phase 2e)."""
+        guild = self._guild(request)
+        plus = votes.plus_state(self.storage, guild.id)
+        streak = votes.server_streak(self.storage, guild.id)
+        voters = votes.server_voters(self.storage, guild.id)
+        for row in voters:
+            member = guild.get_member(int(row["user_id"]))
+            row["name"] = member.display_name if member else None
+        return web.json_response({
+            "tier": tiers.tier(guild.id), "tier_name": tiers.TIER_NAMES[tiers.tier(guild.id)], "bonus": tiers.bonus(guild.id),
+            "plus": plus, "streak": streak, "voters": voters, "usage": tiers.usage(guild.id), "sites": votes.SITES,
+            "links": votes.vote_links(guild.id), "profile": vote_perks.profile(self.storage, guild.id),
+            "options": {k: v for k, v in vote_perks.options(self.storage, guild.id).items() if k != "announced"},
+            "gifts": vote_perks.gifts(self.storage, guild.id),
+        })
+
+    async def h_guild_voting_options(self, request: web.Request) -> web.Response:
+        guild = self._guild(request)
+        body = await self._json(request)
+        key = str(body.get("key") or "")
+        if key not in ("early_access", "listed"):
+            raise BridgeError(400, "Unknown option.")
+        return web.json_response(vote_perks.set_option(self.storage, guild.id, key, bool(body.get("value"))))
+
+    async def h_guild_voting_profile(self, request: web.Request) -> web.Response:
+        """Save or remove the custom bot avatar or banner (30-day perk), and put
+        it on the bot now if the server has the perk."""
+        guild = self._guild(request)
+        body = await self._json(request)
+        kind = str(body.get("kind") or "")
+        raw = body.get("data")
+        try:
+            data = base64.b64decode(raw, validate=True) if raw else None
+        except (ValueError, TypeError):
+            raise BridgeError(400, "That picture could not be read.") from None
+        if data is not None and not votes.has_perk(self.storage, guild.id, "profile"):
+            raise BridgeError(403, "A custom bot look needs a 30-day voting streak.")
+        try:
+            vote_perks.save_image(self.storage, guild.id, kind, data)
+        except vote_perks.PerkError as exc:
+            raise BridgeError(400, str(exc)) from exc
+        cog = self.bot.get_cog("Voting")
+        state = vote_perks.profile(self.storage, guild.id)
+        if cog is not None and votes.has_perk(self.storage, guild.id, "profile"):
+            try:
+                if state["avatar"] or state["banner"]:
+                    await cog.apply_profile(guild)
+                else:
+                    await guild.me.edit(avatar=None, banner=None, reason="Custom look removed")
+                    vote_perks.mark_applied(self.storage, guild.id, False)
+            except discord.HTTPException as exc:
+                raise BridgeError(400, f"Discord refused the picture: {exc.text or exc}") from exc
+        return web.json_response(vote_perks.profile(self.storage, guild.id))
+
+    async def h_supporters(self, request: web.Request) -> web.Response:
+        """The public supporters list: servers with a 100-day streak whose admins listed them."""
+        found = []
+        for guild_id in vote_perks.listed_supporters(self.storage):
+            guild = self.bot.get_guild(guild_id)
+            if guild is not None:
+                found.append({"name": guild.name, "icon": _asset_url(guild.icon) if guild.icon else None,
+                              "streak": votes.server_streak(self.storage, guild_id)["streak"]})
+        return web.json_response({"supporters": sorted(found, key=lambda g: -g["streak"])})
+
     async def h_guild_voters(self, request: web.Request) -> web.Response:
         """Who counted their votes for this server in the last 30 days (admins see this)."""
         guild = self._guild(request)
@@ -2397,7 +2467,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             try:
                 used, cap = role_menu_store.count_menus(self.storage, guild.id), tiers.limit("role_menus", guild.id)
                 if used >= cap:
-                    raise role_menu_store.RoleMenuError(f"This server has {used} of {cap} role menus. Delete one first.")
+                    raise role_menu_store.RoleMenuError(f"This server has {used} of {cap} role menus. Delete one first." + tiers.vote_hint("role_menus", guild.id))
                 roles = cog._check_roles(guild, admin, role_ids)
             except role_menu_store.RoleMenuError as exc:
                 raise BridgeError(400, str(exc).replace("`", "")) from exc
@@ -2842,7 +2912,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
                 raise BridgeError(403, problem)
         used = reaction_role_store.count_for_guild(self.storage, guild.id)
         if used + len(pairs) > tiers.limit("reaction_roles", guild.id):
-            raise BridgeError(409, f"This server has {used} of {tiers.limit('reaction_roles', guild.id)} reaction roles.")
+            raise BridgeError(409, f"This server has {used} of {tiers.limit('reaction_roles', guild.id)} reaction roles." + tiers.vote_hint("reaction_roles", guild.id))
         channel = self._rr_channel(guild, body.get("channel_id"))
 
         embeds = getattr(self.bot, "embeds", None)

@@ -281,3 +281,70 @@ def test_perks_unlock_with_the_streak(storage):
     perks = {p["key"]: p["unlocked"] for p in votes.server_streak(storage, int(SERVER), now=now)["perks"]}
     assert perks == {"badge": True, "freeze": True, "profile": True, "early_access": False, "supporter": False, "gift": False}
     assert votes.has_perk(storage, int(SERVER), "profile", now=now)
+
+
+# ---------- 2e: thanks, reminders, hints, usage ----------
+
+def test_credited_votes_are_thanked_once(storage):
+    vote_id = votes.record(storage, "topgg", USER, site_vote_id="t1", now=NOW)["id"]
+    assert votes.take_thanks(storage, int(USER)) == []                      # not counted anywhere yet
+    votes.credit(storage, vote_id, int(SERVER), now=NOW)
+    assert [t["id"] for t in votes.take_thanks(storage, int(USER))] == [vote_id]
+    assert votes.take_thanks(storage, int(USER)) == []
+    other = votes.record(storage, "dbl", USER, now=NOW + 60)["id"]
+    votes.credit(storage, other, int(SERVER))
+    votes.mark_thanked(storage, other)                                      # thanked in the vote channel
+    assert votes.take_thanks(storage, int(USER)) == []
+
+
+def test_reminders_are_opt_in_and_come_once_a_list_reopens(storage):
+    votes.record(storage, "topgg", USER, site_vote_id="r1", voted_at=NOW, now=NOW)
+    assert votes.reminders_due(storage, now=NOW + 13 * 3600) == []          # not asked for
+    with __import__("unittest.mock").mock.patch.object(votes.time, "time", lambda: NOW + 60):
+        votes.set_reminder(storage, int(USER), True)
+    assert votes.has_reminder(storage, int(USER))
+    assert votes.reminders_due(storage, now=NOW + 11 * 3600) == []
+    assert votes.reminders_due(storage, now=NOW + 13 * 3600) == [{"user_id": int(USER), "sites": ["topgg"]}]
+    assert votes.reminders_due(storage, now=NOW + 14 * 3600) == []          # once per reopening
+    votes.set_reminder(storage, int(USER), False)
+    assert not votes.has_reminder(storage, int(USER))
+
+
+def test_limit_messages_say_what_voting_unlocks_on_free_only(storage):
+    from utils import tags, tiers
+
+    tiers.load(storage)
+    assert tiers.vote_hint("tags", int(SERVER)) == " Servers that vote get Plus for free, with 50 tags: see `/vote`."
+    assert tiers.vote_hint("activity_rows", 5) != "" and tiers.vote_hint("nope", 5) == ""
+    for n in range(25):
+        tags.set_tag(storage, int(SERVER), f"t{n}", "x", 1)
+    with pytest.raises(tags.TagError, match="25 of 25 tags. Delete one first. Servers that vote get Plus"):
+        tags.set_tag(storage, int(SERVER), "one-more", "x", 1)
+    usage = {row["key"]: row for row in tiers.usage(int(SERVER))}
+    assert usage["tags"]["used"] == 25 and usage["tags"]["limit"] == 25 and usage["tags"]["plus"] == 50 and usage["forms"]["used"] == 0
+    _votes_for(storage, int(SERVER), 4, int(time.time()))
+    tiers.forget()
+    assert tiers.vote_hint("tags", int(SERVER)) == ""
+
+
+def test_the_voting_module_routes(storage):
+    from tests.test_audit2_bridge import ADMIN, AUTH, GUILD, _run, _world
+
+    cog = _world(storage)
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 20
+
+    async def body(client):
+        view = await (await client.get(f"/v1/guilds/{GUILD}/voting", headers=AUTH)).json()
+        option = await (await client.post(f"/v1/guilds/{GUILD}/voting/options", headers=AUTH, json={"key": "listed", "value": True})).json()
+        bad = (await client.post(f"/v1/guilds/{GUILD}/voting/options", headers=AUTH, json={"key": "announced", "value": {}})).status
+        import base64
+        picture = (await client.post(f"/v1/guilds/{GUILD}/voting/profile", headers=AUTH,
+                                     json={"kind": "avatar", "data": base64.b64encode(png).decode()})).status
+        supporters = await (await client.get("/v1/supporters", headers=AUTH)).json()
+        return view, option, bad, picture, supporters
+
+    view, option, bad, picture, supporters = _run(cog, body)
+    assert view["tier"] == "free" and view["streak"]["streak"] == 0 and {u["key"] for u in view["usage"]} >= {"tags", "forms"}
+    assert option["listed"] is True and bad == 400
+    assert picture == 403                     # no 30-day streak
+    assert supporters == {"supporters": []}
