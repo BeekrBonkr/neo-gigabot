@@ -1639,6 +1639,9 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
                     tiers.forget(guild_id)
                     result["guild_id"] = str(guild_id)
                     break
+            dispatch = getattr(self.bot, "dispatch", None)
+            if dispatch and row:
+                dispatch("vote_recorded", {**row, "guild_id": int(result["guild_id"]) if result.get("guild_id") else None})
         return web.json_response(result)
 
     async def _is_member(self, guild_id: int, user_id: int) -> bool:
@@ -2002,7 +2005,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
                 "own": [self._playlist_view(p, user_id, with_songs=False) for p in own],
                 "liked": [self._playlist_view(p, user_id, with_songs=False) for p in liked],
                 "limits": {
-                    "playlists": playlist_store.MAX_PLAYLISTS_PER_USER, "songs": playlist_store.MAX_SONGS_PER_PLAYLIST,
+                    "playlists": tiers.member_limit("playlists", user_id), "songs": tiers.member_limit("songs", user_id),
                     "name": playlist_store.MAX_NAME_LENGTH, "description": playlist_store.MAX_DESCRIPTION_LENGTH,
                 },
             }
@@ -2113,7 +2116,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         except playlist_store.PlaylistError:
             # Missing and private look the same from outside.
             raise BridgeError(404, "Playlist not found.") from None
-        return web.json_response({"playlist": self._playlist_view(playlist, user_id), "limits": {"songs": playlist_store.MAX_SONGS_PER_PLAYLIST}})
+        return web.json_response({"playlist": self._playlist_view(playlist, user_id), "limits": {"songs": tiers.member_limit("songs", playlist["owner_id"])}})
 
     def _add_many(self, user_id: int, name: str, songs: list[dict[str, Any]]) -> tuple[dict[str, Any], int]:
         """add_songs takes a few songs per call (the Discord command's limit);
@@ -2190,15 +2193,16 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             existing = store.get_playlist(path, user_id, name)
             if existing is None:
                 raise BridgeError(404, "Playlist not found.")
-            room = store.MAX_SONGS_PER_PLAYLIST - len(existing["songs"])
+            most = tiers.member_limit("songs", user_id)
+            room = most - len(existing["songs"])
             if room <= 0:
-                raise BridgeError(409, f"That playlist is already full ({store.MAX_SONGS_PER_PLAYLIST} songs max).")
+                raise BridgeError(409, f"That playlist is already full ({most} songs max).")
             try:
                 songs = await music.extract_playlist_songs(str(body.get("url", "")), room)
             except RuntimeError as exc:
                 raise BridgeError(409, str(exc)) from exc
             result, added = self._add_many(user_id, name, songs)
-            detail = f"Imported {added} song{'s' if added != 1 else ''}" + ("" if added == len(songs) else f" (the playlist is full at {store.MAX_SONGS_PER_PLAYLIST})")
+            detail = f"Imported {added} song{'s' if added != 1 else ''}" + ("" if added == len(songs) else f" (the playlist is full at {most})")
         elif action in ("save_song", "save_queue"):
             # From the web player: copy what a server is playing into the
             # user's own playlist. Seeing the queue is all it takes.

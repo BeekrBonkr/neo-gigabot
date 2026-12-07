@@ -1,0 +1,232 @@
+"""Streak perks and vote roles (owner's premium plan, phase 2d, 2026-12-07).
+
+- Voter role: whoever votes gets the bot setting `voter_role` (a role in the
+  support server) for 12 hours after their last vote, wherever it counts.
+- 30 days: the server's admins can give the bot its own avatar and banner in
+  that server. The images are kept here; when the streak breaks the bot goes
+  back to its normal look, and the saved images come back at 30 days again.
+- 60 days: early access, a switch the admins turn on; features the owner marks
+  "early access" check `early_access()`.
+- 100 days: the server's owner gets the bot setting `supporter_role` in the
+  support server while the streak lasts. Admins can list the server on the
+  public supporters list.
+- 365 days: a free month of the highest tier, kept here until paid tiers exist.
+
+The cog (cogs/voting.py) applies roles and looks every 10 minutes; this module
+only keeps the records.
+"""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from typing import Any
+
+from utils.db import connect
+
+VOTER_ROLE_SECONDS = 12 * 3600
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
+IMAGE_KINDS = ("avatar", "banner")
+GIFT_TIER = "ultimate"
+
+SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS voter_role_grants (user_id INTEGER PRIMARY KEY, guild_id INTEGER NOT NULL, granted_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS supporter_grants (guild_id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, support_guild_id INTEGER NOT NULL, "
+    "granted_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS vote_profiles (guild_id INTEGER PRIMARY KEY, avatar INTEGER NOT NULL DEFAULT 0, banner INTEGER NOT NULL DEFAULT 0, "
+    "applied INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS vote_guild_options (guild_id INTEGER PRIMARY KEY, early_access INTEGER NOT NULL DEFAULT 0, "
+    "listed INTEGER NOT NULL DEFAULT 0, announced TEXT NOT NULL DEFAULT '{}')",
+    "CREATE TABLE IF NOT EXISTS vote_gifts (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, run_start INTEGER NOT NULL, "
+    "number INTEGER NOT NULL, tier TEXT NOT NULL, months INTEGER NOT NULL, given_at INTEGER NOT NULL, used_at INTEGER, "
+    "UNIQUE (guild_id, run_start, number))",
+)
+
+
+class PerkError(ValueError):
+    pass
+
+
+def ensure(storage_path: Path) -> None:
+    with connect(storage_path) as connection:
+        for sql in SCHEMA:
+            connection.execute(sql)
+
+
+# ---------- voter role ----------
+
+def grant_voter(storage_path: Path, user_id: int, guild_id: int, now: float | None = None) -> None:
+    ensure(storage_path)
+    with connect(storage_path) as connection:
+        connection.execute("INSERT INTO voter_role_grants (user_id, guild_id, granted_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET "
+                           "guild_id = excluded.guild_id, granted_at = excluded.granted_at",
+                           (int(user_id), int(guild_id), int(now if now is not None else time.time())))
+
+
+def expired_voters(storage_path: Path, now: float | None = None) -> list[dict[str, int]]:
+    """Voter roles to take back: the member's last vote is over 12 hours old.
+    Their rows are removed; the caller takes the roles off."""
+    current = int(now if now is not None else time.time())
+    ensure(storage_path)
+    with connect(storage_path) as connection:
+        rows = connection.execute(
+            "SELECT g.user_id, g.guild_id FROM voter_role_grants g WHERE COALESCE((SELECT MAX(voted_at) FROM votes v WHERE v.user_id = g.user_id), 0) "
+            "< ? AND g.granted_at < ?", (current - VOTER_ROLE_SECONDS, current - VOTER_ROLE_SECONDS)).fetchall()
+        found = [{"user_id": int(r["user_id"]), "guild_id": int(r["guild_id"])} for r in rows]
+        connection.executemany("DELETE FROM voter_role_grants WHERE user_id = ?", [(f["user_id"],) for f in found])
+    return found
+
+
+# ---------- supporter role ----------
+
+def supporter_grants(storage_path: Path) -> dict[int, dict[str, int]]:
+    ensure(storage_path)
+    with connect(storage_path) as connection:
+        return {int(r["guild_id"]): {"user_id": int(r["user_id"]), "support_guild_id": int(r["support_guild_id"])}
+                for r in connection.execute("SELECT * FROM supporter_grants")}
+
+
+def set_supporter(storage_path: Path, guild_id: int, user_id: int | None, support_guild_id: int = 0, now: float | None = None) -> None:
+    ensure(storage_path)
+    with connect(storage_path) as connection:
+        if user_id is None:
+            connection.execute("DELETE FROM supporter_grants WHERE guild_id = ?", (int(guild_id),))
+        else:
+            connection.execute("INSERT INTO supporter_grants (guild_id, user_id, support_guild_id, granted_at) VALUES (?, ?, ?, ?) "
+                               "ON CONFLICT(guild_id) DO UPDATE SET user_id = excluded.user_id, support_guild_id = excluded.support_guild_id",
+                               (int(guild_id), int(user_id), int(support_guild_id), int(now if now is not None else time.time())))
+
+
+# ---------- options: early access, supporters list, announced milestones ----------
+
+def options(storage_path: Path, guild_id: int) -> dict[str, Any]:
+    import json
+
+    ensure(storage_path)
+    with connect(storage_path) as connection:
+        row = connection.execute("SELECT * FROM vote_guild_options WHERE guild_id = ?", (int(guild_id),)).fetchone()
+    if row is None:
+        return {"early_access": False, "listed": False, "announced": {}}
+    try:
+        announced = json.loads(row["announced"] or "{}")
+    except ValueError:
+        announced = {}
+    return {"early_access": bool(row["early_access"]), "listed": bool(row["listed"]), "announced": announced}
+
+
+def set_option(storage_path: Path, guild_id: int, key: str, value: Any) -> dict[str, Any]:
+    import json
+
+    if key not in ("early_access", "listed", "announced"):
+        raise PerkError("Unknown option.")
+    ensure(storage_path)
+    stored = json.dumps(value) if key == "announced" else int(bool(value))
+    with connect(storage_path) as connection:
+        connection.execute("INSERT INTO vote_guild_options (guild_id) VALUES (?) ON CONFLICT(guild_id) DO NOTHING", (int(guild_id),))
+        connection.execute(f"UPDATE vote_guild_options SET {key} = ? WHERE guild_id = ?", (stored, int(guild_id)))
+    return options(storage_path, guild_id)
+
+
+def early_access(storage_path: Path, guild_id: int | None) -> bool:
+    """Whether features marked early access are on in this server: its admins
+    turned it on, and it holds a 60-day streak."""
+    if guild_id is None:
+        return False
+    from utils import votes
+
+    try:
+        return options(storage_path, guild_id)["early_access"] and votes.has_perk(storage_path, guild_id, "early_access")
+    except Exception:  # noqa: BLE001 - a perk check never breaks a feature
+        return False
+
+
+def listed_supporters(storage_path: Path) -> list[int]:
+    """Servers on the public supporters list: listed by their admins, with a 100-day streak."""
+    from utils import votes
+
+    ensure(storage_path)
+    with connect(storage_path) as connection:
+        rows = connection.execute("SELECT guild_id FROM vote_guild_options WHERE listed = 1").fetchall()
+    return [int(r[0]) for r in rows if votes.has_perk(storage_path, int(r[0]), "supporter")]
+
+
+# ---------- custom bot profile (30 days) ----------
+
+def _image_path(storage_path: Path, guild_id: int, kind: str) -> Path:
+    return storage_path / "vote_profiles" / f"{int(guild_id)}_{kind}.img"
+
+
+def save_image(storage_path: Path, guild_id: int, kind: str, data: bytes | None, now: float | None = None) -> None:
+    """Keep (or with None, forget) the server's custom avatar or banner."""
+    if kind not in IMAGE_KINDS:
+        raise PerkError("Pick an avatar or a banner.")
+    path = _image_path(storage_path, guild_id, kind)
+    if data is not None:
+        if len(data) > MAX_IMAGE_BYTES:
+            raise PerkError("That picture is over 8 MB.")
+        if not (data.startswith(b"\x89PNG") or data.startswith(b"\xff\xd8") or data[:4] == b"GIF8" or data[8:12] == b"WEBP"):
+            raise PerkError("Use a PNG, JPEG, GIF or WebP picture.")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    elif path.exists():
+        path.unlink()
+    ensure(storage_path)
+    with connect(storage_path) as connection:
+        connection.execute("INSERT INTO vote_profiles (guild_id, updated_at) VALUES (?, ?) ON CONFLICT(guild_id) DO NOTHING",
+                           (int(guild_id), int(now if now is not None else time.time())))
+        connection.execute(f"UPDATE vote_profiles SET {kind} = ?, applied = 0, updated_at = ? WHERE guild_id = ?",
+                           (int(data is not None), int(now if now is not None else time.time()), int(guild_id)))
+
+
+def image(storage_path: Path, guild_id: int, kind: str) -> bytes | None:
+    path = _image_path(storage_path, guild_id, kind)
+    return path.read_bytes() if path.exists() else None
+
+
+def profile(storage_path: Path, guild_id: int) -> dict[str, Any]:
+    ensure(storage_path)
+    with connect(storage_path) as connection:
+        row = connection.execute("SELECT * FROM vote_profiles WHERE guild_id = ?", (int(guild_id),)).fetchone()
+    return {"avatar": bool(row and row["avatar"]), "banner": bool(row and row["banner"]), "applied": bool(row and row["applied"])}
+
+
+def profiles(storage_path: Path) -> list[int]:
+    ensure(storage_path)
+    with connect(storage_path) as connection:
+        return [int(r[0]) for r in connection.execute("SELECT guild_id FROM vote_profiles WHERE avatar = 1 OR banner = 1 OR applied = 1")]
+
+
+def mark_applied(storage_path: Path, guild_id: int, applied: bool) -> None:
+    ensure(storage_path)
+    with connect(storage_path) as connection:
+        connection.execute("UPDATE vote_profiles SET applied = ? WHERE guild_id = ?", (int(applied), int(guild_id)))
+
+
+# ---------- 365-day gift ----------
+
+def give_gifts(storage_path: Path, guild_id: int, streak: int, now: float | None = None) -> list[int]:
+    """Record a gift for each 365 days of the current streak not yet given.
+    Returns the new gifts' numbers (1 for the first year, 2 for the second...)."""
+    current = int(now if now is not None else time.time())
+    run_start = current // 86400 - streak  # the same for every day of one unbroken streak, give or take a frozen day
+    years = streak // 365
+    if years < 1:
+        return []
+    ensure(storage_path)
+    new = []
+    with connect(storage_path) as connection:
+        given = {int(r[0]) for r in connection.execute("SELECT number FROM vote_gifts WHERE guild_id = ? AND run_start BETWEEN ? AND ?",
+                                                        (int(guild_id), run_start - 3, run_start + 3))}
+        for number in range(1, years + 1):
+            if number not in given:
+                connection.execute("INSERT OR IGNORE INTO vote_gifts (guild_id, run_start, number, tier, months, given_at) VALUES (?, ?, ?, ?, 1, ?)",
+                                   (int(guild_id), run_start, number, GIFT_TIER, current))
+                new.append(number)
+    return new
+
+
+def gifts(storage_path: Path, guild_id: int) -> list[dict[str, Any]]:
+    ensure(storage_path)
+    with connect(storage_path) as connection:
+        return [dict(r) for r in connection.execute("SELECT number, tier, months, given_at, used_at FROM vote_gifts WHERE guild_id = ? ORDER BY id",
+                                                    (int(guild_id),))]

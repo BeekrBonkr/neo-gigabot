@@ -80,7 +80,14 @@ class BoostError(ValueError):
 
 
 _storage: Path | None = None
-_tier_cache: dict[int, tuple[float, str]] = {}
+_tier_cache: dict[int, tuple[float, str, float]] = {}
+
+# Member perks from their own votes (phase 2d): playlists only, for now.
+MEMBER_TIERS: dict[str, dict[str, int]] = {
+    "free": {"playlists": FREE["playlists"], "songs": FREE["songs"]},
+    "plus": {"playlists": 25, "songs": 250},
+    "pro": {"playlists": 50, "songs": 500},
+}
 
 
 def tier(guild_id: int | None = None) -> str:
@@ -88,18 +95,41 @@ def tier(guild_id: int | None = None) -> str:
     after), else Free. Cached for a minute; crediting a vote clears it."""
     if guild_id is None or _storage is None:
         return "free"
-    gid = int(guild_id)
+    return _standing(int(guild_id))[0]
+
+
+def bonus(guild_id: int | None = None) -> float:
+    """The streak bonus on this server's limits: only while it has Plus."""
+    if guild_id is None or _storage is None:
+        return 0.0
+    return _standing(int(guild_id))[1]
+
+
+def _standing(gid: int) -> tuple[str, float]:
     cached = _tier_cache.get(gid)
     now = time.monotonic()
     if cached and cached[0] > now:
-        return cached[1]
+        return cached[1], cached[2]
     from utils import votes  # votes keeps the votes; this only reads them
     try:
         found = "plus" if votes.plus_state(_storage, gid)["plus"] else "free"
+        extra = votes.server_streak(_storage, gid)["bonus"] if found != "free" else 0.0
     except Exception:  # noqa: BLE001 - a broken votes table must never stop a limit check
-        found = "free"
-    _tier_cache[gid] = (now + TIER_CACHE_SECONDS, found)
-    return found
+        found, extra = "free", 0.0
+    _tier_cache[gid] = (now + TIER_CACHE_SECONDS, found, extra)
+    return found, extra
+
+
+def member_limit(key: str, user_id: int | None) -> int:
+    """A per-member limit (playlists, songs), raised by the member's own votes."""
+    if user_id is None or _storage is None:
+        return MEMBER_TIERS["free"][key]
+    from utils import votes
+    try:
+        level = votes.member_tier(_storage, int(user_id))
+    except Exception:  # noqa: BLE001
+        level = "free"
+    return MEMBER_TIERS[level][key]
 
 
 def forget(guild_id: int | None = None) -> None:
@@ -122,6 +152,9 @@ def base(key: str, guild_id: int | None = None) -> int:
 def limit(key: str, guild_id: int | None = None) -> int:
     """The limit `key` for this server, boosts included."""
     value = base(key, guild_id)
+    extra = bonus(guild_id)
+    if extra and key in BOOSTABLE:
+        value = min(BOOSTABLE[key][1], math.ceil(value * (1 + extra)))
     boost = _boosts.get(int(guild_id)) if guild_id is not None else None
     if not boost or key not in BOOSTABLE:
         return value
@@ -151,7 +184,7 @@ def boost_view(guild_id: int) -> dict[str, Any]:
     boost = _boosts.get(int(guild_id)) or {"multiplier": 1.0, "overrides": {}, "note": ""}
     return {
         "multiplier": boost["multiplier"], "note": boost["note"], "range": list(MULTIPLIER_RANGE),
-        "tier": tier(guild_id), "tier_name": TIER_NAMES[tier(guild_id)],
+        "tier": tier(guild_id), "tier_name": TIER_NAMES[tier(guild_id)], "bonus": bonus(guild_id),
         "limits": [{"key": key, "label": label, "base": base(key, guild_id), "value": limit(key, guild_id),
                     "override": boost["overrides"].get(key), "max": most} for key, (label, most) in BOOSTABLE.items()],
     }

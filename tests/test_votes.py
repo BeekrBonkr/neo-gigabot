@@ -208,3 +208,76 @@ def test_the_plus_line_says_what_is_missing():
     grace = {**free, "plus": True, "grace": True, "plus_until": 123}
     assert plus_line("Giga", grace).startswith("⏳ **Giga loses Plus <t:123:R>**")
     assert "has Plus" in plus_line("Giga", {**free, "plus": True})
+
+
+# ---------- 2d: streaks, bonus, member perks ----------
+
+DAY = 86400
+
+
+def _day_votes(storage, guild, days_back, now, sites=("topgg",), user=USER):
+    for back in days_back:
+        for site in sites:
+            vote_id = votes.record(storage, site, user, site_vote_id=f"d{site}{back}{user}", voted_at=now - back * DAY, now=now - back * DAY)["id"]
+            if guild:
+                votes.credit(storage, vote_id, guild, now=now)
+
+
+def test_a_server_streak_counts_days_in_a_row_and_all_three_lists_double(storage):
+    now = (NOW // DAY) * DAY + 3600
+    _day_votes(storage, int(SERVER), range(0, 5), now)
+    assert votes.server_streak(storage, int(SERVER), now=now)["streak"] == 5
+    _day_votes(storage, int(SERVER), [0], now, sites=("dbl", "ranktop"))
+    state = votes.server_streak(storage, int(SERVER), now=now)
+    assert state["streak"] == 6 and state["bonus"] == 0
+    assert votes.server_streak(storage, int(SERVER), now=now + DAY)["streak"] == 6       # today isn't over yet
+    assert votes.server_streak(storage, int(SERVER), now=now + 2 * DAY)["streak"] == 0
+
+
+def test_from_fourteen_days_one_missed_day_a_month_is_forgiven(storage):
+    now = 1_798_761_600 + 20 * DAY + 3600     # 2027-01-21, so the window sits in one month
+    _day_votes(storage, int(SERVER), [b for b in range(0, 18) if b not in (2,)], now)
+    state = votes.server_streak(storage, int(SERVER), now=now)
+    assert state["streak"] == 17 and len(state["frozen_days"]) == 1 and state["freezes_left"] == 0 and state["bonus"] == 0.10
+    votes_two_gaps = storage.parent / "two"
+    votes_two_gaps.mkdir()
+    _day_votes(votes_two_gaps, int(SERVER), [b for b in range(0, 18) if b not in (2, 4)], now)
+    assert votes.server_streak(votes_two_gaps, int(SERVER), now=now)["streak"] == 2   # the second gap in a month breaks it
+    early = storage.parent / "early"
+    early.mkdir()
+    _day_votes(early, int(SERVER), [b for b in range(0, 12) if b != 2], now)
+    assert votes.server_streak(early, int(SERVER), now=now)["streak"] == 2            # no freeze under 14 days
+
+
+def test_the_streak_bonus_raises_plus_limits_only(storage):
+    from utils import tiers
+
+    tiers.load(storage)
+    now = int(time.time())
+    _day_votes(storage, int(SERVER), range(0, 8), now)          # an 8-day streak on top.gg alone: no Plus
+    assert tiers.bonus(int(SERVER)) == 0 and tiers.limit("tags", int(SERVER)) == 25
+    _votes_for(storage, int(SERVER), {"dbl": 4, "ranktop": 4, "topgg": 0}, now)
+    tiers.forget()
+    assert tiers.tier(int(SERVER)) == "plus" and tiers.bonus(int(SERVER)) == 0.05
+    assert tiers.limit("tags", int(SERVER)) == 53                # 50 + 5%, rounded up
+
+
+def test_member_playlists_grow_with_their_own_votes(storage):
+    from utils import playlists, tiers
+
+    tiers.load(storage)
+    now = int(time.time())
+    assert tiers.member_limit("playlists", int(USER)) == 10
+    _day_votes(storage, None, range(0, 5), now)
+    assert tiers.member_limit("playlists", int(USER)) == 25 and tiers.member_limit("songs", int(USER)) == 250
+    _day_votes(storage, None, range(5, 31), now)
+    assert tiers.member_limit("songs", int(USER)) == 500
+    assert "raise it to 25" in playlists.vote_hint("playlists", 10) and playlists.vote_hint("playlists", 25) == ""
+
+
+def test_perks_unlock_with_the_streak(storage):
+    now = (NOW // DAY) * DAY + 3600
+    _day_votes(storage, int(SERVER), range(0, 30), now)
+    perks = {p["key"]: p["unlocked"] for p in votes.server_streak(storage, int(SERVER), now=now)["perks"]}
+    assert perks == {"badge": True, "freeze": True, "profile": True, "early_access": False, "supporter": False, "gift": False}
+    assert votes.has_perk(storage, int(SERVER), "profile", now=now)

@@ -17,6 +17,11 @@ SETTINGS: dict[str, tuple[int, int, int, str]] = {
     # channel empties or the queue runs out), across every server together.
     # Owner decision 2026-12-03: everyone may have one, up to this many at once.
     "music_stay_sessions": (10, 0, 500, "Music sessions that stay in voice, bot-wide"),
+    # Premium plan phase 2d (owner, 2026-12-07): roles in the support server,
+    # by role ID. 0 is off. Voter: 12 hours after each vote. Supporter: the
+    # owner of a server with a 100-day voting streak.
+    "voter_role": (0, 0, 2**63 - 1, "Voter role ID in the support server (0 = off)"),
+    "supporter_role": (0, 0, 2**63 - 1, "Supporter role ID in the support server (0 = off)"),
 }
 
 

@@ -22,7 +22,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from utils import tiers, votes
+from utils import bot_settings, tiers, vote_perks, votes
 
 LOGGER = logging.getLogger(__name__)
 SITE_EMOJI = {"topgg": "🔺", "dbl": "🤖", "ranktop": "🏆"}
@@ -51,11 +51,14 @@ def vote_embed(bot: Any, user: discord.abc.User, status: dict[str, Any], server_
         lines.append(f"✅ Counted {plural(credited, 'waiting vote')} for {server_name}.")
     if status["uncredited"]:
         lines.append(f"⏳ {plural(status['uncredited'], 'vote')} not counted for any server yet.")
-    lines.append(f"🔥 Streak: **{plural(status['streak'], 'day')}** · Votes this week: **{status['votes_7d']:,}**")
+    lines.append(f"🔥 Your streak: **{plural(status['streak'], 'day')}** · Your votes this week: **{status['votes_7d']:,}**")
     if plus is not None and server_name:
         lines.append("")
         lines.append(plus_line(server_name, plus))
         lines.append(" · ".join(f"{votes.SITES[k]} {min(n, plus['per_site'])}/{plus['per_site']}" for k, n in plus["counts"].items()))
+        if plus.get("streak"):
+            bonus = f", limits +{plus['bonus']:.0%}" if plus.get("bonus") and plus["plus"] else ""
+            lines.append(f"🔥 Server streak: **{plural(plus['streak'], 'day')}**{bonus}. Vote on all three lists in a day to count it twice.")
     return bot.embeds.info_embed(f"🗳️ Vote for {name}", "\n".join(lines))
 
 
@@ -79,9 +82,129 @@ class Voting(commands.Cog):
 
     async def cog_load(self) -> None:
         self.grace_warnings.start()
+        self.perk_upkeep.start()
 
     async def cog_unload(self) -> None:
         self.grace_warnings.cancel()
+        self.perk_upkeep.cancel()
+
+    def _setting_role(self, key: str) -> discord.Role | None:
+        """A role from a bot setting (a role ID), found in whichever server has it."""
+        role_id = bot_settings.get(self.bot.storage_path, key)
+        if not role_id:
+            return None
+        for guild in self.bot.guilds:
+            role = guild.get_role(role_id)
+            if role is not None:
+                return role
+        return None
+
+    @commands.Cog.listener()
+    async def on_vote_recorded(self, vote: dict[str, Any]) -> None:
+        """A new vote: the Voter role for 12 hours (phase 2d)."""
+        role = self._setting_role("voter_role")
+        if role is None:
+            return
+        member = role.guild.get_member(int(vote["user_id"]))
+        if member is None:
+            return
+        vote_perks.grant_voter(self.bot.storage_path, member.id, role.guild.id)
+        if role not in member.roles:
+            try:
+                await member.add_roles(role, reason="Voted for the bot")
+            except discord.HTTPException as exc:
+                LOGGER.info("Could not give the voter role to %s: %s", member.id, exc)
+
+    @tasks.loop(minutes=10)
+    async def perk_upkeep(self) -> None:
+        """Voter roles that ran out, supporter roles, custom bot looks and gifts."""
+        try:
+            await self._expire_voters()
+            await self._supporters()
+            await self._profiles()
+            self._gifts()
+        except Exception:  # noqa: BLE001 - the next round tries again
+            LOGGER.exception("Vote perk upkeep failed")
+
+    @perk_upkeep.before_loop
+    async def before_perk_upkeep(self) -> None:
+        await self.bot.wait_until_ready()
+
+    async def _expire_voters(self) -> None:
+        role = self._setting_role("voter_role")
+        for grant in vote_perks.expired_voters(self.bot.storage_path):
+            guild = self.bot.get_guild(grant["guild_id"])
+            member = guild.get_member(grant["user_id"]) if guild else None
+            target = role if role is not None and guild is not None and role.guild.id == guild.id else None
+            if member is not None and target is not None and target in member.roles:
+                try:
+                    await member.remove_roles(target, reason="Voter role: 12 hours since the last vote")
+                except discord.HTTPException as exc:
+                    LOGGER.info("Could not take the voter role from %s: %s", member.id, exc)
+
+    async def _supporters(self) -> None:
+        storage = self.bot.storage_path
+        role = self._setting_role("supporter_role")
+        granted = vote_perks.supporter_grants(storage)
+        wanted: dict[int, int] = {}
+        for guild_id in set(votes.guilds_with_votes(storage)) | set(granted):
+            guild = self.bot.get_guild(guild_id)
+            if guild is not None and votes.has_perk(storage, guild_id, "supporter"):
+                wanted[guild_id] = guild.owner_id
+        keep = set(wanted.values())
+        for guild_id, grant in granted.items():
+            if wanted.get(guild_id) != grant["user_id"]:
+                vote_perks.set_supporter(storage, guild_id, None)
+                if role is not None and grant["user_id"] not in keep:
+                    member = role.guild.get_member(grant["user_id"])
+                    if member is not None and role in member.roles:
+                        try:
+                            await member.remove_roles(role, reason="Supporter: the server's voting streak ended")
+                        except discord.HTTPException:
+                            pass
+        for guild_id, owner_id in wanted.items():
+            vote_perks.set_supporter(storage, guild_id, owner_id, role.guild.id if role else 0)
+            member = role.guild.get_member(owner_id) if role is not None else None
+            if member is not None and role not in member.roles:
+                try:
+                    await member.add_roles(role, reason="Supporter: their server has a 100-day voting streak")
+                except discord.HTTPException as exc:
+                    LOGGER.info("Could not give the supporter role to %s: %s", owner_id, exc)
+
+    async def _profiles(self) -> None:
+        storage = self.bot.storage_path
+        for guild_id in vote_perks.profiles(storage):
+            guild = self.bot.get_guild(guild_id)
+            if guild is None:
+                continue
+            state = vote_perks.profile(storage, guild_id)
+            earned = votes.has_perk(storage, guild_id, "profile")
+            if earned and not state["applied"] and (state["avatar"] or state["banner"]):
+                await self.apply_profile(guild)
+            elif not earned and state["applied"]:
+                try:
+                    await guild.me.edit(avatar=None, banner=None, reason="Custom look: the voting streak ended")
+                    vote_perks.mark_applied(storage, guild_id, False)
+                except discord.HTTPException as exc:
+                    LOGGER.info("Could not reset the bot's look in %s: %s", guild_id, exc)
+
+    async def apply_profile(self, guild: discord.Guild) -> None:
+        """Put the server's saved avatar and banner on the bot there (30-day perk)."""
+        storage = self.bot.storage_path
+        try:
+            await guild.me.edit(avatar=vote_perks.image(storage, guild.id, "avatar"), banner=vote_perks.image(storage, guild.id, "banner"),
+                                reason="Custom look: 30-day voting streak")
+        except discord.HTTPException as exc:
+            LOGGER.info("Could not set the bot's look in %s: %s", guild.id, exc)
+            raise
+        vote_perks.mark_applied(storage, guild.id, True)
+
+    def _gifts(self) -> None:
+        storage = self.bot.storage_path
+        for guild_id in votes.guilds_with_votes(storage):
+            streak = votes.server_streak(storage, guild_id)["streak"]
+            for number in vote_perks.give_gifts(storage, guild_id, streak):
+                LOGGER.info("Guild %s earned 365-day gift number %s", guild_id, number)
 
     @tasks.loop(minutes=10)
     async def grace_warnings(self) -> None:
@@ -139,6 +262,9 @@ class Voting(commands.Cog):
         status = votes.member_status(storage, user.id)
         chosen = self.bot.get_guild(int(status["vote_server"])) if status["vote_server"] else None
         plus = votes.plus_state(storage, chosen.id) if chosen else None
+        if plus is not None:
+            streak = votes.server_streak(storage, chosen.id)
+            plus.update(streak=streak["streak"], bonus=streak["bonus"])
         await interaction.response.send_message(
             embed=vote_embed(self.bot, user, status, chosen.name if chosen else None, credited, plus),
             view=link_view(chosen.id if chosen else None))

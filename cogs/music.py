@@ -3015,7 +3015,7 @@ class PlaylistGroup(app_commands.Group):
         self,
         interaction: discord.Interaction,
         name: str,
-        position: app_commands.Range[int, 1, playlist_store.MAX_SONGS_PER_PLAYLIST],
+        position: app_commands.Range[int, 1, playlist_store.MAX_SONGS_EVER],
     ) -> None:
         if not await self._ensure_allowed(interaction):
             return

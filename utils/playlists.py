@@ -11,6 +11,14 @@ from utils.db import connect, load_json, write_transaction
 
 MAX_PLAYLISTS_PER_USER = tiers.FREE["playlists"]
 MAX_SONGS_PER_PLAYLIST = tiers.FREE["songs"]
+MAX_SONGS_EVER = max(level["songs"] for level in tiers.MEMBER_TIERS.values())  # the most any member's votes can give
+
+
+def vote_hint(key: str, most: int) -> str:
+    """What voting would give, under a member's playlist limit (phase 2e)."""
+    if most >= tiers.MEMBER_TIERS["plus"][key]:
+        return ""
+    return f" Vote for the bot on 5 days in a week to raise it to {tiers.MEMBER_TIERS['plus'][key]}: see `/vote`."
 MAX_SONGS_ADDED_PER_CALL = 10
 MAX_NAME_LENGTH = 20
 MAX_DESCRIPTION_LENGTH = 200
@@ -153,10 +161,11 @@ def create_playlist(storage_path: Path, owner_id: int, name: str) -> dict[str, A
         count = connection.execute(
             "SELECT COUNT(*) FROM playlists WHERE owner_id = ?", (int(owner_id),)
         ).fetchone()[0]
-        if count >= MAX_PLAYLISTS_PER_USER:
+        most = tiers.member_limit("playlists", owner_id)
+        if count >= most:
             raise PlaylistError(
-                f"You already have the maximum of {MAX_PLAYLISTS_PER_USER} playlists. "
-                "Delete one before creating another."
+                f"You already have the maximum of {most} playlists. "
+                "Delete one before creating another." + vote_hint("playlists", most)
             )
 
         connection.execute(
@@ -276,9 +285,10 @@ def add_songs(
             raise PlaylistError(f"You don't have a playlist named `{name}`.")
 
         songs = json.loads(row["songs"])
-        available = MAX_SONGS_PER_PLAYLIST - len(songs)
+        most = tiers.member_limit("songs", owner_id)
+        available = most - len(songs)
         if available <= 0:
-            raise PlaylistError(f"That playlist is already full ({MAX_SONGS_PER_PLAYLIST} songs max).")
+            raise PlaylistError(f"That playlist is already full ({most} songs max)." + vote_hint("songs", most))
 
         to_add = sanitized[:available]
         songs.extend(to_add)

@@ -381,3 +381,97 @@ def guilds_with_votes(storage_path: Path, now: float | None = None) -> list[int]
         _ensure_2b(connection)
         return [int(r[0]) for r in connection.execute(
             "SELECT DISTINCT guild_id FROM votes WHERE guild_id IS NOT NULL AND voted_at > ?", (current - PLUS_WINDOW - PLUS_GRACE,))]
+
+
+# ---------- phase 2d: server streaks, the streak bonus and perks (owner, 2026-12-07) ----------
+#
+# A server's streak is its days in a row (UTC) with at least one credited
+# vote. A day with votes on all three lists counts as 2. From a 14-day streak
+# on, one missed day a calendar month is forgiven (a freeze). Today doesn't
+# break a streak until it's over. While the server has Plus, the streak raises
+# its limits by the bonus below; milestones unlock perks.
+
+STREAK_BONUS = ((100, 0.25), (60, 0.20), (30, 0.15), (14, 0.10), (7, 0.05))
+FREEZE_FROM = 14
+FREEZES_PER_MONTH = 1
+STREAK_LOOKBACK_DAYS = 800
+PERKS = (
+    (7, "badge", "A streak badge on the server's pages"),
+    (14, "freeze", "Streak freeze: one missed day a month is forgiven"),
+    (30, "profile", "A custom bot avatar and banner in the server"),
+    (60, "early_access", "Early access to new features"),
+    (100, "supporter", "Supporter role in the support server and a spot on the supporters list"),
+    (365, "gift", "A free month of the highest tier"),
+)
+
+
+def _month(day: int) -> str:
+    return datetime.fromtimestamp(day * 86400, timezone.utc).strftime("%Y-%m")
+
+
+def server_streak(storage_path: Path, guild_id: int, now: float | None = None) -> dict[str, Any]:
+    """The server's streak, with the freezes it used and its best ever."""
+    current = int(now if now is not None else time.time())
+    today = current // 86400
+    with connect(storage_path) as connection:
+        _ensure_2b(connection)
+        rows = connection.execute("SELECT voted_at, site FROM votes WHERE guild_id = ? AND voted_at >= ? AND voted_at <= ?",
+                                  (int(guild_id), (today - STREAK_LOOKBACK_DAYS) * 86400, current)).fetchall()
+    sites_by_day: dict[int, set[str]] = {}
+    for row in rows:
+        sites_by_day.setdefault(int(row["voted_at"]) // 86400, set()).add(row["site"])
+    streak = best = 0
+    used: dict[str, int] = {}
+    frozen: list[int] = []
+    if sites_by_day:
+        for day in range(min(sites_by_day), today + 1):
+            found = sites_by_day.get(day)
+            if found:
+                streak += 2 if len(found) >= len(SITES) else 1
+            elif day == today:
+                pass
+            elif streak >= FREEZE_FROM and used.get(_month(day), 0) < FREEZES_PER_MONTH:
+                used[_month(day)] = used.get(_month(day), 0) + 1
+                frozen.append(day)
+            else:
+                streak = 0
+                frozen = []
+            best = max(best, streak)
+    month = _month(today)
+    return {"streak": streak, "best": best, "bonus": streak_bonus(streak), "voted_today": today in sites_by_day,
+            "freezes_left": max(0, FREEZES_PER_MONTH - used.get(month, 0)) if streak >= FREEZE_FROM else 0,
+            "frozen_days": [datetime.fromtimestamp(d * 86400, timezone.utc).strftime("%Y-%m-%d") for d in frozen],
+            "perks": [{"days": d, "key": k, "label": label, "unlocked": streak >= d} for d, k, label in PERKS],
+            "next_bonus": next(((d, b) for d, b in reversed(STREAK_BONUS) if streak < d), None)}
+
+
+def streak_bonus(streak: int) -> float:
+    return next((bonus for days, bonus in STREAK_BONUS if streak >= days), 0.0)
+
+
+def has_perk(storage_path: Path, guild_id: int, key: str, now: float | None = None) -> bool:
+    days = next(d for d, k, _ in PERKS if k == key)
+    return server_streak(storage_path, guild_id, now=now)["streak"] >= days
+
+
+# ---------- member perks: playlists (owner, 2026-12-07) ----------
+#
+# 5 vote days in the member's last 7 give Plus playlists; a 30-day personal
+# streak gives Pro playlists. Per member, wherever they vote.
+
+def member_vote_days(storage_path: Path, user_id: int, days: int = 7, now: float | None = None) -> int:
+    current = int(now if now is not None else time.time())
+    today = current // 86400
+    with connect(storage_path) as connection:
+        _ensure_2b(connection)
+        rows = connection.execute("SELECT DISTINCT voted_at / 86400 FROM votes WHERE user_id = ? AND voted_at >= ? AND voted_at <= ?",
+                                  (int(user_id), (today - days + 1) * 86400, current)).fetchall()
+    return len({int(r[0]) for r in rows})
+
+
+def member_tier(storage_path: Path, user_id: int, now: float | None = None) -> str:
+    if member_streak(storage_path, user_id, now=now) >= 30:
+        return "pro"
+    if member_vote_days(storage_path, user_id, now=now) >= 5:
+        return "plus"
+    return "free"
