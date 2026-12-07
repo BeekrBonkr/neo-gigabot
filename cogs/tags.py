@@ -50,17 +50,17 @@ class Tags(commands.Cog):
     @app_commands.describe(name="Which tag to post.", text="For tags with options: a text value.", text2="For tags with options: a second text value.",
                            text3="For tags with options: a third text value.", number="For tags with options: a number.",
                            number2="For tags with options: a second number.", member="For tags with options: a member.",
-                           channel="For tags with options: a channel.", role="For tags with options: a role.", file="For tags with options: a file.",
+                           channel="For tags with options: a channel.", role="For tags with options: a role.",
                            yes_no="For tags with options: yes or no.")
     @app_commands.autocomplete(name=tag_autocomplete, text=option_hint, text2=option_hint, text3=option_hint)
     @app_commands.checks.cooldown(2, 5.0)
     @app_commands.guild_only()
     async def tag(self, interaction: discord.Interaction, name: str, text: str | None = None, text2: str | None = None, text3: str | None = None,
                   number: float | None = None, number2: float | None = None, member: discord.Member | None = None,
-                  channel: discord.abc.GuildChannel | None = None, role: discord.Role | None = None, file: discord.Attachment | None = None,
+                  channel: discord.abc.GuildChannel | None = None, role: discord.Role | None = None,
                   yes_no: bool | None = None) -> None:
         typed = {"text": text, "text2": text2, "text3": text3, "number": number, "number2": number2, "member": member, "channel": channel,
-                 "role": role, "file": file, "yes_no": yes_no}
+                 "role": role, "yes_no": yes_no}
         found = store.get_tag(self.bot.storage_path, interaction.guild.id, name)
         if found is None:
             names = [t["name"] for t in store.list_tags(self.bot.storage_path, interaction.guild.id)]
@@ -69,6 +69,7 @@ class Tags(commands.Cog):
             return
         # Its options (owner, 2026-12-06): filled from /tag's typed slots, in order by type.
         values: dict[str, str] = {}
+        wires: dict[str, str] = {}  # option name -> raw value (an ID for members, channels and roles), for the event node's option outputs
         missing = []
         for slot, option in store.option_slots(found.get("options") or []):
             value = typed.get(slot)
@@ -78,17 +79,19 @@ class Tags(commands.Cog):
                 continue
             if isinstance(value, float) and value.is_integer():
                 value = int(value)
-            values.update(option_context(option["name"], value, interaction.guild)[2])
+            raw, _, variables, _ = option_context(option["name"], value, interaction.guild)
+            values.update(variables)
+            wires[option["name"]] = raw
         if missing:
             await self.bot.embeds.error_interaction(interaction, "Something's Missing", f"/tag {found['name']} needs " + ", ".join(missing) + ".",
                                                     ephemeral=True)
             return
-        found["option_values"] = values
+        found["option_values"], found["option_wires"] = values, wires
         # Tags as node trees (owner, 2026-12-06): "A tag is about to run" may block it, "A tag is used" follows it.
         automations = self.bot.get_cog("Automations")
         if automations is not None and await automations.before_tag(interaction, found):
             return
-        found = {**(store.get_tag(self.bot.storage_path, interaction.guild.id, name, count_use=True) or found), "option_values": values}
+        found = {**(store.get_tag(self.bot.storage_path, interaction.guild.id, name, count_use=True) or found), "option_values": values, "option_wires": wires}
         message = None
         if found.get("reply", 1):
             # Tags are written by admins but posted by anyone, so they never ping.

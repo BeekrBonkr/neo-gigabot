@@ -118,9 +118,14 @@ def tag_values(tag: dict[str, Any]) -> dict[str, str]:
             **(tag.get("option_values") or {})}  # option.NAME: what the person filled in for the tag's options
 
 
+def tag_facts(tag: dict[str, Any]) -> dict[str, Any]:
+    """The tag's name, and its options' raw values for the event node's option outputs."""
+    return {"tag_name": str(tag.get("name") or ""), "tag_options": dict(tag.get("option_wires") or {})}
+
+
 def tag_used(bot: Any, guild: Any, member: Any, channel: Any, tag: dict[str, Any], message: Any = None) -> None:
     """A tag ran (by /tag or an automation's Run a tag). `message` is its reply, if it posted one."""
-    kwargs: dict[str, Any] = {"member": member, "channel": channel, "values": tag_values(tag), "facts": {"tag_name": str(tag.get("name") or "")}}
+    kwargs: dict[str, Any] = {"member": member, "channel": channel, "values": tag_values(tag), "facts": tag_facts(tag)}
     if message is not None:
         kwargs["message"] = message
     _send(bot, "tag_used", guild, **kwargs)

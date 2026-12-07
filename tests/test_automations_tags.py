@@ -149,9 +149,36 @@ def test_a_required_option_left_empty_stops_the_tag(world):
 
 def test_tag_options_are_checked():
     for bad, why in (([{"name": "Bad Name!", "type": "text"}], "Option names"), ([{"name": "a", "type": "sound"}], "option types"),
-                     ([{"name": "a", "type": "file"}, {"name": "b", "type": "file"}], "1 file option"),
+                     ([{"name": "a", "type": "member"}, {"name": "b", "type": "member"}], "1 member option"),
+                     ([{"name": "a", "type": "file"}], "option types"),
                      ([{"name": "a", "type": "text"}, {"name": "a", "type": "number"}], "Two options")):
         with pytest.raises(tag_store.TagError, match=why):
             tag_store.clean_options(bad)
     assert tag_store.clean_options([{"name": "Who", "type": "member", "required": 1, "description": "  a   b "}]) == \
         [{"name": "who", "type": "member", "required": True, "description": "a b"}]
+
+
+def test_options_are_outputs_on_the_tag_event_node(world):
+    """Owner, 2026-12-06: each option can be wired from the event node ("opt:<type>:<name>")."""
+    tag_store.set_tag(world.storage, world.guild.id, "promote", "Done.", world.mod.id, options=[
+        {"name": "who", "type": "member", "required": True}, {"name": "rank", "type": "role"}, {"name": "times", "type": "number"}])
+    world.save({"v": 2, "trigger": {"type": "tag_used", "options": {"tags": ["promote"]}},
+                "nodes": [{"id": "r", "type": "add_role", "options": {}}, {"id": "s", "type": "send_message", "options": {"channel": "70", "content": "x"}},
+                          {"id": "j", "type": "join", "options": {}}],
+                "links": [flow("trigger", "r"), {"from": "trigger", "port": "opt:member:who", "to": "r", "toPort": "@member"},
+                          {"from": "trigger", "port": "opt:role:rank", "to": "r", "toPort": "role"},
+                          flow("r", "s"), {"from": "trigger", "port": "opt:number:times", "to": "j", "toPort": "a"},
+                          {"from": "j", "port": "out", "to": "s", "toPort": "content"}]})
+    low = world.low
+    cog = tags_cog(world)
+    interaction, _ = command_use(world, "tag")
+    results = world.fire(lambda: cog.tag.callback(cog, interaction, "promote", member=world.mod, role=low, number=2.0))
+    assert results[0]["status"] == "ok", results
+    assert low in world.mod.roles and world.channel.sent == ["2"]  # the role went to the member in the option, not to sam
+
+
+def test_an_option_port_must_name_a_type():
+    from utils.automations import graph
+
+    assert graph.tag_option_port("opt:member:who") == {"port": "opt:member:who", "type": "member"}
+    assert graph.tag_option_port("opt:file:x") is None and graph.tag_option_port("opt:text:Bad Name") is None

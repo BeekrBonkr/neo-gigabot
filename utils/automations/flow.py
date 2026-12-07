@@ -170,6 +170,25 @@ class Run:
     def _event_output(self, port: str) -> Any:
         if port == "value":
             return self.event.values.get("signal.value", "")
+        if port.startswith("opt:"):  # one of the tag's options (graph.tag_option_port)
+            _, kind, name = port.split(":", 2)
+            raw = (self.event.facts.get("tag_options") or {}).get(name)
+            if raw is None:
+                return None
+            guild = self.event.objects.get("guild")
+            if kind in ("member", "channel", "role"):
+                getter = {"member": "get_member", "channel": "get_channel", "role": "get_role"}[kind]
+                found = getattr(guild, getter, None)
+                return found(int(raw)) if found is not None and str(raw).isdigit() else None
+            if kind == "number":
+                try:
+                    number = float(raw)
+                except ValueError:
+                    return None
+                return int(number) if number.is_integer() else number
+            if kind == "yes_no":
+                return str(raw).lower() == "true"
+            return str(raw)
         return self.event.objects.get(port)
 
     def options(self, node: dict[str, Any]) -> dict[str, Any]:

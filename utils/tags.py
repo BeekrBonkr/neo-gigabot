@@ -32,9 +32,11 @@ ADDED_COLUMNS = (("reply", "INTEGER NOT NULL DEFAULT 1"), ("options", "TEXT NOT 
 
 # Tag options (owner, 2026-12-06, "option A"): /tag has a fixed set of typed slots, and each tag's options fill
 # them in order by type. A tag can have as many options of a type as /tag has slots for it.
-OPTION_TYPES = {"text": "Text", "number": "Number", "member": "Member", "channel": "Channel", "role": "Role", "file": "File", "yes_no": "Yes or no"}
+OPTION_TYPES = {"text": "Text", "number": "Number", "member": "Member", "channel": "Channel", "role": "Role", "yes_no": "Yes or no"}
 SLOTS = {"text": ("text", "text2", "text3"), "number": ("number", "number2"), "member": ("member",), "channel": ("channel",),
-         "role": ("role",), "file": ("file",), "yes_no": ("yes_no",)}
+         "role": ("role",), "yes_no": ("yes_no",)}
+# What each option gives on the tag event node's wire (graph.py tag option ports "opt:<type>:<name>").
+OPTION_WIRE = {"text": "text", "number": "number", "member": "member", "channel": "channel", "role": "role", "yes_no": "boolean"}
 OPTION_NAME = re.compile(r"^[a-z0-9_-]{1,32}$")
 MAX_OPTION_DESCRIPTION = 100
 

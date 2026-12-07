@@ -77,7 +77,7 @@ CATALOG: dict[str, list[tuple[str, str, str]]] = {
             ("tag.uses", "How many times the tag was used", "12"),
             ("option.NAME", "One of the tag's options as the person filled it in (its name in place of NAME); members and channels link", "hello"),
             ("option.NAME.id", "The ID of a member, role or channel option", "123456789012345678"),
-            ("option.NAME.name", "The name of a member, role, channel or file option", "Sam")],
+            ("option.NAME.name", "The name of a member, role or channel option", "Sam")],
     "voice": [("voice.before", "The voice channel they left", "Lounge")],
     "track": [
         ("track.title", "The song's title", "lofi hip hop radio"),

@@ -1746,7 +1746,7 @@ class Automations(commands.Cog):
                 return False
             member = interaction.user if hasattr(interaction.user, "roles") else guild.get_member(interaction.user.id)
             event = build_event("tag_before", guild, member=member, channel=interaction.channel, extra_values=hooks.tag_values(tag))
-            event.facts["tag_name"] = str(tag.get("name") or "")
+            event.facts.update(hooks.tag_facts(tag))
             who = getattr(member, "display_name", None) or getattr(interaction.user, "name", "someone")
             event.summary = f"{who} used the tag {tag.get('name')}"
         except Exception:  # noqa: BLE001 - failing open

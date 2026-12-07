@@ -319,6 +319,18 @@ def outputs_of(node_type: str) -> list[dict[str, Any]]:
     return found
 
 
+TAG_OPTION_PORT = re.compile(r"^opt:(text|number|member|channel|role|yes_no):([a-z0-9_-]{1,32})$")
+
+
+def tag_option_port(port: str) -> dict[str, Any] | None:
+    """A tag event's output for one of the tag's options ("opt:<type>:<name>", owner 2026-12-06). The tag's
+    options can change, so the type rides in the port's name; an option that is gone gives nothing."""
+    from utils.tags import OPTION_WIRE
+
+    found = TAG_OPTION_PORT.match(port or "")
+    return {"port": port, "type": OPTION_WIRE[found.group(1)]} if found else None
+
+
 def can_carry(source: str, target: str) -> bool:
     if source == "flow" or target == "flow":
         return source == target
@@ -614,7 +626,8 @@ def check(rule: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         source, port, target, to_port = (str(raw.get(k, "")) for k in ("from", "port", "to", "toPort"))
         if types.get(source) is None or types.get(target) is None or source == target:
             continue
-        out = next((o for o in outputs_of(types[source]) if o["port"] == port), None)
+        out = next((o for o in outputs_of(types[source]) if o["port"] == port), None) or (tag_option_port(port) if source == EVENT_ID and
+                                                                                        str(trigger_type).startswith("tag_") else None)
         options = seen[target].get("options") if target in seen else None
         inp = next((i for i in inputs_of(types[target], options) if i["port"] == to_port), None)
         if out is None or inp is None:
