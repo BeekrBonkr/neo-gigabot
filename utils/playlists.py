@@ -6,10 +6,11 @@ from pathlib import Path
 from typing import Any
 
 from utils.numbers import is_digits
+from utils import tiers
 from utils.db import connect, load_json, write_transaction
 
-MAX_PLAYLISTS_PER_USER = 5
-MAX_SONGS_PER_PLAYLIST = 50
+MAX_PLAYLISTS_PER_USER = tiers.FREE["playlists"]
+MAX_SONGS_PER_PLAYLIST = tiers.FREE["songs"]
 MAX_SONGS_ADDED_PER_CALL = 10
 MAX_NAME_LENGTH = 20
 MAX_DESCRIPTION_LENGTH = 200

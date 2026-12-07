@@ -5,6 +5,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from utils import tags as store
+from utils import tiers
 from utils.automations import hooks
 from utils.automations.commands import option_context
 from utils.website import site_link
@@ -117,7 +118,7 @@ class Tags(commands.Cog):
         website = site_link(self.bot, "website", f"/app/{interaction.guild.id}/tags")
         if website:
             lines.append(f"\n🌐 Tags are easier to write and edit on the {website}.")
-        await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed(f"Tags ({len(found)}/{store.MAX_TAGS_PER_GUILD})", "\n".join(lines)), ephemeral=True)
+        await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed(f"Tags ({len(found)}/{tiers.limit('tags', interaction.guild.id)})", "\n".join(lines)), ephemeral=True)
 
     @tags.command(name="set", description="Create a tag, or replace the text of an existing one.")
     @app_commands.describe(name="Short name, like rules or faq.", content="What the bot posts for this tag.")

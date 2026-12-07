@@ -8,6 +8,7 @@ from discord.ext import commands
 
 from utils.numbers import is_digits
 from utils import rolemenus as store
+from utils import tiers
 from utils.checks import server_permissions
 from utils.modules import module_enabled
 
@@ -104,8 +105,9 @@ class RoleMenus(commands.Cog):
                 )
                 return
         try:
-            if store.count_menus(self.bot.storage_path, interaction.guild.id) >= store.MAX_MENUS_PER_GUILD:
-                raise store.RoleMenuError(f"This server already has {store.MAX_MENUS_PER_GUILD} role menus. Delete one with `/rolemenu delete`.")
+            used, cap = store.count_menus(self.bot.storage_path, interaction.guild.id), tiers.limit("role_menus", interaction.guild.id)
+            if used >= cap:
+                raise store.RoleMenuError(f"This server has {used} of {cap} role menus. Delete one with `/rolemenu delete`.")
             chosen = self._check_roles(interaction.guild, interaction.user, store.parse_role_ids(roles))
         except store.RoleMenuError as exc:
             await self.bot.embeds.error_interaction(interaction, "Role Menu Not Created", str(exc), ephemeral=True)

@@ -90,7 +90,7 @@ def test_forms_are_made_from_templates_and_listed_per_server(storage):
         forms.update_form(storage, GUILD, forms.create_form(storage, GUILD, MAKER)["id"], status=forms.OPEN)
     for _ in range(forms.MAX_FORMS_PER_GUILD - 3):
         forms.create_form(storage, GUILD, MAKER, title="More")
-    with pytest.raises(forms.FormError, match="up to 20 forms"):
+    with pytest.raises(forms.FormError, match=f"{forms.MAX_FORMS_PER_GUILD} of {forms.MAX_FORMS_PER_GUILD} forms"):
         forms.create_form(storage, GUILD, MAKER, title="One too many")
     appeal = forms.create_form(storage, GUILD, 0, title="Ban appeal", kind=forms.APPEAL)        # built-in ones do not count
     assert forms.list_forms(storage, GUILD)[0]["id"] == appeal["id"]

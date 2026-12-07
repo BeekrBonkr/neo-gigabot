@@ -78,7 +78,7 @@ def test_playlist_lifecycle_through_the_bridge(storage):
 
     listing, view = asyncio.run(run())
     assert [(p["display_name"], p["status"], p["song_count"], p["mine"]) for p in listing["own"]] == [("Car_Mix", "private", 2, True)]
-    assert listing["limits"]["playlists"] == 5 and listing["liked"] == []
+    assert listing["limits"]["playlists"] == store.MAX_PLAYLISTS_PER_USER and listing["liked"] == []
     assert sorted(s["title"] for s in view["playlist"]["songs"]) == ["three", "two"]
     assert view["playlist"]["description"] == "For the car" and view["playlist"]["owner_name"] == "me#0"
 
@@ -271,8 +271,9 @@ def test_importing_a_playlist_link_fills_up_to_the_cap(storage):
             failed = await _act(client, ME, action="import", name="big", url="https://youtube.com/bad")
             assert failed.status == 409 and "public playlist" in (await failed.json())["error"]
             done = await (await _act(client, ME, action="import", name="big", url="https://youtube.com/playlist?list=x")).json()
-            assert done["detail"] == "Imported 45 songs" and done["playlist"]["song_count"] == 50
-            assert asked[-1] == ("https://youtube.com/playlist?list=x", 45)  # only asks for what fits
+            room = store.MAX_SONGS_PER_PLAYLIST - 5
+            assert done["detail"] == f"Imported {room} songs" and done["playlist"]["song_count"] == store.MAX_SONGS_PER_PLAYLIST
+            assert asked[-1] == ("https://youtube.com/playlist?list=x", room)  # only asks for what fits
             assert (await _act(client, ME, action="import", name="big", url="https://youtube.com/playlist?list=x")).status == 409  # full
 
     asyncio.run(run())

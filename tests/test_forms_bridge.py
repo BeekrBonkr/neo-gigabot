@@ -135,7 +135,7 @@ def test_staff_build_a_form_and_members_answer_it(storage):
         assert status == 200 and made["form"]["status"] == "closed" and made["form"]["link"] == f"https://site.test/forms/{GUILD}/game-night"
         _, listed = await get("forms", user_id=STAFF)
         assert listed["staff"] and listed["can_manage"] and [f["kind"] for f in listed["forms"]] == ["appeal", "general"]
-        assert {t["key"] for t in listed["templates"]} == {k for k, t in forms.TEMPLATES.items() if not t.get("hidden")} and listed["limits"]["forms"] == 20
+        assert {t["key"] for t in listed["templates"]} == {k for k, t in forms.TEMPLATES.items() if not t.get("hidden")} and listed["limits"]["forms"] == forms.MAX_FORMS_PER_GUILD
         assert (await get("forms", user_id=ROBIN))[1] == {"staff": False, "can_manage": False, "forms": []}   # nothing open yet
         assert (await get(f"forms/{form_id}", user_id=ROBIN))[1]["can_respond"] is False
 

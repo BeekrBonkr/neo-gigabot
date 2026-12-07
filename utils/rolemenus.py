@@ -8,9 +8,10 @@ import re
 from pathlib import Path
 from typing import Any
 
+from utils import tiers
 from utils.db import connect, load_json
 
-MAX_MENUS_PER_GUILD = 25
+MAX_MENUS_PER_GUILD = tiers.FREE["role_menus"]
 MAX_ROLES_PER_MENU = 20
 STYLES = ("buttons", "dropdown")
 MODES = ("multiple", "single")

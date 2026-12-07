@@ -15,6 +15,7 @@ import discord
 from aiohttp import web
 
 from utils import forms
+from utils import tiers
 from utils.forms import FormError
 from utils.forms_service import CANT_WITHDRAW, NOT_AVAILABLE, FormsService
 from utils.numbers import is_digits
@@ -120,7 +121,7 @@ class FormsRoutes:
                 "templates": [{"key": key, "label": template["label"], "description": template["description"],
                                "questions": len(forms.questions(forms.clean_items(template["items"])))} for key, template in forms.TEMPLATES.items()
                               if not template.get("hidden")],  # the ticket template is reached through the Ticket form type
-                "limits": {"forms": forms.MAX_FORMS_PER_GUILD, "questions": forms.MAX_QUESTIONS, "responses": forms.MAX_RESPONSES_PER_FORM},
+                "limits": {"forms": tiers.limit("forms", guild.id), "questions": forms.MAX_QUESTIONS, "responses": forms.MAX_RESPONSES_PER_FORM},
             })
         member = guild.get_member(user_id)
         if member is None:
@@ -234,7 +235,7 @@ class FormsRoutes:
                 options, warnings = body.get("options"), []
                 if options is not None:
                     cleaned = forms.clean_options(options, form["options"])
-                    items = forms.clean_items(body["items"]) if body.get("items") is not None else form["items"]
+                    items = forms.clean_items(body["items"], allow=len(forms.questions(form["items"]))) if body.get("items") is not None else form["items"]
                     warnings = service.prepare_actions(guild, cleaned, member, items, form["options"]["actions"])
                     if form["kind"] == forms.APPEAL:  # a banned user is not in the server: nothing that needs them there
                         cleaned["actions"] = [entry for entry in cleaned["actions"] if entry["do"] in ("post", "summary", "dm")]

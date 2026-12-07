@@ -3,9 +3,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from utils import tiers
 from utils.db import connect, write_transaction
 
-MAX_MAPPINGS_PER_GUILD = 100
+MAX_MAPPINGS_PER_GUILD = tiers.FREE["reaction_roles"]
 
 CREATE_REACTION_ROLES_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS reaction_roles (
@@ -94,9 +95,10 @@ def add_mapping(
             count = connection.execute(
                 "SELECT COUNT(*) AS c FROM reaction_roles WHERE guild_id = ?", (int(guild_id),)
             ).fetchone()["c"]
-            if count >= MAX_MAPPINGS_PER_GUILD:
+            cap = tiers.limit("reaction_roles", guild_id)
+            if count >= cap:
                 raise ReactionRoleError(
-                    f"This server already has the maximum of {MAX_MAPPINGS_PER_GUILD} reaction-role mappings."
+                    f"This server has {count} of {cap} reaction roles. Delete one first."
                 )
 
         connection.execute(

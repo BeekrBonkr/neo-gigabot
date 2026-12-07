@@ -24,6 +24,6 @@ def test_names_text_and_the_per_server_cap_are_validated(storage):
             store.set_tag(storage, 1, name, content, 9)
     for n in range(store.MAX_TAGS_PER_GUILD):
         store.set_tag(storage, 1, f"t{n}", "x", 9)
-    with pytest.raises(store.TagError, match="already has"):
+    with pytest.raises(store.TagError, match=f"{store.MAX_TAGS_PER_GUILD} of {store.MAX_TAGS_PER_GUILD} tags"):
         store.set_tag(storage, 1, "one-more", "x", 9)
     assert store.set_tag(storage, 1, "t0", "edits still work at the cap", 9)[1] is False

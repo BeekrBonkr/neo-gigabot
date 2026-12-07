@@ -8,9 +8,10 @@ import re
 from pathlib import Path
 from typing import Any
 
+from utils import tiers
 from utils.db import connect
 
-MAX_TAGS_PER_GUILD = 50
+MAX_TAGS_PER_GUILD = tiers.FREE["tags"]
 MAX_NAME_LENGTH = 32
 MAX_CONTENT_LENGTH = 1800
 NAME_PATTERN = re.compile(r"^[a-z0-9_-]{1,%d}$" % MAX_NAME_LENGTH)
@@ -152,8 +153,9 @@ def set_tag(storage_path: Path, guild_id: int, name: str, content: str, author_i
             raise TagError("A tag needs some text, unless its reply is switched off.")
         if existing is None:
             count = connection.execute("SELECT COUNT(*) FROM tags WHERE guild_id = ?", (int(guild_id),)).fetchone()[0]
-            if count >= MAX_TAGS_PER_GUILD:
-                raise TagError(f"This server already has {MAX_TAGS_PER_GUILD} tags. Delete one first.")
+            cap = tiers.limit("tags", guild_id)
+            if count >= cap:
+                raise TagError(f"This server has {count} of {cap} tags. Delete one first.")
             connection.execute("INSERT INTO tags (guild_id, name, content, created_by, reply, options) VALUES (?, ?, ?, ?, ?, ?)",
                                (int(guild_id), key, content, int(author_id), int(replies), saved_options))
         else:

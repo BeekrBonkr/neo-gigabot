@@ -20,12 +20,13 @@ from pathlib import Path
 from typing import Any, Callable
 
 from utils import bans
+from utils import tiers
 from utils.db import connect, load_json, write_transaction
 
-MAX_FORMS_PER_GUILD = 20
-MAX_QUESTIONS = 30
+MAX_FORMS_PER_GUILD = tiers.FREE["forms"]
+MAX_QUESTIONS = tiers.FREE["questions"]
 MAX_ITEMS = MAX_QUESTIONS + 10  # questions and section headings together
-MAX_RESPONSES_PER_FORM = 5000
+MAX_RESPONSES_PER_FORM = tiers.FREE["responses"]
 MAX_TITLE, MAX_DESCRIPTION = 100, 1000
 MAX_QUESTION_TEXT, MAX_HELP_TEXT = 200, 300
 MAX_ANSWER, MAX_SHORT_ANSWER = 2000, 200
@@ -182,12 +183,16 @@ def _whole(value: Any, low: int, high: int, default: int = 0) -> int:
 
 # ---------- what goes into a form ----------
 
-def clean_items(value: Any) -> list[dict[str, Any]]:
+def clean_items(value: Any, allow: int = 0) -> list[dict[str, Any]]:
     """Check a form's questions and section headings and return them in their
     stored shape. Each keeps its ID, or gets one, so that answers already
-    given stay attached to their question when the form is edited."""
-    if not isinstance(value, list) or len(value) > MAX_ITEMS:
-        raise FormError(f"A form can have up to {MAX_QUESTIONS} questions.")
+    given stay attached to their question when the form is edited.
+
+    `allow` is how many questions the form had before an edit: a form made
+    when the limit was higher keeps its questions (it just can't add more)."""
+    most = max(MAX_QUESTIONS, int(allow or 0))
+    if not isinstance(value, list) or len(value) > most + (MAX_ITEMS - MAX_QUESTIONS):
+        raise FormError(f"A form can have up to {most} questions.")
     taken = {str(item.get("id")) for item in value if isinstance(item, dict) and re.fullmatch(r"q\d{1,4}", str(item.get("id") or ""))}
     counter = max([int(found[1:]) for found in taken] or [0])
     items: list[dict[str, Any]] = []
@@ -198,8 +203,8 @@ def clean_items(value: Any) -> list[dict[str, Any]]:
         except FormError as exc:
             exc.field = exc.field or f"item:{number - 1}"
             raise
-    if sum(1 for item in items if item["kind"] != SECTION) > MAX_QUESTIONS:
-        raise FormError(f"A form can have up to {MAX_QUESTIONS} questions.", f"item:{len(items) - 1}")
+    if sum(1 for item in items if item["kind"] != SECTION) > most:
+        raise FormError(f"A form can have up to {most} questions.", f"item:{len(items) - 1}")
     return items
 
 
@@ -567,8 +572,10 @@ def create_form(storage_path: Path, guild_id: int, created_by: int, *, title: st
     ensure_tables(storage_path)
     with write_transaction(storage_path) as connection:
         existing = connection.execute("SELECT slug, kind FROM forms WHERE guild_id = ?", (int(guild_id),)).fetchall()
-        if sum(1 for row in existing if row["kind"] == GENERAL) >= MAX_FORMS_PER_GUILD and kind == GENERAL:
-            raise FormError(f"A server can have up to {MAX_FORMS_PER_GUILD} forms. Delete one first.")
+        general = sum(1 for row in existing if row["kind"] == GENERAL)
+        cap = tiers.limit("forms", guild_id)
+        if general >= cap and kind == GENERAL:
+            raise FormError(f"This server has {general} of {cap} forms. Delete one first.")
         slug = _slug(title, {row["slug"] for row in existing})
         cursor = connection.execute(
             "INSERT INTO forms (guild_id, slug, kind, title, description, items, options, status, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -587,7 +594,7 @@ def update_form(storage_path: Path, guild_id: int, form_id: int, *, title: str |
         raise FormError("That form no longer exists.")
     if title is not None:
         title = title.strip()[:MAX_TITLE]
-    new_items = clean_items(items) if items is not None else form["items"]
+    new_items = clean_items(items, allow=len(questions(form["items"]))) if items is not None else form["items"]
     new_options = clean_options(options, form["options"]) if options is not None else form["options"]
     check_where(new_items, new_options)
     if status == OPEN and not questions(new_items):
@@ -703,8 +710,8 @@ def submit(storage_path: Path, form: dict[str, Any], user_id: int, user_name: st
                     raise FormError("This form is full.")
                 # the oldest responses that are not waiting on anyone make room
                 connection.execute(
-                    "DELETE FROM form_responses WHERE id IN (SELECT id FROM form_responses WHERE form_id = ? AND test = 0 AND status != 'pending' ORDER BY id LIMIT ?)",
-                    (form["id"], total - limit + 1),
+                    "DELETE FROM form_responses WHERE id IN (SELECT id FROM form_responses WHERE form_id = ? AND test = 0 AND status != 'pending' ORDER BY id LIMIT 1)",
+                    (form["id"],),  # one for one: a form kept from a higher limit stays its size
                 )
         cursor = connection.execute(
             "INSERT INTO form_responses (form_id, guild_id, user_id, user_name, answers, status, test, number) VALUES (?, ?, ?, ?, ?, ?, ?,"

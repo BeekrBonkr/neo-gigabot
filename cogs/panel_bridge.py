@@ -39,6 +39,7 @@ from discord.ext import commands
 
 from utils import bans as bot_bans
 from utils import ratelimits
+from utils import tiers
 from utils import content_filter
 from utils import bot_settings
 from utils import site_access
@@ -2285,8 +2286,9 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
                 raise BridgeError(400, "Choose a style, a mode and the roles to offer.")
             role_ids = list(dict.fromkeys(int(r) for r in raw_roles if is_digits(str(r))))
             try:
-                if role_menu_store.count_menus(self.storage, guild.id) >= role_menu_store.MAX_MENUS_PER_GUILD:
-                    raise role_menu_store.RoleMenuError(f"This server already has {role_menu_store.MAX_MENUS_PER_GUILD} role menus. Delete one first.")
+                used, cap = role_menu_store.count_menus(self.storage, guild.id), tiers.limit("role_menus", guild.id)
+                if used >= cap:
+                    raise role_menu_store.RoleMenuError(f"This server has {used} of {cap} role menus. Delete one first.")
                 roles = cog._check_roles(guild, admin, role_ids)
             except role_menu_store.RoleMenuError as exc:
                 raise BridgeError(400, str(exc).replace("`", "")) from exc
@@ -2675,7 +2677,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
                 "channels": channels,
                 "emojis": [self._rr_emoji_view(str(emoji)) for emoji in guild.emojis if emoji.available][:200],
                 "used": used,
-                "limit": reaction_role_store.MAX_MAPPINGS_PER_GUILD,
+                "limit": tiers.limit("reaction_roles", guild.id),
                 "max_pairs": self.RR_MAX_PAIRS,
                 "bot_can_manage_roles": bool(me.guild_permissions.manage_roles),
             }
@@ -2730,8 +2732,8 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             if problem:
                 raise BridgeError(403, problem)
         used = reaction_role_store.count_for_guild(self.storage, guild.id)
-        if used + len(pairs) > reaction_role_store.MAX_MAPPINGS_PER_GUILD:
-            raise BridgeError(409, f"This server can have {reaction_role_store.MAX_MAPPINGS_PER_GUILD} reaction roles; it has {used}.")
+        if used + len(pairs) > tiers.limit("reaction_roles", guild.id):
+            raise BridgeError(409, f"This server has {used} of {tiers.limit('reaction_roles', guild.id)} reaction roles.")
         channel = self._rr_channel(guild, body.get("channel_id"))
 
         embeds = getattr(self.bot, "embeds", None)

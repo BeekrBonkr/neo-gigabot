@@ -10,9 +10,10 @@ import json
 from pathlib import Path
 from typing import Any
 
+from utils import tiers
 from utils.db import connect
 
-MAX_ROWS_PER_GUILD = 5000
+MAX_ROWS_PER_GUILD = tiers.FREE["activity_rows"]
 PRUNE_EVERY = 100  # inserts between clean-ups
 
 CREATE_SQL = """

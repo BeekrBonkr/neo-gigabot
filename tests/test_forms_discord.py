@@ -78,7 +78,7 @@ def test_a_discord_form_is_split_into_pages_of_five(storage):
     _content, embed, view = form_message(cog.bot, form)
     assert embed.title == "📝 Quick one" and view.children[0].custom_id == f"gform:open:{form['id']}"
     assert forms_cog.BUTTON_ID.fullmatch(view.children[0].custom_id) and isinstance(OpenFormButton(5).item, discord.ui.Button)
-    with __import__("pytest").raises(forms.FormError, match="up to 25 questions"):
+    with __import__("pytest").raises(forms.FormError, match=f"up to {forms.MAX_QUESTIONS} questions"):
         forms.update_form(storage, guild.id, form["id"], items=[{"kind": "short", "text": f"q{n}"} for n in range(26)])
 
 
