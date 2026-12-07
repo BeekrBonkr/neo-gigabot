@@ -820,7 +820,8 @@ class Fun(commands.Cog):
         if gif is None:
             await self.bot.embeds.info_interaction(interaction, title, description)
             return
-        await self.bot.embeds.info_interaction(interaction, title, description, image_url=action_gifs.url_of(gif), footer="Via GIPHY")
+        embed = self.bot.embeds.info_embed(title, description, image_url=action_gifs.url_of(gif), footer="Via GIPHY")
+        await self.bot.embeds.respond(interaction, embed=embed)
 
     @app_commands.command(name="ping", description="Check the bot's gateway latency.")
     @app_commands.checks.cooldown(1, 5.0)

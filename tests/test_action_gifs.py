@@ -28,3 +28,32 @@ def test_a_pick_avoids_recent_repeats_and_links_to_giphy():
     assert all(picks[i] not in picks[max(0, i - window):i] for i in range(len(picks)))
     assert action_gifs.url_of(gifs[0]).startswith("https://media.giphy.com/media/")
     assert action_gifs.pick("no-such-action", 1) is None
+
+
+def test_an_action_command_sends_its_gif_in_the_embed():
+    """The GIF link once got dropped on the way to Discord (info_interaction ignores image_url); the embed must carry it."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from cogs.fun import Fun, SLAP_MESSAGES
+    from utils.embeds import EmbedManager
+
+    sent = []
+
+    class Response:
+        def is_done(self):
+            return False
+
+        async def send_message(self, **kwargs):
+            sent.append(kwargs)
+
+    async def allowed(interaction, name):
+        return True
+
+    bot = SimpleNamespace(storage_path=None, ensure_command_allowed=allowed)
+    bot.embeds = EmbedManager(None)
+    cog = Fun(bot)
+    interaction = SimpleNamespace(user=SimpleNamespace(id=1, mention="<@1>"), guild_id=5, guild=None, response=Response())
+    asyncio.run(cog._send_action_response(interaction, "slap", SimpleNamespace(id=2, mention="<@2>"), SLAP_MESSAGES, "Slap"))
+    embed = sent[0]["embed"]
+    assert embed.image.url.startswith("https://media.giphy.com/media/") and embed.footer.text == "Via GIPHY" and "<@2>" in embed.description
