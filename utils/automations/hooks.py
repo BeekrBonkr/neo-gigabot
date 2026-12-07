@@ -71,11 +71,73 @@ def case_recorded(bot: Any, guild: Any, target: Any, moderator: Any, action: str
           facts={"case_action": action})
 
 
-def form_submitted(bot: Any, guild: Any, form: dict[str, Any], user_id: int) -> None:
+ANSWER_WIRE = {"short": "text", "paragraph": "text", "choice": "text", "dropdown": "text", "checkboxes": "text", "date": "text",
+               "number": "number", "scale": "number", "member": "member", "role": "role", "channel": "channel"}
+
+
+def form_context(form: dict[str, Any], answers: list[dict[str, Any]] | None = None,
+                 response: dict[str, Any] | None = None) -> tuple[dict[str, str], dict[str, Any]]:
+    """(values, facts) of a form event (owner, 2026-12-07): the form, the response, and each answer as
+    {answer.q3} (plus .id and .name for members, roles and channels) and as the event node's outputs."""
+    values = {"form.title": _plain(form.get("title")), "form.id": str(form.get("id"))}
+    facts: dict[str, Any] = {"form_title": str(form.get("title") or ""), "form_id": form.get("id"), "form_answers": {}}
+    for entry in answers or []:
+        qid = str(entry.get("id") or "")
+        if not qid:
+            continue
+        kind, shown, raw = entry.get("kind"), str(entry.get("answer") or ""), entry.get("value")
+        if kind in ("member", "channel") and raw:
+            values[f"answer.{qid}"] = f"<@{raw}>" if kind == "member" else f"<#{raw}>"
+        else:
+            values[f"answer.{qid}"] = _plain(shown)
+        if kind in ("member", "role", "channel"):
+            values[f"answer.{qid}.id"], values[f"answer.{qid}.name"] = str(raw or ""), _plain(shown)
+        facts["form_answers"][qid] = raw if raw not in (None, "", []) else None
+    if response is not None:
+        hidden = form.get("options", {}).get("anonymous")
+        facts["response_id"] = response.get("id")
+        values.update({"response.number": str(response.get("number") or ""), "response.status": str(response.get("status") or ""),
+                       "response.note": _plain(response.get("decision_note") or ""),
+                       "response.decided_by": f"<@{response['decided_by']}>" if response.get("decided_by") else "",
+                       "response.from": "Someone" if hidden else _plain(response.get("user_name") or "")})
+    return values, facts
+
+
+def _form_member(guild: Any, form: dict[str, Any], user_id: Any) -> Any:
+    return None if form.get("options", {}).get("anonymous") else guild.get_member(int(user_id))
+
+
+def form_submitted(bot: Any, guild: Any, form: dict[str, Any], user_id: int, response: dict[str, Any] | None = None) -> None:
     usage_counts.bump(getattr(bot, "storage_path", None), getattr(guild, "id", None), "forms", f"submitted_{form.get('kind') or 'form'}")
-    member = None if form.get("options", {}).get("anonymous") else guild.get_member(int(user_id))
-    _send(bot, "form_submitted", guild, member=member, values={"form.title": _plain(form.get("title")), "form.id": str(form.get("id"))},
-          facts={"form_title": str(form.get("title") or ""), "form_id": form.get("id")})
+    values, facts = form_context(form, (response or {}).get("answers"), response)
+    _send(bot, "form_submitted", guild, member=_form_member(guild, form, user_id), values=values, facts=facts)
+
+
+def form_decided(bot: Any, guild: Any, form: dict[str, Any], response: dict[str, Any], approved: bool) -> None:
+    values, facts = form_context(form, response.get("answers"), response)
+    facts["form_outcome"] = "approved" if approved else "denied"
+    values["response.outcome"] = facts["form_outcome"]
+    _send(bot, "form_decided", guild, member=_form_member(guild, form, response["user_id"]), values=values, facts=facts)
+
+
+TICKET_STATES = {"solved": "solved", "closed": "closed", "staff": "waiting_staff", "them": "waiting_member"}  # forms.py ticket states
+
+
+def form_ticket(bot: Any, guild: Any, form: dict[str, Any], response: dict[str, Any], state: str, channel: Any = None, by: Any = None,
+                reason: str = "") -> None:
+    """A form's ticket was solved, closed, or now waits on the staff or the member (forms.py ticket states)."""
+    values, facts = form_context(form, None, response)
+    facts["form_state"] = TICKET_STATES.get(state, state)
+    values.update({"ticket.state": facts["form_state"].replace("_", " "), "ticket.by": _plain(getattr(by, "display_name", None) or ""),
+                   "ticket.reason": _plain(reason), "ticket.number": str(response.get("number") or response.get("id") or "")})
+    _send(bot, "form_ticket", guild, member=_form_member(guild, form, response["user_id"]), channel=channel, values=values, facts=facts)
+
+
+def form_open_changed(bot: Any, guild: Any, form: dict[str, Any], opened: bool, why: str = "") -> None:
+    values, facts = form_context(form)
+    facts["form_state"] = "opened" if opened else "closed"
+    values.update({"form.state": facts["form_state"], "form.why": _plain(why)})
+    _send(bot, "form_open_changed", guild, values=values, facts=facts)
 
 
 def refused(interaction: Any, kind: str, text: str = "") -> None:

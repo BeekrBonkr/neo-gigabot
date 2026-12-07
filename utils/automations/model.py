@@ -91,7 +91,7 @@ def field(key: str, label: str, kind: str, *, required: bool = False, default: A
     """One input of a trigger, condition or step. Kinds: text, template (text
     with {variables}), number, bool, choice, channel, channels, role, roles,
     emoji, duration (seconds), timezone, decimal (any number, for operators),
-    tag and tags (a server's tag names)."""
+    tag and tags (a server's tag names), form (a form's number)."""
     return {"key": key, "label": label, "kind": kind, "required": required, "default": default, **extra}
 
 
@@ -155,9 +155,27 @@ TRIGGERS: dict[str, dict[str, Any]] = {
     "case_recorded": {"label": "A moderator acts on a member", "group": "Bot features", "provides": ["member", "case"],
                       "fields": [field("action", "Only this action", "choice", default="any", choices=["any", "warn", "mute", "kick", "ban", "unban"],
                                        help="Warnings, timeouts, kicks and bans from commands, automod and the warning limits. Actions the bot or an automation takes don't count unless \"Also run for messages and changes made by bots\" is on.")]},
-    "form_submitted": {"label": "Someone sends a form", "group": "Bot features", "provides": ["member", "form"],
-                       "fields": [field("form", "Only this form (its title, optional)", "text", max=100,
-                                        help="For anonymous forms there is no member, so member steps are skipped.")]},
+    # Forms (owner, 2026-12-07): the answers are outputs on these events ("ans:<type>:<question>", graph.event_port).
+    "form_submitted": {"label": "Someone sends a form", "group": "Forms", "provides": ["member", "form", "response"],
+                       "fields": [field("form", "Only this form", "form",
+                                        help="Pick a form to wire its answers. For anonymous forms there is no member, so member steps are skipped.")]},
+    "form_before": {"label": "Someone is about to send a form", "group": "Forms", "provides": ["member", "form", "block"],
+                    "fields": [field("form", "Only this form", "form", help="Use Block it to refuse the answers, with your own message.")]},
+    "form_decided": {"label": "A form response is approved or denied", "group": "Forms", "provides": ["member", "form", "response"],
+                     "fields": [field("form", "Only this form", "form"),
+                                field("outcome", "When it is", "choice", default="any", choices=["any", "approved", "denied"],
+                                      choice_labels={"any": "Approved or denied", "approved": "Approved", "denied": "Denied"})]},
+    "form_ticket": {"label": "A form's ticket changes", "group": "Forms", "provides": ["member", "channel", "form", "response", "ticket"],
+                    "fields": [field("form", "Only this form", "form"),
+                               field("state", "When it is", "choice", default="any", choices=["any", "solved", "closed", "waiting_staff", "waiting_member"],
+                                     choice_labels={"any": "Any change", "solved": "Marked solved", "closed": "Closed",
+                                                    "waiting_staff": "Waiting on the staff", "waiting_member": "Waiting on the member"},
+                                     help="A closed ticket's channel is gone, so channel steps are skipped for it.")]},
+    "form_open_changed": {"label": "A form opens or closes", "group": "Forms", "provides": ["form", "formstate"],
+                          "fields": [field("form", "Only this form", "form"),
+                                     field("state", "When it", "choice", default="any", choices=["any", "opened", "closed"],
+                                           choice_labels={"any": "Opens or closes", "opened": "Opens", "closed": "Closes"},
+                                           help="By hand, on its schedule, or when it fills up. Checked once a minute.")]},
     "suggestion_posted": {"label": "Someone posts a suggestion", "group": "Bot features", "provides": ["member", "channel", "suggestion"], "fields": []},
     "button_pressed": {
         "label": "Someone presses a button", "group": "Manual", "provides": ["member", "channel"],
@@ -503,7 +521,26 @@ STEPS: dict[str, dict[str, Any]] = {
     "run_tag": {"label": "Run a tag", "group": "Tags", "bot": ["send_messages"], "editor": [],
                 "fields": [field("tag", "Tag", "tag", required=True),
                            field("channel", "Channel", "channel", help="Leave empty for the channel it happened in.")]},
-    "block_command": {"label": "Block the command or tag", "group": "Commands", "needs": "block", "bot": [], "editor": [],
+    "decide_response": {"label": "Approve or deny the response", "group": "Forms", "needs": "response", "bot": [], "editor": ["manage_guild"],
+                        "help": "Only for forms that review responses. The form's own approve or deny actions and its message to the person run too.",
+                        "fields": [field("decision", "Decision", "choice", default="approve", choices=["approve", "deny"],
+                                         choice_labels={"approve": "Approve", "deny": "Deny"}),
+                                   field("note", "Note to the person (optional)", "template", max=500)]},
+    "set_form_open": {"label": "Open or close a form", "group": "Forms", "bot": [], "editor": ["manage_guild"],
+                      "fields": [field("form", "Form", "form", required=True),
+                                 field("state", "Make it", "choice", default="open", choices=["open", "closed"],
+                                       choice_labels={"open": "Open", "closed": "Closed"})]},
+    "post_form_button": {"label": "Post a form's button", "group": "Forms", "bot": ["send_messages", "embed_links"], "editor": [],
+                         "help": "Posts the form's message and button, as set on its page.",
+                         "fields": [field("form", "Form", "form", required=True),
+                                    field("channel", "Channel", "channel", help="Leave empty for the channel it happened in.")]},
+    "post_answers": {"label": "Post the answers", "group": "Forms", "needs": "response", "bot": ["send_messages", "embed_links"], "editor": [],
+                     "help": "The whole response as an embed, one field a question.",
+                     "fields": [field("where", "Send to", "choice", default="channel", choices=["channel", "dm"],
+                                      choice_labels={"channel": "A channel", "dm": "The member's DMs"}),
+                                field("channel", "Channel", "channel", help="Leave empty for the channel it happened in."),
+                                field("text", "Text above the answers (optional)", "template", max=1000)]},
+    "block_command": {"label": "Block it", "group": "Commands", "needs": "block", "bot": [], "editor": [],
                       "fields": [field("message", "What the person sees (only them)", "template", max=500, default="You can't use this command right now.",
                                        help="Leave empty to block without a message. The rest of this automation stops here.")]},
 }
@@ -533,12 +570,20 @@ _NODE_HELP = {
     "voice_move": "Runs when a member moves from one voice channel to another; voice.before is the one they left. Gives: member, channel, voice.",
     "channel_created": "Runs when a channel is created in the server. Gives: channel.",
     "button_pressed": "Posts a button with the text you set and runs each time someone presses it. Gives: member, channel.",
-    "form_submitted": "Runs when someone sends one of the server's forms, optionally only one form. Gives: member, form.",
+    "form_submitted": "Runs when someone sends one of the server's forms, optionally only one form. Gives: member, form, the response, and each answer as an output once a form is picked.",
     "suggestion_posted": "Runs when someone posts a suggestion with the Suggestions module. Gives: member, channel, suggestion.",
     "case_recorded": "Runs when a moderator warns, mutes, kicks, bans or unbans someone through the bot. Gives: member, case.",
     "command_before": "Runs just before a command runs, so your blocks can still block it. Gives: member, channel, command.",
     "command_used": "Runs after a command was used, optionally only when it worked, failed or was refused. Gives: member, channel, command.",
     "tag_before": "Runs just before a tag posts, so your blocks can still block it. Gives: member, channel, tag.",
+    "form_before": "Runs just before someone's answers to a form are taken, so your blocks can still refuse them with Block it. Gives: member, form, the answers.",
+    "form_decided": "Runs when staff (or an automation) approve or deny a form response. Gives: member, form, the response and its answers.",
+    "form_ticket": "Runs when a form's ticket is marked solved, closed, or waits on the staff or the member. Gives: member, the ticket channel, form, response.",
+    "form_open_changed": "Runs when a form opens or closes: by hand, on its schedule, or when it fills up. Gives: form.",
+    "decide_response": "Approves or denies the response this event is about, like staff would on the website. The form has to review responses.",
+    "set_form_open": "Opens or closes one of the server's forms.",
+    "post_form_button": "Posts a form's message with its button in a channel, as set on the form's page.",
+    "post_answers": "Posts the response's answers as an embed in a channel, or sends them to the member in a DM.",
     "tag_used": "Runs after someone used a tag. Gives: member, channel, tag, and the tag's reply as the message.",
     "schedule": "Runs on the schedule you set, in the time zone you pick; there is no member or channel, so pick where to post. Gives: nothing.",
     "signal_received": "Runs when another automation fires a signal with this name. Gives: signal, and the member and channel it was fired with.",
@@ -613,7 +658,7 @@ for _key, _text in _NODE_HELP.items():
         _spec["help"] = _text
 
 BEFORE_STEPS = ("block_command", "if", "stop", "set_variable", "change_variable")
-DECIDING_TRIGGERS = ("command_before", "tag_before")  # run at once, and may block what is about to happen
+DECIDING_TRIGGERS = ("command_before", "tag_before", "form_before")  # run at once, and may block what is about to happen
 # Automations marked limit_exempt (only the ones the /autorole migration made,
 # owner decision 2026-12-02) skip the rate limits when one of these triggers
 # starts them directly. The bot can't cause these, so such a run can't loop;
@@ -720,6 +765,11 @@ def _clean_value(spec: dict[str, Any], raw: Any, where: str) -> Any:
         if kind == "tag":
             return names[0]
         return names
+    if kind == "form":
+        text = " ".join(str(raw).split())  # a form's number; older automations hold its title
+        if len(text) > 100:
+            raise RuleError(f"{label}: choose a form.", where=where)
+        return text
     if kind == "automation":
         text = str(raw).strip()
         if not is_digits(text):
@@ -981,7 +1031,8 @@ SCRATCH_LABELS: dict[str, str] = {
     "voice_move": "When a member moves voice channel", "case_recorded": "When a moderator acts on a member",
     "form_submitted": "When a form is sent", "suggestion_posted": "When a suggestion is posted", "button_pressed": "When a button is pressed",
     "signal_received": "When I receive a broadcast", "command_before": "When a command is about to run", "command_used": "When a command is used",
-    "tag_before": "When a tag is about to run", "tag_used": "When a tag is used",
+    "tag_before": "When a tag is about to run", "tag_used": "When a tag is used", "form_before": "When a form is about to be sent",
+    "form_decided": "When a response is decided", "form_ticket": "When a form ticket changes", "form_open_changed": "When a form opens or closes",
     "member_banned": "When a member is banned", "member_unbanned": "When a member is unbanned",
     "timeout_started": "When a member is timed out", "timeout_ended": "When a member's timeout is lifted",
     "thread_created": "When a thread is created", "channel_created": "When a channel is created", "channel_deleted": "When a channel is deleted",
@@ -1004,7 +1055,8 @@ SCRATCH_LABELS: dict[str, str] = {
     "set_topic": "Set topic to", "send_to_log": "Post in log channel", "timeout_member": "Timeout member for", "kick_member": "Kick member",
     "if": "If then / else", "wait": "Wait", "wait_until": "Wait until", "run_automation": "Call automation", "fire_signal": "Broadcast",
     "set_variable": "Set variable to", "change_variable": "Change variable by", "stop": "Stop", "cooldown": "Cooldown", "run_command": "Run command",
-    "block_command": "Block it", "run_tag": "Run tag",
+    "block_command": "Block it", "run_tag": "Run tag", "decide_response": "Approve / deny response", "set_form_open": "Open / close form",
+    "post_form_button": "Post form button", "post_answers": "Post answers",
     "music_join": "Join voice channel", "music_play": "Play music", "music_control": "Control music", "music_volume": "Set music volume to",
     "music_loop": "Set music loop to", "music_autoplay": "Set music autoplay to", "music_leave": "Leave voice channel",
 }

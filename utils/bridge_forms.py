@@ -61,6 +61,8 @@ class FormsRoutes:
             "waiting": form.get("waiting", 0), "review": form["options"]["review"], "anonymous": form["options"]["anonymous"],
             "audience": form["options"]["audience"], "link": self.forms_service.link(form), "updated_at": form["updated_at"],
             "answered_in": form["options"].get("answered_in", forms.WEBSITE),
+            # for the automation editor's form events: each answer is an output (owner, 2026-12-07)
+            "question_list": [{"id": q["id"], "kind": q["kind"], "text": forms.plain(q["text"])[:100]} for q in forms.questions(form["items"])],
         }
 
     def _for_answering(self, form: dict[str, Any]) -> dict[str, Any]:

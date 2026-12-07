@@ -170,9 +170,11 @@ class Run:
     def _event_output(self, port: str) -> Any:
         if port == "value":
             return self.event.values.get("signal.value", "")
-        if port.startswith("opt:"):  # one of the tag's options (graph.tag_option_port)
+        if port.startswith(("opt:", "ans:")):  # a tag's option (graph.tag_option_port) or a form's answer (graph.answer_port)
             _, kind, name = port.split(":", 2)
-            raw = (self.event.facts.get("tag_options") or {}).get(name)
+            raw = (self.event.facts.get("tag_options" if port.startswith("opt:") else "form_answers") or {}).get(name)
+            if isinstance(raw, list):
+                raw = ", ".join(str(v) for v in raw)  # checkboxes
             if raw is None:
                 return None
             guild = self.event.objects.get("guild")
@@ -274,6 +276,11 @@ class Run:
         if spec.get("finds"):
             return self.engine.find(spec["finds"], as_text(options.get("query")), self.event)
         needs = spec.get("needs")
+        if spec.get("reads") in ("form", "form_member"):  # forms info: which form is a field (owner, 2026-12-07)
+            member = None
+            if needs == "member":
+                member = self.input(node["id"], graph.TARGETS["member"][0]) if self.wired(node["id"], graph.TARGETS["member"][0]) else self.event.objects.get("member")
+            return self.engine.form_info(spec["reads"], str(options.get("form") or ""), member, self.event)
         if needs is None:
             target = self.event.objects.get("guild")
         elif self.wired(node["id"], graph.TARGETS[needs][0]):

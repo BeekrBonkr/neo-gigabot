@@ -96,6 +96,14 @@ def _in_places(wanted: list[str], facts: dict[str, Any]) -> bool:
     return bool(places & set(wanted))
 
 
+def form_matches(picked: str, facts: dict[str, Any]) -> bool:
+    """The "Only this form" field: a form's number, or (older automations) its title."""
+    picked = picked.strip()
+    if picked.isdigit():
+        return picked == str(facts.get("form_id") or "")
+    return picked.lower() == str(facts.get("form_title", "")).strip().lower()
+
+
 def trigger_matches(rule: dict[str, Any], event: Event) -> bool:
     trigger = rule.get("trigger", {})
     if trigger.get("type") != event.type:
@@ -118,7 +126,11 @@ def trigger_matches(rule: dict[str, Any], event: Event) -> bool:
         return False
     if options.get("action") not in (None, "", "any") and options["action"] != facts.get("case_action"):
         return False
-    if options.get("form") and options["form"].strip().lower() != str(facts.get("form_title", "")).strip().lower():
+    if options.get("form") and not form_matches(str(options["form"]), facts):
+        return False
+    if event.type == "form_decided" and options.get("outcome") not in (None, "", "any") and options["outcome"] != facts.get("form_outcome"):
+        return False
+    if event.type in ("form_ticket", "form_open_changed") and options.get("state") not in (None, "", "any") and options["state"] != facts.get("form_state"):
         return False
     if options.get("tags") and str(facts.get("tag_name", "")) not in options["tags"]:
         return False
@@ -763,6 +775,10 @@ class Engine:
         if extra is not None and value is not None:
             found.update(extra(kind, value, event) or {})
         return found
+
+    def form_info(self, kind: str, form: str, member: Any, event: Event) -> dict[str, Any]:
+        reader = getattr(self.executor, "form_info", None)
+        return (reader(kind, form, member, event) if reader is not None else None) or {}
 
     def find(self, kind: str, query: str, event: Event) -> Any:
         finder = getattr(self.executor, "find", None)

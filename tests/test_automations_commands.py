@@ -253,7 +253,7 @@ def test_before_automations_only_hold_quick_steps_and_only_they_can_block():
                  {"type": "fire_signal", "options": {"signal": "x"}}, {"type": "dm_member", "options": {"content": "x"}}):
         with pytest.raises(model.RuleError, match="only a moment"):
             model.validate_rule(before_rule(steps=[slow, {"type": "block_command", "options": {}}]))
-    with pytest.raises(model.RuleError, match="Only a \"A command is about to run\""):
+    with pytest.raises(model.RuleError, match="Only an \"about to\" event"):
         model.validate_rule({"trigger": {"type": "command_used"}, "steps": [{"type": "block_command", "options": {}}]})
     for never in ("automation", "automation toggle", "settings", "help", "lockdown off"):
         with pytest.raises(model.RuleError, match="never be blocked"):

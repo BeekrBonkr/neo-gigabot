@@ -32,10 +32,10 @@ CATALOGS = {"events": model.TRIGGERS, "conditions": model.CONDITIONS, "actions":
 
 # ---------- example options from a type's fields ----------
 
-EXAMPLES = {"tag": "rules", "tags": ["rules"], "channel": "70", "channels": ["70"], "role": "1", "roles": ["1"], "text": "hello", "template": "Hi {member.name}",
+EXAMPLES = {"tag": "rules", "tags": ["rules"], "form": "4", "channel": "70", "channels": ["70"], "role": "1", "roles": ["1"], "text": "hello", "template": "Hi {member.name}",
             "emoji": "👍", "name": "count", "timezone": "UTC", "duration": 60, "integer": 1, "number": 1, "decimal": 1}
 # a few fields need one particular kind of value
-SPECIAL = {("wait_until", "at"): "09:00", ("move_voice", "channel"): "80", ("weekday", "days"): ["mon"], ("time_between", "end"): 23,
+SPECIAL = {("post_answers", "where"): "dm", ("wait_until", "at"): "09:00", ("move_voice", "channel"): "80", ("weekday", "days"): ["mon"], ("time_between", "end"): 23,
            ("music_volume", "percent"): 50, ("chance", "percent"): 50, ("run_command", "command"): "warn", ("music_play", "query"): "lofi",
            ("run_automation", "automation"): "Other", ("button_pressed", "label"): "Press",
            **{(t, "content"): "Hi {member.name}" for t in ("send_message", "reply", "dm_member")}}
@@ -73,7 +73,7 @@ def graph_with(kind, node_type):
         return {"v": 2, "trigger": trigger, "nodes": [send()], "links": [flow("trigger", "s")]}
     spec = CATALOGS[kind][node_type]
     trigger_type = ("command_used" if node_type == "command_option" else "command_before" if node_type == "block_command"
-                    else "role_added" if spec.get("needs") == "role" else "message_sent")
+                    else "role_added" if spec.get("needs") == "role" else "form_submitted" if spec.get("needs") == "response" else "message_sent")
     node = {"id": "n", "type": node_type, "options": example_options(node_type, spec)}
     if node_type == "run_command":
         node["args"] = {"user": "{member}", "reason": "Too loud"}

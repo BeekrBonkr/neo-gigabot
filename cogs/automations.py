@@ -181,6 +181,8 @@ def sample_event(automation: dict[str, Any], guild: Any, member: Any, channel: A
         tag = found or {"name": picked or "rules", "content": "Read the rules first.", "uses": 0}
         event.values.update(hooks.tag_values(tag))
         event.facts["tag_name"] = tag["name"]
+    if trigger["type"].startswith("form_"):
+        event.values.update(sample_form_values(trigger, guild, member, storage_path, event))
     if trigger["type"].startswith("command_"):
         facts, values = command_catalog.sample_context(trigger["options"].get("command") or "", trigger["options"].get("result"),
                                                        before=trigger["type"] == "command_before")
@@ -190,6 +192,36 @@ def sample_event(automation: dict[str, Any], guild: Any, member: Any, channel: A
     event.summary = f"Test by {getattr(member, 'display_name', member)}"
     return event
 
+
+def sample_form_values(trigger: dict[str, Any], guild: Any, member: Any, storage_path: Any, event: Event) -> dict[str, str]:
+    """A test run of a form event: the picked form (or the server's first) and made-up answers.
+    The response is never a real one, so Approve / deny and Post the answers only say what they would do."""
+    from utils import forms as form_store
+
+    picked = str(trigger["options"].get("form") or "").strip()
+    form = None
+    if storage_path is not None:
+        listed = form_store.list_forms(storage_path, guild.id)
+        form = next((f for f in listed if (str(f["id"]) == picked if picked.isdigit() else f["title"].strip().lower() == picked.lower())), None) \
+            if picked else next(iter(listed), None)
+    form = form or {"id": 0, "title": picked or "Staff application", "items": [], "options": {}}
+    samples = {"number": 5, "scale": 3, "date": "2026-12-24", "member": getattr(member, "id", ""), "role": getattr(getattr(member, "top_role", None), "id", ""),
+               "channel": getattr(event.objects.get("channel"), "id", "")}
+    answers = []
+    for item in form_store.questions(form.get("items") or []):
+        value = samples.get(item["kind"], (item.get("options") or ["An answer"])[0])
+        shown = getattr(member, "display_name", "") if item["kind"] == "member" else str(value)
+        answers.append({"id": item["id"], "kind": item["kind"], "question": item["text"], "answer": shown, "value": value})
+    response = {"id": 0, "number": 1, "status": "pending", "user_id": getattr(member, "id", 0), "user_name": getattr(member, "display_name", "")}
+    values, facts = hooks.form_context(form, answers, response if trigger["type"] != "form_before" else None)
+    facts.pop("response_id", None)  # a made-up response: nothing may decide or post it
+    facts["form_outcome"], facts["form_state"] = "approved", {"form_ticket": "solved", "form_open_changed": "opened"}.get(trigger["type"], "")
+    event.facts.update(facts)
+    values.update({"response.outcome": "approved", "ticket.state": "solved", "form.state": "opened"})
+    return values
+
+
+FORM_STEPS = ("decide_response", "set_form_open", "post_form_button", "post_answers")
 
 BUTTON_STYLES = {"primary": discord.ButtonStyle.primary, "secondary": discord.ButtonStyle.secondary,
                  "success": discord.ButtonStyle.success, "danger": discord.ButtonStyle.danger}
@@ -560,6 +592,14 @@ class DiscordExecutor:
             return f"Would post in {channel_name()}: {message_text()}"
         if kind == "run_tag":
             return f"Would run the tag {options['tag']} in {channel_name()}"
+        if kind == "decide_response":
+            return f"Would {'approve' if options.get('decision', 'approve') == 'approve' else 'deny'} the response"
+        if kind == "set_form_open":
+            return f"Would {'open' if options.get('state', 'open') == 'open' else 'close'} a form"
+        if kind == "post_form_button":
+            return f"Would post a form's button in {channel_name()}"
+        if kind == "post_answers":
+            return f"Would send {who} the answers" if options.get("where") == "dm" else f"Would post the answers in {channel_name()}"
         if kind == "reply":
             return f"Would reply: {message_text()}"
         if kind == "dm_member":
@@ -934,6 +974,92 @@ class DiscordExecutor:
         event.values["deleted.name"] = name
         return f"Deleted the category {name} (its channels stay)" if is_category else f"Deleted #{name}"
 
+    # ---------- forms (owner, 2026-12-07) ----------
+
+    def _form_named(self, guild: Any, picked: str) -> dict[str, Any] | None:
+        """A form of the server by its number, or (older automations) its title."""
+        from utils import forms as form_store
+
+        picked = str(picked or "").strip()
+        if picked.isdigit():
+            return form_store.get_form(self.bot.storage_path, guild.id, int(picked))
+        return next((f for f in form_store.list_forms(self.bot.storage_path, guild.id) if f["title"].strip().lower() == picked.lower()), None)
+
+    def form_info(self, kind: str, picked: str, member: Any, event: Event) -> dict[str, Any]:
+        """The Form and Form history info nodes."""
+        from utils import forms as form_store
+        from utils.forms_service import FormsService
+
+        guild = event.objects.get("guild") or self.bot.get_guild(event.guild_id)
+        form = self._form_named(guild, picked) if guild is not None else None
+        if form is None:
+            return {}
+        if kind == "form":
+            listed = next((f for f in form_store.list_forms(self.bot.storage_path, guild.id) if f["id"] == form["id"]), form)
+            total = form_store.count_responses(self.bot.storage_path, form["id"])
+            return {"open": form_store.is_open(form, total)[0], "title": form["title"], "responses": float(total),
+                    "waiting": float(listed.get("waiting") or 0), "link": FormsService(self.bot).link(form)}
+        if member is None or form["options"].get("anonymous"):
+            return {"sent": False, "count": 0.0, "last_status": "", "last_number": 0.0}
+        mine = [r for r in form_store.responses_of(self.bot.storage_path, form["id"], int(member.id)) if not r.get("test")]
+        last = max(mine, key=lambda r: r["id"]) if mine else None
+        return {"sent": bool(mine), "count": float(len(mine)), "last_status": last["status"] if last else "",
+                "last_number": float(last.get("number") or 0) if last else 0.0}
+
+    async def _form_step(self, kind: str, options: dict[str, Any], step: dict[str, Any], event: Event, guild: Any, member: Any, text: Any) -> str:
+        from utils import forms as form_store
+        from utils.forms_service import FormError, FormsService
+
+        service = FormsService(self.bot)
+        if kind in ("decide_response", "post_answers"):
+            response = form_store.get_response(self.bot.storage_path, guild.id, int(event.facts.get("response_id") or 0))
+            form = form_store.get_form(self.bot.storage_path, guild.id, int(response["form_id"])) if response else None
+            if response is None or form is None:
+                raise StepError("That response no longer exists.")
+            if kind == "decide_response":
+                approve = options.get("decision", "approve") == "approve"
+                if response["status"] != form_store.PENDING:
+                    raise StepError("That response isn't waiting for a decision (the form may not review responses, or it was already decided).")
+                try:
+                    await service.decide(guild, form, response["id"], approve, guild.me, text(options.get("note") or "")[:500])
+                except FormError as exc:
+                    raise StepError(str(exc)) from None
+                return f"{'Approved' if approve else 'Denied'} response #{response.get('number') or response['id']} to {form['title']}"
+            embed = service.summary_embed(guild, form, response, {"text": text(options.get("text") or "")})
+            if options.get("where") == "dm":
+                if member is None:
+                    raise StepError("There's no member to send the answers to (an anonymous form, or they left).")
+                try:
+                    sent = await member.send(embed=embed)
+                except discord.HTTPException:
+                    raise StepError(f"{member.display_name} doesn't accept DMs from the bot.") from None
+                event.objects["sent"] = sent
+                return f"Sent {member.display_name} their answers"
+            channel = self._channel(step, event)
+            sent = await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+            event.objects["sent"] = sent
+            return f"Posted the answers in #{getattr(channel, 'name', channel.id)}"
+        form = self._form_named(guild, options.get("form"))
+        if form is None:
+            raise StepError("That form no longer exists.")
+        if kind == "set_form_open":
+            status = form_store.OPEN if options.get("state", "open") == "open" else form_store.CLOSED
+            try:
+                form_store.update_form(self.bot.storage_path, guild.id, form["id"], status=status)
+            except FormError as exc:
+                raise StepError(str(exc)) from None
+            return f"{'Opened' if status == form_store.OPEN else 'Closed'} the form {form['title']}"
+        # post_form_button
+        if form["status"] != form_store.OPEN:
+            raise StepError(f"The form {form['title']} is closed: open it before posting its button.")
+        from cogs.forms import form_message
+
+        channel = self._channel(step, event)
+        content, embed, view = form_message(self.bot, form)
+        sent = await channel.send(content, embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
+        event.objects["sent"] = sent
+        return f"Posted the button of {form['title']} in #{getattr(channel, 'name', channel.id)}"
+
     async def perform(self, step: dict[str, Any], event: Event, automation: dict[str, Any], text: Any) -> str:
         kind, options = step["type"], step["options"]
         guild = event.objects["guild"]
@@ -954,6 +1080,8 @@ class DiscordExecutor:
                     event.objects["sent"] = sent
                 hooks.tag_used(self.bot, guild, member, channel, tag, sent)
                 return f"Ran the tag {tag['name']}" + (f" in #{getattr(channel, 'name', channel.id)}" if sent is not None else " (it has no reply)")
+            if kind in FORM_STEPS:
+                return await self._form_step(kind, options, step, event, guild, member, text)
             if kind == "send_message":
                 channel = self._channel(step, event)
                 parts = self._message_parts(step, text)
@@ -1198,6 +1326,7 @@ class Automations(commands.Cog):
         self._wake_changed: asyncio.Event | None = None
         self._resume_runs: dict[int, asyncio.Task] = {}  # a server's resumed waits still going
         self._schedule_runs: dict[int, asyncio.Task] = {}  # a server's scheduled runs still going
+        self._form_open: dict[tuple[int, int], bool] = {}  # (guild, form) -> open when last seen, for "A form opens or closes"
         self._online_task: asyncio.Task | None = None
         self._online_at = -1e9  # when "The bot comes online" last went out (monotonic)
         access.LOG_CHANNEL_OF = self._log_channel
@@ -1330,6 +1459,10 @@ class Automations(commands.Cog):
             await self.run_schedules()
         except Exception:  # noqa: BLE001 - the next minute tries again
             LOGGER.exception("Running scheduled automations failed")
+        try:
+            await self.watch_forms()
+        except Exception:  # noqa: BLE001
+            LOGGER.exception("Watching forms for automations failed")
 
     @_schedules.before_loop
     async def _schedules_ready(self) -> None:
@@ -1761,6 +1894,48 @@ class Automations(commands.Cog):
         except discord.HTTPException:
             pass
         return True
+
+    async def before_form(self, guild: Any, form: dict[str, Any], user_id: int, answers: list[dict[str, Any]]) -> str | None:
+        """Whether a "Someone is about to send a form" automation refuses these answers: its message, or None.
+        utils/forms_service.py respond() asks before taking them. Fails open."""
+        try:
+            if guild is None or not self._listening(guild, "form_before"):
+                return None
+            member = None if form.get("options", {}).get("anonymous") else guild.get_member(int(user_id))
+            values, facts = hooks.form_context(form, answers)
+            event = build_event("form_before", guild, member=member, extra_values=values)
+            event.facts.update(facts)
+            event.summary = f"{getattr(member, 'display_name', 'Someone')} sent the form {form.get('title')}"
+        except Exception:  # noqa: BLE001 - failing open
+            LOGGER.exception("Could not check form automations")
+            return None
+        block = await self.engine.decide(event)
+        if block is None:
+            return None
+        return block["message"] or "An automation in this server stopped these answers."
+
+    async def watch_forms(self) -> int:
+        """"A form opens or closes": each minute, every form of the servers listening for it is checked
+        against how it was last seen. Seeing a form the first time (or after a restart) fires nothing."""
+        from utils import forms as form_store
+
+        fired = 0
+        for guild_id in store.index(self.bot.storage_path):
+            guild = self.bot.get_guild(guild_id)
+            if guild is None or not self._listening(guild, "form_open_changed"):
+                continue
+            for form in form_store.list_forms(self.bot.storage_path, guild.id):
+                is_open, why = form_store.is_open(form, form.get("responses") or 0)
+                key = (guild.id, form["id"])
+                before = self._form_open.get(key)
+                self._form_open[key] = is_open
+                if before is None or before == is_open:
+                    continue
+                if is_open:
+                    why = "it was opened"
+                hooks.form_open_changed(self.bot, guild, form, is_open, why.removeprefix("This form ").rstrip(".") if not is_open else why)
+                fired += 1
+        return fired
 
     @commands.Cog.listener()
     async def on_automation_command(self, interaction: Any, command: Any, error: str | None = None, error_text: str = "") -> None:

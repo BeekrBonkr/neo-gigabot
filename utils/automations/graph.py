@@ -66,6 +66,8 @@ STEP_GIVES = {
     "send_to_log": {"sent": ("message", "sent")},
     "send_message": {"sent": ("message", "sent")},
     "run_tag": {"sent": ("message", "sent")},
+    "post_form_button": {"sent": ("message", "sent")},
+    "post_answers": {"sent": ("message", "sent")},
     "reply": {"sent": ("message", "sent")},
     "dm_member": {"sent": ("message", "sent")},
     "cooldown": {"left": ("number", "cooldown_left")},  # seconds left (0 when ready)
@@ -186,6 +188,13 @@ INFO: dict[str, dict[str, Any]] = {
         ("name", "text", "Name"), ("id", "text", "ID"), ("mention", "text", "Mention"), ("member_count", "number", "Members"),
         ("color", "text", "Color")]),
     "find_member": _find("member"), "find_channel": _find("channel"), "find_role": _find("role"),
+    # Forms (owner, 2026-12-07): read from the forms tables (cogs/automations.py DiscordExecutor.form_info).
+    "form_info": {**_info("form", "Forms", None, "One of the server's forms: open or not, and its responses.", [
+        ("open", "boolean", "Is open"), ("title", "text", "Title"), ("responses", "number", "Responses"), ("waiting", "number", "Waiting for review"),
+        ("link", "text", "Link")]), "reads": "form", "fields": [field("form", "Form", "form", required=True)]},
+    "form_member": {**_info("form history", "Forms", "member", "Whether a member has sent a form before, and how it went.", [
+        ("sent", "boolean", "Has sent it"), ("count", "number", "Times sent"), ("last_status", "text", "Last response's status"),
+        ("last_number", "number", "Last response's number")]), "reads": "form_member", "fields": [field("form", "Form", "form", required=True)]},
     # Reads the music cog's state too (cogs/automations.py DiscordExecutor.info).
     "music_info": {**_info("music", "Music", None, "What the bot is playing in this server's voice right now.", [
         ("in_voice", "boolean", "Is in voice"), ("playing", "boolean", "Is playing"), ("paused", "boolean", "Is paused"),
@@ -329,6 +338,26 @@ def tag_option_port(port: str) -> dict[str, Any] | None:
 
     found = TAG_OPTION_PORT.match(port or "")
     return {"port": port, "type": OPTION_WIRE[found.group(1)]} if found else None
+
+
+ANSWER_PORT = re.compile(r"^ans:(text|number|member|channel|role):(q\d{1,4})$")
+FORM_ANSWER_EVENTS = ("form_submitted", "form_before", "form_decided")
+
+
+def answer_port(port: str) -> dict[str, Any] | None:
+    """A form event's output for one answer ("ans:<type>:<question id>", owner 2026-12-07). The form can change,
+    so the type rides in the port's name; a question that is gone gives nothing."""
+    found = ANSWER_PORT.match(port or "")
+    return {"port": port, "type": found.group(1)} if found else None
+
+
+def event_port(trigger_type: Any, port: str) -> dict[str, Any] | None:
+    """An event output that depends on what the server made: a tag's options, a form's answers."""
+    if str(trigger_type).startswith("tag_"):
+        return tag_option_port(port)
+    if trigger_type in FORM_ANSWER_EVENTS:
+        return answer_port(port)
+    return None
 
 
 def can_carry(source: str, target: str) -> bool:
@@ -626,8 +655,7 @@ def check(rule: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         source, port, target, to_port = (str(raw.get(k, "")) for k in ("from", "port", "to", "toPort"))
         if types.get(source) is None or types.get(target) is None or source == target:
             continue
-        out = next((o for o in outputs_of(types[source]) if o["port"] == port), None) or (tag_option_port(port) if source == EVENT_ID and
-                                                                                        str(trigger_type).startswith("tag_") else None)
+        out = next((o for o in outputs_of(types[source]) if o["port"] == port), None) or (event_port(trigger_type, port) if source == EVENT_ID else None)
         options = seen[target].get("options") if target in seen else None
         inp = next((i for i in inputs_of(types[target], options) if i["port"] == to_port), None)
         if out is None or inp is None:
@@ -725,16 +753,17 @@ def _check_node(node: dict[str, Any], raw: dict[str, Any], spec: dict[str, Any],
     needs = spec.get("needs")
     target = TARGETS.get(needs, (None,))[0]
     if node_type == "block_command" and "block" not in have:
-        problems.add("Only a \"A command is about to run\" or \"A tag is about to run\" automation can block.", node_id)
+        problems.add("Only an \"about to\" event (a command, a tag or a form about to be sent) can block.", node_id)
     elif needs and needs not in have and target not in wired:
         problems.add(f"Needs a {needs}: wire one in, or pick a trigger that has one.", node_id, target)
     if trigger_type in model.DECIDING_TRIGGERS and kind_of(node_type) == "block" and node_type not in model.BEFORE_STEPS:
-        what = "a tag" if trigger_type == "tag_before" else "a command"
-        problems.add(f"\"{spec['label']}\" can't come before {what} runs: there is only a moment to decide. "
-                     f"Use Block it, If, Stop and variables here, and a \"{'A tag is used' if trigger_type == 'tag_before' else 'A command was used'}\" "
-                     "automation for the rest.", node_id)
+        what, after = {"tag_before": ("a tag runs", "A tag is used"), "form_before": ("a form is sent", "Someone sends a form")}.get(
+            trigger_type, ("a command runs", "A command was used"))
+        problems.add(f"\"{spec['label']}\" can't come before {what}: there is only a moment to decide. "
+                     f"Use Block it, If, Stop and variables here, and a \"{after}\" automation for the rest.", node_id)
     # A channel left empty means the event's own; some events don't happen in one (a join, a schedule).
-    if (kind_of(node_type) == "block" and node_type not in ("run_command", "music_join") and "channel" not in have and "channel" not in wired
+    if (kind_of(node_type) == "block" and node_type not in ("run_command", "music_join") and "channel" not in have
+            and not (node_type == "post_answers" and options.get("where") == "dm") and "channel" not in wired
             and not options.get("channel") and any(f["key"] == "channel" and f["kind"] == "channel" for f in spec["fields"])):
         problems.add("Choose a channel: this event doesn't happen in one.", node_id, "channel")
     if node_type == "music_join":

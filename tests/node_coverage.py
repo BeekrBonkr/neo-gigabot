@@ -100,3 +100,18 @@ COVERED["events"]["tag_used"] = [f"{TAGS}::test_a_tag_used_runs_its_automation_w
 COVERED["events"]["tag_before"] = [f"{TAGS}::test_a_tag_about_to_run_can_block_it"]
 COVERED["actions"]["run_tag"] = [f"{TAGS}::test_the_run_a_tag_block_posts_the_tag_and_sets_off_automations_that_take_bot_actions",
                                  f"{TAGS}::test_the_run_a_tag_block_says_when_the_tag_is_gone"]
+
+FORMS = "test_automations_form_nodes.py"  # forms in automations (owner, 2026-12-07)
+COVERED["events"].update({
+    "form_before": f"{FORMS}::test_about_to_send_can_refuse_the_answers",
+    "form_decided": [f"{FORMS}::test_staff_deciding_fires_the_decided_event_with_its_outcome", f"{FORMS}::test_an_automation_approves_and_the_decided_event_follows"],
+    "form_ticket": f"{FORMS}::test_ticket_changes_fire_with_their_state",
+    "form_open_changed": f"{FORMS}::test_a_form_opening_or_closing_is_seen_within_a_minute",
+})
+COVERED["actions"].update({
+    "decide_response": f"{FORMS}::test_an_automation_approves_and_the_decided_event_follows",
+    "set_form_open": f"{FORMS}::test_open_close_and_post_button_blocks",
+    "post_form_button": f"{FORMS}::test_open_close_and_post_button_blocks",
+    "post_answers": f"{FORMS}::test_post_the_answers_in_a_channel_or_a_dm",
+})
+COVERED["operators"].update({"form_info": f"{FORMS}::test_form_info_and_form_history", "form_member": f"{FORMS}::test_form_info_and_form_history"})

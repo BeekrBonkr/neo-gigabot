@@ -11,7 +11,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-CATEGORIES = ("Welcome", "Roles", "Moderation", "Engagement", "Utility", "Commands", "Tags", "Music", "Fun")
+CATEGORIES = ("Welcome", "Roles", "Moderation", "Engagement", "Utility", "Commands", "Tags", "Forms", "Music", "Fun")
 SLOTS = ("channel", "role", "text", "message")
 
 
@@ -273,6 +273,31 @@ TEMPLATES += [
         "rule": {"trigger": {"type": "tag_used", "options": {"tags": []}},
                  "steps": [{"type": "create_thread", "options": {"name": "{tag.name}: {member.name}"}}]},
         "ask": [_TAG],
+    },
+]
+# Forms (owner, 2026-12-07): the forms events and blocks.
+_FORM = {"slot": "text", "label": "Which form (its title)", "path": ["trigger", "options", "form"], "optional": True}
+TEMPLATES += [
+    {
+        "key": "form-approved-role", "name": "Give a role when a response is approved", "category": "Forms",
+        "description": "When staff approve someone's response (a staff application, say), they get a role.",
+        "rule": {"trigger": {"type": "form_decided", "options": {"form": "", "outcome": "approved"}}, "steps": [{"type": "add_role", "options": {"role": ""}}]},
+        "ask": [_FORM, {"slot": "role", "label": "Role to give", "path": ["steps", 0, "options", "role"]}],
+    },
+    {
+        "key": "form-open-announce", "name": "Announce when a form opens", "category": "Forms",
+        "description": "When a form opens (by hand, on its schedule, or by another automation), say so in a channel.",
+        "rule": {"trigger": {"type": "form_open_changed", "options": {"form": "", "state": "opened"}},
+                 "steps": [{"type": "send_message", "options": {"channel": "", "content": "📝 **{form.title}** is open! Answer it while you can."}}]},
+        "ask": [{"slot": "text", "label": "Which form (its title)", "path": ["trigger", "options", "form"]},
+                {"slot": "channel", "label": "Where to announce it", "path": ["steps", 0, "options", "channel"]}],
+    },
+    {
+        "key": "form-answers-to-channel", "name": "Post every response in a channel", "category": "Forms",
+        "description": "Each time someone sends a form, its answers go to a staff channel as a neat embed.",
+        "rule": {"trigger": {"type": "form_submitted", "options": {"form": ""}},
+                 "steps": [{"type": "post_answers", "options": {"where": "channel", "channel": "", "text": "New response from {member}"}}]},
+        "ask": [_FORM, {"slot": "channel", "label": "Staff channel", "path": ["steps", 0, "options", "channel"]}],
     },
 ]
 # Music (owner decision 2026-12-03): building blocks for a music bot, not a feature of its own.

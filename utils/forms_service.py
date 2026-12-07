@@ -294,13 +294,18 @@ class FormsService:
                 too_many = await self.too_many_tickets(guild, form, user_id)
                 if too_many:
                     raise FormError(too_many)
+                # "Someone is about to send a form" automations may refuse the answers (owner, 2026-12-07)
+                automations = self.bot.get_cog("Automations")
+                refusal = await automations.before_form(guild, form, user_id, cleaned) if automations is not None else None
+                if refusal:
+                    raise FormError(refusal)
             new_id = forms.submit(self.storage, form, user_id, user_name, cleaned, test=test)
             response = forms.get_response(self.storage, guild.id, new_id)
             notified = await self.announce(guild, form, response)
             failed: list[str] = []
             if not test:
                 failed = await self.run_actions(guild, form, response, "submit")
-                hooks.form_submitted(self.bot, guild, form, user_id)
+                hooks.form_submitted(self.bot, guild, form, user_id, response)
                 if form.get("kind") == forms.APPEAL:  # the Ban appeals module's After spot (module nodes)
                     hooks.after(self.bot, guild, "appeals", values={"appeal.from": hooks._plain(user_name)})
         ticket_failed = any(entry.split(":", 1)[0] in forms.TICKET_ACTIONS for entry in failed)
@@ -896,6 +901,7 @@ class FormsService:
         forms.set_ticket_state(self.storage, response["id"], forms.CLOSED)
         self.desk.channels.discard(channel.id)
         self.desk.renamer.forget(channel.id)
+        hooks.form_ticket(self.bot, guild, form, response, "closed", by=closer, reason=reason)  # the channel is gone
         return saved
 
     async def _save_transcript(self, guild: discord.Guild, channel: Any, form: dict[str, Any], response: dict[str, Any], closer: Any, reason: str,
@@ -935,6 +941,9 @@ class FormsService:
         forms.set_ticket_state(self.storage, response["id"], forms.SOLVED)
         self.desk.channels.add(channel.id)
         self.desk.renamer.request(channel)
+        form = self.get(channel.guild.id, response["form_id"]) if getattr(channel, "guild", None) is not None else None
+        if form is not None:
+            hooks.form_ticket(self.bot, channel.guild, form, response, "solved", channel=channel, by=solver)
         await channel.send(embed=self.bot.embeds.success_embed("Solved", f"{solver.mention} marked this ticket as solved. It stays open until it is closed."),
                            allowed_mentions=discord.AllowedMentions.none())
 
@@ -972,6 +981,8 @@ class FormsService:
             return None
         forms.set_ticket_state(self.storage, response["id"], new)
         self.desk.renamer.request(channel)
+        if new != forms.SOLVED:
+            hooks.form_ticket(self.bot, guild, form, response, new, channel=channel, by=message.author)
         return new
 
     def catch_up(self) -> int:
@@ -1037,6 +1048,7 @@ class FormsService:
         if decided is None:
             raise FormError("That response was already decided.")
         failed = await self.run_actions(guild, form, decided, "approve" if approved else "deny")
+        hooks.form_decided(self.bot, guild, form, decided, approved)
         told = False
         if form["options"]["notify_outcome"]:
             if form["kind"] == forms.APPEAL:
