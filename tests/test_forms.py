@@ -64,7 +64,7 @@ def test_a_forms_own_rules_are_checked():
     options = forms.clean_options({"audience": "everyone", "retry_days": "9999", "review": "on", "channel_id": "12x", "max_responses": 10**9,
                                    "closes_at": "2027-01-01T10:00", "actions": [{"on": "approve", "do": "add_role", "role_id": "55"}]})
     assert (options["audience"], options["retry_days"], options["review"], options["channel_id"]) == ("members", 365, True, "")
-    assert options["max_responses"] == forms.MAX_RESPONSES_PER_FORM and options["closes_at"] == "2027-01-01T10:00:00+00:00"
+    assert options["max_responses"] == forms.RESPONSES_CEILING and options["closes_at"] == "2027-01-01T10:00:00+00:00"
     (action,) = options["actions"]
     assert (action["on"], action["do"], action["role_id"], action["if_question"], action["by"]) == ("approve", "add_role", "55", "", "")
     for bad in ({"actions": [{"on": "approve", "do": "add_role", "role_id": "55"}]},          # not reviewed: nothing to approve

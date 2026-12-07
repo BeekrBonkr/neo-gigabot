@@ -12,7 +12,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from utils import discord_patches, error_alerts, usage_counts, user_app
+from utils import discord_patches, error_alerts, tiers, usage_counts, user_app
 from utils.automations import hooks as automation_hooks
 from utils.command_log import record_command
 from utils.config import load_config
@@ -147,6 +147,7 @@ class GigaBot(commands.Bot):
     async def setup_hook(self) -> None:
         self.http_session = aiohttp.ClientSession(headers={"User-Agent": "neo-gigabot/1.0"})
         ensure_storage_layout(self.storage_path)
+        tiers.load(self.storage_path)  # owner boosts of per-server limits
         for extension in COGS:
             await self.load_extension(extension)
             self.logger.info("Loaded extension: %s", extension)

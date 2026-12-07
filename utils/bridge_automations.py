@@ -14,6 +14,7 @@ from typing import Any
 import discord
 from aiohttp import web
 
+from utils import tiers
 from utils.automations import access, builtins, graph, loops, model, module_graph, store, templates, variables
 from utils.automations import commands as command_catalog
 from utils.automations.engine import Engine
@@ -91,7 +92,7 @@ class AutomationRoutes:
         customized = {e["builtin"]: e for e in everything if e["builtin"]}
         return web.json_response({"automations": entries, "customizations": customized,
                                   "module_on": module_enabled(self.storage, guild.id, "automations"),
-                                  "limits": model.LIMITS, "can_build": can_build})
+                                  "limits": {**model.LIMITS, "automations_per_guild": tiers.limit("automations", guild.id)}, "can_build": can_build})
 
     async def h_module_nodes(self, request: web.Request) -> web.Response:
         """A module's node layout for one server: its sealed blocks with their

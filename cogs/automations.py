@@ -21,6 +21,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from utils import content_filter
+from utils import tiers
 from utils.automations import builtins, access, model, store, templates
 from utils.automations import commands as command_catalog
 from utils.automations import hooks
@@ -2005,7 +2006,7 @@ class Automations(commands.Cog):
         if not module_enabled(self.bot.storage_path, guild.id, MODULE):
             text = "⚠️ The Automations module is turned off in this server, so none of these run.\n\n" + text
         text += "\n\n" + self._website_line(guild.id)
-        title = f"Automations ({len(entries)}/{model.LIMITS['automations_per_guild']})"
+        title = f"Automations ({len(entries)}/{tiers.limit('automations', guild.id)})"
         await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed(title, text[:4000]), ephemeral=True)
 
     @automation.command(name="new", description="Make an automation from a template. For anything bigger, use the website.")

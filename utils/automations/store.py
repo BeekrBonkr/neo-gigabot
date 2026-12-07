@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from utils import tiers
 from utils.automations import builtins, model
 from utils import usage_counts
 from utils.db import connect, write_transaction
@@ -280,9 +281,9 @@ def _place_checks(connection, guild_id: int, automation_id: int | None, socket: 
                 raise AutomationError("That spot already has a customization: open it to change it.")
             return
         count = connection.execute("SELECT COUNT(*) FROM automations WHERE guild_id = ? AND builtin = ''", (int(guild_id),)).fetchone()[0]
-        limit = model.LIMITS["automations_per_guild"]
+        limit = tiers.limit("automations", guild_id)
         if count >= limit:
-            raise AutomationError(f"This server already has {limit} automations. Delete one first.")
+            raise AutomationError(f"This server has {count} of {limit} automations. Delete one first.")
         return
     row = connection.execute("SELECT builtin FROM automations WHERE id = ? AND guild_id = ?", (int(automation_id), int(guild_id))).fetchone()
     if row is not None and (row["builtin"] or "") != socket:

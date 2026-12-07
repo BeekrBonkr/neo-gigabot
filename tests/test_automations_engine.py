@@ -282,7 +282,7 @@ def test_names_limits_and_the_run_log_cap(storage):
         store.save(storage, 1, "WELCOME NEW", rule(), 5)
     for n in range(model.LIMITS["automations_per_guild"] - 1):
         store.save(storage, 1, f"a{n}", rule(), 5)
-    with pytest.raises(store.AutomationError, match="already has"):
+    with pytest.raises(store.AutomationError, match="of [0-9]* automations"):
         store.save(storage, 1, "one more", rule(), 5)
     assert store.save(storage, 1, "Renamed", rule(), 6, first["id"])["updated_by"] == 6
     for n in range(model.LIMITS["log_per_automation"] + 30):

@@ -63,7 +63,7 @@ def _prune(connection, guild_id: int, keep_days: int) -> None:
     connection.execute(
         "DELETE FROM activity_log WHERE guild_id = ? AND id <= COALESCE("
         "(SELECT id FROM activity_log WHERE guild_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?), 0)",
-        (guild_id, guild_id, MAX_ROWS_PER_GUILD),
+        (guild_id, guild_id, tiers.limit("activity_rows", guild_id)),
     )
 
 

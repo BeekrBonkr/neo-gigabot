@@ -22,9 +22,9 @@ def test_a_server_keeps_up_to_ten_automations_drafts_included(storage):
     for n in range(9):
         store.save(storage, 1, f"A{n}", rule(steps=[send("x")]), 5)
     store.save_draft(storage, 1, "Draft", rule(), 5)
-    with pytest.raises(store.AutomationError, match="already has 10"):
+    with pytest.raises(store.AutomationError, match="10 of 10 automations"):
         store.save(storage, 1, "Eleventh", rule(steps=[send("x")]), 5)
-    with pytest.raises(store.AutomationError, match="already has 10"):
+    with pytest.raises(store.AutomationError, match="10 of 10 automations"):
         store.save_draft(storage, 1, "Eleventh", rule(), 5)
 
 

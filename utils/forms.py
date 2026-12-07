@@ -27,6 +27,7 @@ MAX_FORMS_PER_GUILD = tiers.FREE["forms"]
 MAX_QUESTIONS = tiers.FREE["questions"]
 MAX_ITEMS = MAX_QUESTIONS + 10  # questions and section headings together
 MAX_RESPONSES_PER_FORM = tiers.FREE["responses"]
+RESPONSES_CEILING = tiers.BOOSTABLE["responses"][1]  # the most any server can keep, boosted
 MAX_TITLE, MAX_DESCRIPTION = 100, 1000
 MAX_QUESTION_TEXT, MAX_HELP_TEXT = 200, 300
 MAX_ANSWER, MAX_SHORT_ANSWER = 2000, 200
@@ -183,14 +184,14 @@ def _whole(value: Any, low: int, high: int, default: int = 0) -> int:
 
 # ---------- what goes into a form ----------
 
-def clean_items(value: Any, allow: int = 0) -> list[dict[str, Any]]:
+def clean_items(value: Any, allow: int = 0, guild_id: int | None = None) -> list[dict[str, Any]]:
     """Check a form's questions and section headings and return them in their
     stored shape. Each keeps its ID, or gets one, so that answers already
     given stay attached to their question when the form is edited.
 
     `allow` is how many questions the form had before an edit: a form made
     when the limit was higher keeps its questions (it just can't add more)."""
-    most = max(MAX_QUESTIONS, int(allow or 0))
+    most = max(tiers.limit("questions", guild_id), int(allow or 0))
     if not isinstance(value, list) or len(value) > most + (MAX_ITEMS - MAX_QUESTIONS):
         raise FormError(f"A form can have up to {most} questions.")
     taken = {str(item.get("id")) for item in value if isinstance(item, dict) and re.fullmatch(r"q\d{1,4}", str(item.get("id") or ""))}
@@ -275,7 +276,7 @@ def clean_options(value: Any, current: dict[str, Any] | None = None) -> dict[str
         "min_member_days": _whole(merged["min_member_days"], 0, 3650),
         "retry_days": _whole(merged["retry_days"], 0, 365),
         "channel_id": _digits(merged["channel_id"]),
-        "max_responses": _whole(merged["max_responses"], 0, MAX_RESPONSES_PER_FORM),
+        "max_responses": _whole(merged["max_responses"], 0, RESPONSES_CEILING),  # the server's own limit applies on top
         "when_full": merged["when_full"] if merged["when_full"] in ("close", "rotate") else "close",
         "keep_days": _whole(merged["keep_days"], 0, 3650),
         "ticket_limit": _whole(merged["ticket_limit"], 1, MAX_OPEN_TICKETS, 1),
@@ -566,7 +567,7 @@ def create_form(storage_path: Path, guild_id: int, created_by: int, *, title: st
     title = (title or start["title"]).strip()[:MAX_TITLE]
     if not title:
         raise FormError("A form needs a title.")
-    cleaned = clean_items(items if items is not None else start["items"])
+    cleaned = clean_items(items if items is not None else start["items"], guild_id=guild_id)
     rules = clean_options({**start.get("options", {}), **(options or {})})
     check_where(cleaned, rules)
     ensure_tables(storage_path)
@@ -594,7 +595,7 @@ def update_form(storage_path: Path, guild_id: int, form_id: int, *, title: str |
         raise FormError("That form no longer exists.")
     if title is not None:
         title = title.strip()[:MAX_TITLE]
-    new_items = clean_items(items, allow=len(questions(form["items"]))) if items is not None else form["items"]
+    new_items = clean_items(items, allow=len(questions(form["items"])), guild_id=guild_id) if items is not None else form["items"]
     new_options = clean_options(options, form["options"]) if options is not None else form["options"]
     check_where(new_items, new_options)
     if status == OPEN and not questions(new_items):
@@ -661,7 +662,7 @@ def is_open(form: dict[str, Any], total: int, now: datetime | None = None) -> tu
         return False, "This form has closed."
     if options["max_responses"] and options["when_full"] == "close" and total >= options["max_responses"]:
         return False, "This form has all the responses it was open for."
-    if total >= MAX_RESPONSES_PER_FORM and options["when_full"] == "close":
+    if total >= tiers.limit("responses", form.get("guild_id")) and options["when_full"] == "close":
         return False, "This form is full."
     return True, ""
 
@@ -704,7 +705,8 @@ def submit(storage_path: Path, form: dict[str, Any], user_id: int, user_name: st
     with write_transaction(storage_path) as connection:
         if not test:
             total = int(connection.execute("SELECT COUNT(*) FROM form_responses WHERE form_id = ? AND test = 0", (form["id"],)).fetchone()[0])
-            limit = min(form["options"]["max_responses"] or MAX_RESPONSES_PER_FORM, MAX_RESPONSES_PER_FORM)
+            cap = tiers.limit("responses", form["guild_id"])
+            limit = min(form["options"]["max_responses"] or cap, cap)
             if total >= limit:
                 if form["options"]["when_full"] != "rotate":
                     raise FormError("This form is full.")
@@ -851,14 +853,14 @@ def list_responses(storage_path: Path, form_id: int, *, status: str = "", limit:
     with connect(storage_path) as connection:
         total = int(connection.execute(f"SELECT COUNT(*) FROM form_responses WHERE {clause}", params).fetchone()[0])
         rows = connection.execute(f"SELECT * FROM form_responses WHERE {clause} ORDER BY id DESC LIMIT ? OFFSET ?",
-                                  (*params, max(1, min(int(limit), MAX_RESPONSES_PER_FORM)), max(0, int(offset)))).fetchall()
+                                  (*params, max(1, min(int(limit), RESPONSES_CEILING)), max(0, int(offset)))).fetchall()
     return [_response(row) for row in rows], total
 
 
 def summary(storage_path: Path, form: dict[str, Any]) -> list[dict[str, Any]]:
     """What the responses add up to, question by question: how many answered,
     how often each option was chosen, and the average of numbers and ratings."""
-    responses, _ = list_responses(storage_path, form["id"], limit=MAX_RESPONSES_PER_FORM, include_tests=False)
+    responses, _ = list_responses(storage_path, form["id"], limit=RESPONSES_CEILING, include_tests=False)
     by_question: dict[str, list[Any]] = {}
     for response in responses:
         for entry in response["answers"]:

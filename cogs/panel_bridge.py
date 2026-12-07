@@ -376,6 +376,8 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         r.add_put("/v1/guilds/{guild_id}/settings", self.h_settings_put)
         r.add_post("/v1/guilds/{guild_id}/leave", self.h_guild_leave)
         r.add_post("/v1/guilds/{guild_id}/invite", self.h_guild_invite)
+        r.add_get("/v1/guilds/{guild_id}/limits", self.h_limits_get)
+        r.add_put("/v1/guilds/{guild_id}/limits", self.h_limits_put)
         r.add_get("/v1/defaults", self.h_defaults_get)
         r.add_get("/v1/bans", self.h_bans_get)
         r.add_get("/v1/content-filter", self.h_content_filter_get)
@@ -1586,6 +1588,26 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         return web.json_response({"users": users})
 
     # ---------- guild actions ----------
+
+    @staticmethod
+    def _guild_id(request: web.Request) -> int:
+        raw = request.match_info["guild_id"]
+        if not is_digits(raw):
+            raise BridgeError(404, "That isn't a server ID.")
+        return int(raw)
+
+    async def h_limits_get(self, request: web.Request) -> web.Response:
+        """The owner panel's limit boost for one server (owner, 2026-12-07)."""
+        return web.json_response(tiers.boost_view(self._guild_id(request)))
+
+    async def h_limits_put(self, request: web.Request) -> web.Response:
+        guild_id = self._guild_id(request)
+        body = await self._json(request)
+        try:
+            view = tiers.set_boost(self.storage, guild_id, body.get("multiplier", 1), body.get("overrides") or {}, body.get("note", ""))
+        except tiers.BoostError as exc:
+            raise BridgeError(400, str(exc)) from exc
+        return web.json_response(view)
 
     async def h_guild_leave(self, request: web.Request) -> web.Response:
         guild = self._guild(request)

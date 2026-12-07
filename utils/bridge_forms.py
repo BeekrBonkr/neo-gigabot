@@ -121,7 +121,7 @@ class FormsRoutes:
                 "templates": [{"key": key, "label": template["label"], "description": template["description"],
                                "questions": len(forms.questions(forms.clean_items(template["items"])))} for key, template in forms.TEMPLATES.items()
                               if not template.get("hidden")],  # the ticket template is reached through the Ticket form type
-                "limits": {"forms": tiers.limit("forms", guild.id), "questions": forms.MAX_QUESTIONS, "responses": forms.MAX_RESPONSES_PER_FORM},
+                "limits": {"forms": tiers.limit("forms", guild.id), "questions": tiers.limit("questions", guild.id), "responses": tiers.limit("responses", guild.id)},
             })
         member = guild.get_member(user_id)
         if member is None:
@@ -235,7 +235,7 @@ class FormsRoutes:
                 options, warnings = body.get("options"), []
                 if options is not None:
                     cleaned = forms.clean_options(options, form["options"])
-                    items = forms.clean_items(body["items"], allow=len(forms.questions(form["items"]))) if body.get("items") is not None else form["items"]
+                    items = forms.clean_items(body["items"], allow=len(forms.questions(form["items"])), guild_id=guild.id) if body.get("items") is not None else form["items"]
                     warnings = service.prepare_actions(guild, cleaned, member, items, form["options"]["actions"])
                     if form["kind"] == forms.APPEAL:  # a banned user is not in the server: nothing that needs them there
                         cleaned["actions"] = [entry for entry in cleaned["actions"] if entry["do"] in ("post", "summary", "dm")]
@@ -325,7 +325,7 @@ class FormsRoutes:
         page = int(request.query.get("page", "1")) if is_digits(request.query.get("page", "1")) else 1
         status = str(request.query.get("status", ""))
         found, total = forms.list_responses(
-            self.storage, form["id"], status=status, limit=forms.MAX_RESPONSES_PER_FORM if everything else RESPONSES_PER_PAGE,
+            self.storage, form["id"], status=status, limit=forms.RESPONSES_CEILING if everything else RESPONSES_PER_PAGE,
             offset=0 if everything else (max(1, page) - 1) * RESPONSES_PER_PAGE, include_tests=not everything,
         )
         return web.json_response({
