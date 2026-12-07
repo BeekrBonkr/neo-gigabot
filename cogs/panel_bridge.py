@@ -384,6 +384,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         r.add_get("/v1/users/{user_id}/votes", self.h_user_votes)
         r.add_post("/v1/users/{user_id}/votes/server", self.h_user_vote_server)
         r.add_get("/v1/guilds/{guild_id}/voters", self.h_guild_voters)
+        r.add_get("/v1/guilds/{guild_id}/plus", self.h_guild_plus)
         r.add_get("/v1/defaults", self.h_defaults_get)
         r.add_get("/v1/bans", self.h_bans_get)
         r.add_get("/v1/content-filter", self.h_content_filter_get)
@@ -1635,6 +1636,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             for guild_id in votes.credit_candidates(self.storage, result["id"]):
                 if row and await self._is_member(guild_id, int(row["user_id"])):
                     votes.credit(self.storage, result["id"], guild_id)
+                    tiers.forget(guild_id)
                     result["guild_id"] = str(guild_id)
                     break
         return web.json_response(result)
@@ -1670,7 +1672,16 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         if not is_digits(guild_id) or not await self._is_member(int(guild_id), user_id):
             raise BridgeError(400, "You can only count your votes for a server you're in that has the bot.")
         credited = votes.set_vote_server(self.storage, user_id, int(guild_id), "manual")
+        tiers.forget(int(guild_id))
         return web.json_response({"ok": True, "credited": credited, "name": self.bot.get_guild(int(guild_id)).name})
+
+    async def h_guild_plus(self, request: web.Request) -> web.Response:
+        """Whether a server has Plus from votes, and what it needs (phase 2c)."""
+        guild = self._guild(request)
+        state = votes.plus_state(self.storage, guild.id)
+        state["sites"] = votes.SITES
+        state["links"] = votes.vote_links(guild.id)
+        return web.json_response(state)
 
     async def h_guild_voters(self, request: web.Request) -> web.Response:
         """Who counted their votes for this server in the last 30 days (admins see this)."""

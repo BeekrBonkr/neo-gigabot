@@ -292,3 +292,92 @@ def server_voters(storage_path: Path, guild_id: int, days: int = 30, now: float 
             "SELECT user_id, COUNT(*) AS n, MAX(voted_at) AS last FROM votes WHERE guild_id = ? AND voted_at >= ? "
             "GROUP BY user_id ORDER BY n DESC, last DESC LIMIT 100", (int(guild_id), current - days * 86400)).fetchall()
     return [{"user_id": str(r["user_id"]), "votes": int(r["n"]), "last": int(r["last"])} for r in rows]
+
+
+# ---------- phase 2c: Plus from votes (owner, 2026-12-07) ----------
+#
+# A server has Plus while its credited votes from the last 7 days include at
+# least 4 on each of the three lists, from any members. When that stops being
+# true, Plus stays for a 2-day grace period, then the server is back on Free
+# (keeping everything it made). This is worked out from the votes themselves,
+# so nothing has to be stored: the server qualifies until its 4th newest vote
+# on its weakest list turns 7 days old.
+
+PLUS_VOTES_PER_SITE = 4
+PLUS_WINDOW = 7 * 86400
+PLUS_GRACE = 2 * 86400
+
+PLUS_NOTICE_SQL = "CREATE TABLE IF NOT EXISTS plus_notices (guild_id INTEGER PRIMARY KEY, grace_for INTEGER NOT NULL)"
+VOTE_CHANNEL_SQL = "CREATE TABLE IF NOT EXISTS vote_channels (guild_id INTEGER PRIMARY KEY, channel_id INTEGER NOT NULL, set_at INTEGER NOT NULL)"
+
+
+def plus_state(storage_path: Path, guild_id: int, now: float | None = None) -> dict[str, Any]:
+    """Whether a server has Plus from votes, and what it needs to keep or get it."""
+    current = int(now if now is not None else time.time())
+    fourth: dict[str, int | None] = {}
+    counts: dict[str, int] = {}
+    with connect(storage_path) as connection:
+        _ensure_2b(connection)
+        for site in SITES:
+            row = connection.execute(
+                "SELECT voted_at FROM votes WHERE guild_id = ? AND site = ? AND voted_at <= ? ORDER BY voted_at DESC LIMIT 1 OFFSET ?",
+                (int(guild_id), site, current, PLUS_VOTES_PER_SITE - 1)).fetchone()
+            fourth[site] = int(row[0]) if row else None
+            counts[site] = int(connection.execute(
+                "SELECT COUNT(*) FROM votes WHERE guild_id = ? AND site = ? AND voted_at > ? AND voted_at <= ?",
+                (int(guild_id), site, current - PLUS_WINDOW, current)).fetchone()[0])
+    until = None if any(v is None for v in fourth.values()) else min(v for v in fourth.values() if v is not None) + PLUS_WINDOW
+    qualifies = until is not None and current < until
+    grace = until is not None and until <= current < until + PLUS_GRACE
+    return {
+        "plus": qualifies or grace, "qualifies": qualifies, "grace": grace,
+        "qualified_until": until, "plus_until": (until + PLUS_GRACE) if until is not None and (qualifies or grace) else None,
+        "counts": counts, "needed": {site: max(0, PLUS_VOTES_PER_SITE - n) for site, n in counts.items()},
+        "per_site": PLUS_VOTES_PER_SITE,
+    }
+
+
+def set_vote_channel(storage_path: Path, guild_id: int, channel_id: int, now: float | None = None) -> None:
+    """Where /vote was last used in a server: the grace warning goes there."""
+    with connect(storage_path) as connection:
+        connection.execute(VOTE_CHANNEL_SQL)
+        connection.execute("INSERT INTO vote_channels (guild_id, channel_id, set_at) VALUES (?, ?, ?) ON CONFLICT(guild_id) DO UPDATE SET "
+                           "channel_id = excluded.channel_id, set_at = excluded.set_at",
+                           (int(guild_id), int(channel_id), int(now if now is not None else time.time())))
+
+
+def vote_channel(storage_path: Path, guild_id: int) -> int | None:
+    with connect(storage_path) as connection:
+        connection.execute(VOTE_CHANNEL_SQL)
+        row = connection.execute("SELECT channel_id FROM vote_channels WHERE guild_id = ?", (int(guild_id),)).fetchone()
+    return int(row[0]) if row else None
+
+
+def grace_warnings_due(storage_path: Path, now: float | None = None) -> list[dict[str, Any]]:
+    """Servers that went into the grace period and haven't been warned for
+    it yet. Marks them warned: each grace period gets one warning."""
+    current = int(now if now is not None else time.time())
+    due = []
+    with connect(storage_path) as connection:
+        _ensure_2b(connection)
+        connection.execute(PLUS_NOTICE_SQL)
+        guilds = [int(r[0]) for r in connection.execute(
+            "SELECT DISTINCT guild_id FROM votes WHERE guild_id IS NOT NULL AND voted_at > ?", (current - PLUS_WINDOW - PLUS_GRACE,))]
+        warned = {int(r[0]): int(r[1]) for r in connection.execute("SELECT guild_id, grace_for FROM plus_notices")}
+    for guild_id in guilds:
+        state = plus_state(storage_path, guild_id, now=current)
+        if state["grace"] and warned.get(guild_id) != state["qualified_until"]:
+            due.append({"guild_id": guild_id, **state})
+    if due:
+        with connect(storage_path) as connection:
+            connection.executemany("INSERT INTO plus_notices (guild_id, grace_for) VALUES (?, ?) ON CONFLICT(guild_id) DO UPDATE SET "
+                                   "grace_for = excluded.grace_for", [(d["guild_id"], d["qualified_until"]) for d in due])
+    return due
+
+
+def guilds_with_votes(storage_path: Path, now: float | None = None) -> list[int]:
+    current = int(now if now is not None else time.time())
+    with connect(storage_path) as connection:
+        _ensure_2b(connection)
+        return [int(r[0]) for r in connection.execute(
+            "SELECT DISTINCT guild_id FROM votes WHERE guild_id IS NOT NULL AND voted_at > ?", (current - PLUS_WINDOW - PLUS_GRACE,))]

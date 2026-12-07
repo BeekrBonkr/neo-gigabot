@@ -1,8 +1,8 @@
 """Per-server limits by tier (owner's premium plan, 2026-12-07).
 
-Phase 1: every server is on Free, with the lowered free limits. Later phases
-add tables for Plus, Pro and Ultimate and work out a server's tier from votes
-and subscriptions, so limit checks call `limit()` with the server's ID.
+Phase 1 lowered the free limits. Phase 2c adds Plus, earned by votes (see
+`utils/votes.plus_state`); paid tiers come later. Limit checks call `limit()`
+with the server's ID, which works out its tier.
 
 The owner can boost one server from the owner panel (owner, 2026-12-07): a
 multiplier on every limit, and a value of its own for any single limit, which
@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import math
+import time
 from pathlib import Path
 from typing import Any
 
@@ -35,7 +36,24 @@ FREE: dict[str, int] = {
     "songs": 100,           # per playlist; raised from 50
 }
 
-TIERS: dict[str, dict[str, int]] = {"free": FREE}
+# Plus (phase 2c): earned by votes, 4 on each list in the last 7 days. About
+# where Free was before phase 1 (owner's sheet).
+PLUS: dict[str, int] = {
+    "automations": 25,
+    "tags": 50,
+    "forms": 10,
+    "questions": 25,
+    "responses": 5000,
+    "role_menus": 25,
+    "reaction_roles": 100,
+    "activity_rows": 5000,
+    "playlists": 10,        # per member: a server's Plus doesn't change them (member perks come with streaks)
+    "songs": 100,
+}
+
+TIERS: dict[str, dict[str, int]] = {"free": FREE, "plus": PLUS}
+TIER_NAMES = {"free": "Free", "plus": "Plus"}
+TIER_CACHE_SECONDS = 60
 
 # What a boost can change, with names for the owner panel and the most any one
 # server may get (Discord's own caps, or what the bot can carry).
@@ -61,17 +79,44 @@ class BoostError(ValueError):
     pass
 
 
+_storage: Path | None = None
+_tier_cache: dict[int, tuple[float, str]] = {}
+
+
 def tier(guild_id: int | None = None) -> str:
-    """The server's tier. Everyone is on Free until the voting phase."""
-    return "free"
+    """The server's tier: Plus while its votes earn it (and for the 2-day grace
+    after), else Free. Cached for a minute; crediting a vote clears it."""
+    if guild_id is None or _storage is None:
+        return "free"
+    gid = int(guild_id)
+    cached = _tier_cache.get(gid)
+    now = time.monotonic()
+    if cached and cached[0] > now:
+        return cached[1]
+    from utils import votes  # votes keeps the votes; this only reads them
+    try:
+        found = "plus" if votes.plus_state(_storage, gid)["plus"] else "free"
+    except Exception:  # noqa: BLE001 - a broken votes table must never stop a limit check
+        found = "free"
+    _tier_cache[gid] = (now + TIER_CACHE_SECONDS, found)
+    return found
+
+
+def forget(guild_id: int | None = None) -> None:
+    """Drop the cached tier (one server, or all) after its votes changed."""
+    if guild_id is None:
+        _tier_cache.clear()
+    else:
+        _tier_cache.pop(int(guild_id), None)
 
 
 def base(key: str, guild_id: int | None = None) -> int:
     """The tier's limit, before any boost."""
-    if key == "automations":
+    current = tier(guild_id)
+    if key == "automations" and current == "free":
         from utils.automations import model  # its own table, read live
         return int(model.LIMITS["automations_per_guild"])
-    return TIERS[tier(guild_id)][key]
+    return TIERS[current][key]
 
 
 def limit(key: str, guild_id: int | None = None) -> int:
@@ -86,6 +131,9 @@ def limit(key: str, guild_id: int | None = None) -> int:
 
 
 def load(storage_path: Path) -> None:
+    global _storage
+    _storage = storage_path
+    _tier_cache.clear()
     with connect(storage_path) as connection:
         connection.execute(BOOST_SQL)
         rows = connection.execute("SELECT guild_id, multiplier, overrides, note FROM guild_limit_boosts").fetchall()
@@ -103,6 +151,7 @@ def boost_view(guild_id: int) -> dict[str, Any]:
     boost = _boosts.get(int(guild_id)) or {"multiplier": 1.0, "overrides": {}, "note": ""}
     return {
         "multiplier": boost["multiplier"], "note": boost["note"], "range": list(MULTIPLIER_RANGE),
+        "tier": tier(guild_id), "tier_name": TIER_NAMES[tier(guild_id)],
         "limits": [{"key": key, "label": label, "base": base(key, guild_id), "value": limit(key, guild_id),
                     "override": boost["overrides"].get(key), "max": most} for key, (label, most) in BOOSTABLE.items()],
     }

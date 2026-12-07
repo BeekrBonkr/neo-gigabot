@@ -7,6 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from utils import tiers
 from utils.automations.store import clear_cache as clear_automation_cache
 from utils.reactionroles import clear_reaction_role_cache
 from utils.scamlinks import clear_cache as clear_scam_cache
@@ -27,7 +28,11 @@ def storage(tmp_path: Path) -> Path:
     clear_scam_post_cache()
     storage_path = tmp_path / "storage"
     storage_path.mkdir()
+    tiers._storage = None
+    tiers.forget()
     yield storage_path
+    tiers._storage = None
+    tiers.forget()
     clear_settings_caches()
     clear_reaction_role_cache()
 

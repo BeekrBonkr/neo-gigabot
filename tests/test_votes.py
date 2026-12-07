@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 import discord
 from types import SimpleNamespace as NS
@@ -137,3 +139,72 @@ def test_the_bridge_credits_a_new_vote_only_to_a_server_the_member_is_in(storage
     assert refused == 400
     assert status["servers"] == [{"id": str(GUILD), "name": "Server"}] and status["uncredited"] == 0 and status["streak"] == 1
     assert voters["voters"][0]["user_id"] == str(ADMIN) and voters["voters"][0]["name"] == f"m{ADMIN}"
+
+
+# ---------- 2c: Plus from votes ----------
+
+def _votes_for(storage, guild, per_site, at, prefix="p"):
+    for site in votes.SITES:
+        for n in range(per_site.get(site, 0) if isinstance(per_site, dict) else per_site):
+            vote_id = votes.record(storage, site, USER, site_vote_id=f"{prefix}{site}{n}", voted_at=at - n * 60, now=at)["id"]
+            votes.credit(storage, vote_id, guild, now=at)
+
+
+def test_plus_needs_four_votes_on_each_list_in_seven_days(storage):
+    _votes_for(storage, int(SERVER), {"topgg": 4, "dbl": 4, "ranktop": 3}, NOW)
+    state = votes.plus_state(storage, int(SERVER), now=NOW)
+    assert not state["plus"] and state["needed"] == {"topgg": 0, "dbl": 0, "ranktop": 1}
+    _votes_for(storage, int(SERVER), {"ranktop": 1}, NOW, prefix="extra")
+    state = votes.plus_state(storage, int(SERVER), now=NOW)
+    assert state["plus"] and state["qualifies"] and not state["grace"]
+    assert state["qualified_until"] == NOW - 3 * 60 + votes.PLUS_WINDOW  # the 4th newest vote turns 7 days old
+
+
+def test_plus_lasts_two_days_after_the_votes_stop_then_ends(storage):
+    _votes_for(storage, int(SERVER), 4, NOW)
+    until = votes.plus_state(storage, int(SERVER), now=NOW)["qualified_until"]
+    grace = votes.plus_state(storage, int(SERVER), now=until + 3600)
+    assert grace["plus"] and grace["grace"] and grace["plus_until"] == until + votes.PLUS_GRACE and grace["needed"]["topgg"] == 4
+    assert not votes.plus_state(storage, int(SERVER), now=until + votes.PLUS_GRACE)["plus"]
+
+
+def test_the_grace_warning_is_due_once_per_grace_period(storage):
+    _votes_for(storage, int(SERVER), 4, NOW)
+    until = votes.plus_state(storage, int(SERVER), now=NOW)["qualified_until"]
+    assert votes.grace_warnings_due(storage, now=NOW) == []
+    due = votes.grace_warnings_due(storage, now=until + 60)
+    assert [d["guild_id"] for d in due] == [int(SERVER)]
+    assert votes.grace_warnings_due(storage, now=until + 120) == []
+
+
+def test_a_server_with_plus_gets_plus_limits_and_boosts_multiply_them(storage, monkeypatch):
+    from utils import tiers
+
+    tiers.load(storage)
+    assert tiers.tier(int(SERVER)) == "free" and tiers.limit("tags", int(SERVER)) == 25
+    _votes_for(storage, int(SERVER), 4, int(time.time()))
+    assert tiers.tier(int(SERVER)) == "free"           # cached for a minute
+    tiers.forget(int(SERVER))
+    assert tiers.tier(int(SERVER)) == "plus"
+    assert tiers.limit("tags", int(SERVER)) == 50 and tiers.limit("automations", int(SERVER)) == 25 and tiers.limit("forms", int(SERVER)) == 10
+    tiers.set_boost(storage, int(SERVER), 2)
+    assert tiers.limit("tags", int(SERVER)) == 100
+    assert tiers.boost_view(int(SERVER))["tier_name"] == "Plus"
+    assert tiers.limit("tags", 42) == 25
+
+
+def test_vote_channels_are_remembered(storage):
+    assert votes.vote_channel(storage, int(SERVER)) is None
+    votes.set_vote_channel(storage, int(SERVER), 555, now=NOW)
+    votes.set_vote_channel(storage, int(SERVER), 666, now=NOW)
+    assert votes.vote_channel(storage, int(SERVER)) == 666
+
+
+def test_the_plus_line_says_what_is_missing():
+    from cogs.voting import plus_line
+
+    free = {"plus": False, "grace": False, "needed": {"topgg": 0, "dbl": 2, "ranktop": 1}, "per_site": 4}
+    assert "2 more discordbotlist.com votes and 1 more rank.top vote" in plus_line("Giga", free)
+    grace = {**free, "plus": True, "grace": True, "plus_until": 123}
+    assert plus_line("Giga", grace).startswith("⏳ **Giga loses Plus <t:123:R>**")
+    assert "has Plus" in plus_line("Giga", {**free, "plus": True})
