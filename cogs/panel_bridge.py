@@ -381,6 +381,9 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         r.add_put("/v1/guilds/{guild_id}/limits", self.h_limits_put)
         r.add_get("/v1/votes", self.h_votes_get)
         r.add_post("/v1/votes", self.h_votes_post)
+        r.add_get("/v1/users/{user_id}/votes", self.h_user_votes)
+        r.add_post("/v1/users/{user_id}/votes/server", self.h_user_vote_server)
+        r.add_get("/v1/guilds/{guild_id}/voters", self.h_guild_voters)
         r.add_get("/v1/defaults", self.h_defaults_get)
         r.add_get("/v1/bans", self.h_bans_get)
         r.add_get("/v1/content-filter", self.h_content_filter_get)
@@ -1628,7 +1631,55 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             raise BridgeError(400, str(exc)) from exc
         if result["recorded"]:
             log.info("Vote on %s from user %s (%s)", votes.SITES[body["site"]], body.get("user_id"), body.get("source") or "webhook")
+            row = votes.vote_row(self.storage, result["id"])
+            for guild_id in votes.credit_candidates(self.storage, result["id"]):
+                if row and await self._is_member(guild_id, int(row["user_id"])):
+                    votes.credit(self.storage, result["id"], guild_id)
+                    result["guild_id"] = str(guild_id)
+                    break
         return web.json_response(result)
+
+    async def _is_member(self, guild_id: int, user_id: int) -> bool:
+        guild = self.bot.get_guild(int(guild_id))
+        if guild is None:
+            return False
+        if guild.get_member(int(user_id)) is not None:
+            return True
+        try:
+            await guild.fetch_member(int(user_id))
+        except discord.HTTPException:
+            return False
+        return True
+
+    async def h_user_votes(self, request: web.Request) -> web.Response:
+        """A member's own votes for the website: vote server, uncredited
+        votes, streak, and the servers they can credit votes to."""
+        user_id = self._user_id(request)
+        status = votes.member_status(self.storage, user_id)
+        mutual = [{"id": str(g.id), "name": g.name} for g in self.bot.guilds if g.get_member(user_id) is not None]
+        status["servers"] = sorted(mutual, key=lambda g: g["name"].lower())
+        chosen = self.bot.get_guild(int(status["vote_server"])) if status["vote_server"] else None
+        status["vote_server_name"] = chosen.name if chosen else None
+        status["links"] = votes.vote_links(int(status["vote_server"]) if status["vote_server"] else None)
+        return web.json_response(status)
+
+    async def h_user_vote_server(self, request: web.Request) -> web.Response:
+        user_id = self._user_id(request)
+        body = await self._json(request)
+        guild_id = str(body.get("guild_id") or "")
+        if not is_digits(guild_id) or not await self._is_member(int(guild_id), user_id):
+            raise BridgeError(400, "You can only count your votes for a server you're in that has the bot.")
+        credited = votes.set_vote_server(self.storage, user_id, int(guild_id), "manual")
+        return web.json_response({"ok": True, "credited": credited, "name": self.bot.get_guild(int(guild_id)).name})
+
+    async def h_guild_voters(self, request: web.Request) -> web.Response:
+        """Who counted their votes for this server in the last 30 days (admins see this)."""
+        guild = self._guild(request)
+        voters = votes.server_voters(self.storage, guild.id)
+        for row in voters:
+            member = guild.get_member(int(row["user_id"]))
+            row["name"] = member.display_name if member else None
+        return web.json_response({"voters": voters})
 
     async def h_guild_leave(self, request: web.Request) -> web.Response:
         guild = self._guild(request)

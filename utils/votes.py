@@ -48,9 +48,7 @@ class VoteError(ValueError):
 
 def ensure_table(storage_path: Path) -> None:
     with connect(storage_path) as connection:
-        connection.execute(VOTES_SQL)
-        for sql in INDEX_SQL:
-            connection.execute(sql)
+        _ensure_2b(connection)
 
 
 def _snowflake(value: Any, what: str, *, required: bool) -> int | None:
@@ -59,7 +57,7 @@ def _snowflake(value: Any, what: str, *, required: bool) -> int | None:
         if required:
             raise VoteError(f"The vote has no {what}.")
         return None
-    if not text.isdigit() or not 15 <= len(text) <= 21:
+    if not text.isascii() or not text.isdigit() or len(text) > 21 or int(text) == 0:
         if required:
             raise VoteError(f"The vote's {what} is not a Discord ID.")
         return None  # a hint is only a hint: a bad one is dropped, the vote is kept
@@ -134,3 +132,163 @@ def overview(storage_path: Path, *, days: int = 14, recent: int = 25, now: float
         "by_day": [{"day": day, **counts} for day, counts in by_day.items()],
         "total": sum(counted.values()), "uncredited": int(uncredited), "voters_7d": int(voters),
     }
+
+
+# ---------- phase 2b: which server a vote counts for (owner, 2026-12-07) ----------
+#
+# Each member has a vote server: set automatically to the server where they
+# last ran /vote, or picked with /vote server:<name> or on the website. A
+# new vote counts for the server its vote link pointed at (top.gg passes it
+# back) if the member is in it, else for the member's vote server if they are
+# still in it, else it waits, uncredited, for as long as it takes. Setting a
+# vote server credits every waiting vote to it. A credited vote never moves.
+# Votes count on the day they were cast, however late they're credited.
+
+VOTE_SERVER_SQL = (
+    "CREATE TABLE IF NOT EXISTS vote_servers (user_id INTEGER PRIMARY KEY, guild_id INTEGER NOT NULL, "
+    "how TEXT NOT NULL DEFAULT 'auto', set_at INTEGER NOT NULL)"
+)
+VOTE_LINKS: dict[str, str] = {
+    "topgg": "https://top.gg/bot/1048763611687948421/vote",
+    "dbl": "https://discordbotlist.com/bots/neo-gigabot/upvote",
+    "ranktop": "https://rank.top/bot/neogigabot/vote",
+}
+
+
+_ready: set[str] = set()
+
+
+def _ensure_2b(connection: Any) -> None:
+    key = str(connection.execute("PRAGMA database_list").fetchone()[2])
+    if key in _ready:
+        return
+    connection.execute(VOTES_SQL)
+    for sql in INDEX_SQL:
+        connection.execute(sql)
+    connection.execute(VOTE_SERVER_SQL)
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(votes)")}
+    if "notified" not in columns:
+        connection.execute("ALTER TABLE votes ADD COLUMN notified INTEGER NOT NULL DEFAULT 0")
+    _ready.add(key)
+
+
+def vote_links(guild_id: int | None = None) -> dict[str, str]:
+    """The three vote pages. With a server, top.gg's link carries it, so the
+    vote comes back already pointed at that server."""
+    links = dict(VOTE_LINKS)
+    if guild_id:
+        links["topgg"] += f"?server={int(guild_id)}"
+    return links
+
+
+def vote_server(storage_path: Path, user_id: int) -> dict[str, Any] | None:
+    with connect(storage_path) as connection:
+        _ensure_2b(connection)
+        row = connection.execute("SELECT guild_id, how, set_at FROM vote_servers WHERE user_id = ?", (int(user_id),)).fetchone()
+    return {"guild_id": int(row["guild_id"]), "how": row["how"], "set_at": int(row["set_at"])} if row else None
+
+
+def set_vote_server(storage_path: Path, user_id: int, guild_id: int, how: str = "auto", now: float | None = None) -> int:
+    """Make a server the member's vote server and credit their waiting votes
+    to it. The caller checks they're in it. Returns how many were credited."""
+    current = int(now if now is not None else time.time())
+    with connect(storage_path) as connection:
+        _ensure_2b(connection)
+        connection.execute(
+            "INSERT INTO vote_servers (user_id, guild_id, how, set_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(user_id) DO UPDATE SET guild_id = excluded.guild_id, how = excluded.how, set_at = excluded.set_at",
+            (int(user_id), int(guild_id), "manual" if how == "manual" else "auto", current))
+        return connection.execute(
+            "UPDATE votes SET guild_id = ?, credited_at = ?, notified = 1 WHERE user_id = ? AND guild_id IS NULL",
+            (int(guild_id), current, int(user_id))).rowcount
+
+
+def credit(storage_path: Path, vote_id: int, guild_id: int, now: float | None = None) -> bool:
+    """Credit one vote, if it isn't credited yet."""
+    with connect(storage_path) as connection:
+        _ensure_2b(connection)
+        return connection.execute("UPDATE votes SET guild_id = ?, credited_at = ? WHERE id = ? AND guild_id IS NULL",
+                                  (int(guild_id), int(now if now is not None else time.time()), int(vote_id))).rowcount == 1
+
+
+def vote_row(storage_path: Path, vote_id: int) -> dict[str, Any] | None:
+    with connect(storage_path) as connection:
+        _ensure_2b(connection)
+        row = connection.execute("SELECT * FROM votes WHERE id = ?", (int(vote_id),)).fetchone()
+    return dict(row) if row else None
+
+
+def credit_candidates(storage_path: Path, vote_id: int) -> list[int]:
+    """Where a new vote should count, best first: the vote link's server,
+    then the member's vote server. The caller takes the first they're in."""
+    row = vote_row(storage_path, vote_id)
+    if row is None or row["guild_id"]:
+        return []
+    found = [int(row["server_hint"])] if row["server_hint"] else []
+    chosen = vote_server(storage_path, int(row["user_id"]))
+    if chosen and chosen["guild_id"] not in found:
+        found.append(chosen["guild_id"])
+    return found
+
+
+def uncredited(storage_path: Path, user_id: int) -> int:
+    with connect(storage_path) as connection:
+        _ensure_2b(connection)
+        return int(connection.execute("SELECT COUNT(*) FROM votes WHERE user_id = ? AND guild_id IS NULL", (int(user_id),)).fetchone()[0])
+
+
+def take_notice(storage_path: Path, user_id: int) -> int:
+    """How many uncredited votes the member hasn't been told about, marking
+    them told: the notice shows once per new vote, not on every command."""
+    with connect(storage_path) as connection:
+        _ensure_2b(connection)
+        fresh = int(connection.execute("SELECT COUNT(*) FROM votes WHERE user_id = ? AND guild_id IS NULL AND notified = 0",
+                                       (int(user_id),)).fetchone()[0])
+        if not fresh:
+            return 0
+        connection.execute("UPDATE votes SET notified = 1 WHERE user_id = ? AND guild_id IS NULL", (int(user_id),))
+        return int(connection.execute("SELECT COUNT(*) FROM votes WHERE user_id = ? AND guild_id IS NULL", (int(user_id),)).fetchone()[0])
+
+
+def member_streak(storage_path: Path, user_id: int, now: float | None = None) -> int:
+    """Days in a row (UTC) the member voted, up to today. A streak that ended
+    yesterday still stands until today is over."""
+    current = int(now if now is not None else time.time())
+    with connect(storage_path) as connection:
+        _ensure_2b(connection)
+        rows = connection.execute("SELECT DISTINCT voted_at FROM votes WHERE user_id = ? AND voted_at >= ?",
+                                  (int(user_id), current - 400 * 86400)).fetchall()
+    days = {int(row[0]) // 86400 for row in rows}
+    today = current // 86400
+    day = today if today in days else today - 1
+    streak = 0
+    while day in days:
+        streak += 1
+        day -= 1
+    return streak
+
+
+def member_status(storage_path: Path, user_id: int, now: float | None = None) -> dict[str, Any]:
+    """What /vote and the website show a member about their own votes."""
+    current = int(now if now is not None else time.time())
+    chosen = vote_server(storage_path, user_id)
+    with connect(storage_path) as connection:
+        last = connection.execute("SELECT site, MAX(voted_at) AS at FROM votes WHERE user_id = ? GROUP BY site", (int(user_id),)).fetchall()
+        week = int(connection.execute("SELECT COUNT(*) FROM votes WHERE user_id = ? AND voted_at >= ?",
+                                      (int(user_id), current - 7 * 86400)).fetchone()[0])
+    return {
+        "vote_server": str(chosen["guild_id"]) if chosen else None, "vote_server_how": chosen["how"] if chosen else None,
+        "uncredited": uncredited(storage_path, user_id), "streak": member_streak(storage_path, user_id, now=current),
+        "votes_7d": week, "last_vote": {row["site"]: int(row["at"]) for row in last},
+    }
+
+
+def server_voters(storage_path: Path, guild_id: int, days: int = 30, now: float | None = None) -> list[dict[str, Any]]:
+    """Who credited votes to a server lately, for its admins (owner: admins see this)."""
+    current = int(now if now is not None else time.time())
+    with connect(storage_path) as connection:
+        _ensure_2b(connection)
+        rows = connection.execute(
+            "SELECT user_id, COUNT(*) AS n, MAX(voted_at) AS last FROM votes WHERE guild_id = ? AND voted_at >= ? "
+            "GROUP BY user_id ORDER BY n DESC, last DESC LIMIT 100", (int(guild_id), current - days * 86400)).fetchall()
+    return [{"user_id": str(r["user_id"]), "votes": int(r["n"]), "last": int(r["last"])} for r in rows]

@@ -230,6 +230,7 @@
   "verification off": "/verification off",
   "verification post": "/verification post channel:#verify",
   "verification role": "/verification role role:@Verified min_account_age_days:7",
+  "vote": "/vote server:Giga Server",
   "warn": "/warn user:@Troublemaker reason:Posting spoilers outside #spoilers",
   "warnings clear": "/warnings clear user:@Troublemaker",
   "warnings remove": "/warnings remove warning_id:42",

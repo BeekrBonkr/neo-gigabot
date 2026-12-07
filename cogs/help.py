@@ -61,7 +61,7 @@ CATEGORY_DEFS: Final[list[tuple[str, str, str, list[str]]]] = [
     ("community", "💬", "Community", ["suggest", "suggestion", "tag", "tags", "form", "schedule", "automation", "sticky"]),
     ("reactionroles", "🎭", "Reaction Roles & Role Menus", ["reactionrole", "rolemenu"]),
     ("settings", "⚙️", "Server Settings", ["settings"]),
-    ("info", "ℹ️", "Info & Support", ["about", "whatsnew", "userinfo", "feedback"]),
+    ("info", "ℹ️", "Info & Support", ["about", "whatsnew", "userinfo", "feedback", "vote"]),
 ]
 # Not a category of its own: every command from the categories above that was
 # added recently, newest first. It is only offered while there are some.

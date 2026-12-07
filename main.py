@@ -13,6 +13,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from utils import discord_patches, error_alerts, tiers, usage_counts, user_app
+from cogs.voting import uncredited_notice
 from utils.automations import hooks as automation_hooks
 from utils.command_log import record_command
 from utils.config import load_config
@@ -58,6 +59,7 @@ COGS = [
     "cogs.automations",
     "cogs.upkeep",
     "cogs.onboarding",
+    "cogs.voting",
     "cogs.owner",
     "cogs.panel_bridge",
 ]
@@ -335,6 +337,7 @@ class GigaBot(commands.Bot):
     ) -> None:
         await record_command(self.storage_path, interaction, command, status="OK")
         automation_hooks.command_used(self, interaction, command)
+        await uncredited_notice(self, interaction, command)
 
     async def on_app_command_error(
         self,
