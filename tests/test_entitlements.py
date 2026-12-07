@@ -81,3 +81,17 @@ def test_a_members_own_subscriptions(storage):
     subs = entitlements.by_user(storage, 42)
     assert [(s["guild_id"], s["tier"], s["test"]) for s in subs] == [(str(GUILD), "plus", False)]
     assert entitlements.by_user(storage, 43) == []
+
+
+def test_one_member_two_servers_and_two_buyers_one_server(storage):
+    def buy(id_, sku, guild, user):
+        entitlements.record(storage, entitlements.from_api({"id": str(id_), "sku_id": sku, "guild_id": str(guild), "user_id": str(user),
+                                                           "type": 1, "starts_at": "2026-12-07T00:00:00+00:00"}))
+    buy(1, PLUS, 100, 42)
+    buy(2, PLUS, 200, 42)          # the same member buys Plus for a second server
+    buy(3, PRO, 100, 43)           # someone else buys Pro for the first server
+    assert entitlements.guild_tier(storage, 100) == "pro" and entitlements.guild_tier(storage, 200) == "plus"
+    assert sorted(s["guild_id"] for s in entitlements.by_user(storage, 42)) == ["100", "200"]
+    entitlements.record(storage, {**entitlements.from_api({"id": "3", "sku_id": PRO, "guild_id": "100", "user_id": "43", "type": 1}),
+                                  "ends_at": int(time.time()) - 1})  # Pro is canceled and its month ran out
+    assert entitlements.guild_tier(storage, 100) == "plus"  # the first buyer's Plus still counts
