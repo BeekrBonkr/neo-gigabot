@@ -33,7 +33,7 @@ from utils.checks import required_permissions
 SAFE_TO_RUN = frozenset({
     # posting and information
     "about", "ping", "server", "userinfo", "coinflip", "roll", "ascii", "8ball", "catfact", "fact", "joke", "reddit", "meme",
-    "cursed", "insult", "hug", "kiss", "kill", "wiki", "weather", "gif", "cute", "beans", "say", "tag", "tags list",
+    "cursed", "insult", "hug", "kiss", "kill", "slap", "punch", "wave", "stare", "lick", "squish", "trip", "marry", "divorce", "wiki", "weather", "gif", "cute", "beans", "say", "tag", "tags list",
     "image misc pfp", "image misc imageinfo", "image text quote", "warnings view", "modhistory",
     # moderation short of bans
     "warn", "mute", "unmute", "kick", "note add", "slowmode", "lockchannel", "unlockchannel", "suggestion approve", "suggestion deny",

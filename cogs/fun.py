@@ -17,6 +17,7 @@ import pyfiglet
 from discord import app_commands
 from discord.ext import commands
 
+from utils import action_gifs
 from utils.automations import hooks
 from utils.modules import enabled_in
 from utils.settings import blocking_entry, get_guild_settings
@@ -76,6 +77,60 @@ KILL_MESSAGES: Final[list[str]] = [
     "{author} bonks {target} out of existence. 💥",
     "{author} defeats {target} in an extremely fair battle. ⚔️",
     "{author} sends {target} to the shadow realm. ☠️",
+]
+
+SLAP_MESSAGES: Final[list[str]] = [
+    "{author} slaps {target}. 👋",
+    "{author} gives {target} a slap they'll remember. 💢",
+    "{author} slaps {target} back to reality. 😤",
+]
+
+PUNCH_MESSAGES: Final[list[str]] = [
+    "{author} punches {target}. 👊",
+    "{author} lands a clean hit on {target}. 🥊",
+    "{author} throws a dramatic punch at {target}. 💥",
+]
+
+WAVE_MESSAGES: Final[list[str]] = [
+    "{author} waves at {target}. 👋",
+    "{author} gives {target} a big friendly wave. 😄",
+    "{author} waves hello to {target}. 🙋",
+]
+
+STARE_MESSAGES: Final[list[str]] = [
+    "{author} stares at {target}. 👀",
+    "{author} gives {target} a long, judgmental stare. 😐",
+    "{author} won't stop staring at {target}. 🫣",
+]
+
+LICK_MESSAGES: Final[list[str]] = [
+    "{author} licks {target}. 👅",
+    "{author} gives {target} a big lick. 😛",
+    "{author} licks {target} for no reason at all. 🤪",
+]
+
+SQUISH_MESSAGES: Final[list[str]] = [
+    "{author} squishes {target}'s cheeks. 🥹",
+    "{author} gives {target} a good squish. 🤏",
+    "{author} squishes {target} like a stress ball. 😆",
+]
+
+TRIP_MESSAGES: Final[list[str]] = [
+    "{author} trips {target}. 🦶",
+    "{author} sticks a foot out and {target} goes flying. 😵",
+    "{author} sends {target} tumbling. 🫠",
+]
+
+MARRY_MESSAGES: Final[list[str]] = [
+    "{author} proposes to {target}. 💍",
+    "{author} and {target} are getting married! 💒",
+    "{author} drops to one knee in front of {target}. 💐",
+]
+
+DIVORCE_MESSAGES: Final[list[str]] = [
+    "{author} divorces {target}. 💔",
+    "{author} hands {target} the divorce papers. 📄",
+    "{author} and {target} are splitting up. Who gets the dog? 🐕",
 ]
 
 MEME_SUBREDDITS: Final[list[str]] = [
@@ -760,7 +815,12 @@ class Fun(commands.Cog):
             author=interaction.user.mention,
             target=user.mention,
         )
-        await self.bot.embeds.info_interaction(interaction, title, description)
+        # a GIPHY GIF from the library (owner, 2026-12-06), embedded by link
+        gif = action_gifs.pick(command_name, interaction.guild_id)
+        if gif is None:
+            await self.bot.embeds.info_interaction(interaction, title, description)
+            return
+        await self.bot.embeds.info_interaction(interaction, title, description, image_url=action_gifs.url_of(gif), footer="Via GIPHY")
 
     @app_commands.command(name="ping", description="Check the bot's gateway latency.")
     @app_commands.checks.cooldown(1, 5.0)
@@ -1092,6 +1152,60 @@ class Fun(commands.Cog):
         user: discord.Member | discord.User,
     ) -> None:
         await self._send_action_response(interaction, "kill", user, KILL_MESSAGES, "Totally Fictional Violence")
+
+    @app_commands.command(name="slap", description="Slap someone.")
+    @app_commands.describe(user="Who should get slapped?")
+    @app_commands.checks.cooldown(1, 5.0)
+    async def slap(self, interaction: discord.Interaction, user: discord.Member | discord.User) -> None:
+        await self._send_action_response(interaction, "slap", user, SLAP_MESSAGES, "Slap")
+
+    @app_commands.command(name="punch", description="Punch someone (fictionally).")
+    @app_commands.describe(user="Who should get punched?")
+    @app_commands.checks.cooldown(1, 5.0)
+    async def punch(self, interaction: discord.Interaction, user: discord.Member | discord.User) -> None:
+        await self._send_action_response(interaction, "punch", user, PUNCH_MESSAGES, "Punch")
+
+    @app_commands.command(name="wave", description="Wave at someone.")
+    @app_commands.describe(user="Who are you waving at?")
+    @app_commands.checks.cooldown(1, 5.0)
+    async def wave(self, interaction: discord.Interaction, user: discord.Member | discord.User) -> None:
+        await self._send_action_response(interaction, "wave", user, WAVE_MESSAGES, "Wave")
+
+    @app_commands.command(name="stare", description="Stare at someone.")
+    @app_commands.describe(user="Who are you staring at?")
+    @app_commands.checks.cooldown(1, 5.0)
+    async def stare(self, interaction: discord.Interaction, user: discord.Member | discord.User) -> None:
+        await self._send_action_response(interaction, "stare", user, STARE_MESSAGES, "Stare")
+
+    @app_commands.command(name="lick", description="Lick someone.")
+    @app_commands.describe(user="Who should get licked?")
+    @app_commands.checks.cooldown(1, 5.0)
+    async def lick(self, interaction: discord.Interaction, user: discord.Member | discord.User) -> None:
+        await self._send_action_response(interaction, "lick", user, LICK_MESSAGES, "Lick")
+
+    @app_commands.command(name="squish", description="Squish someone's cheeks.")
+    @app_commands.describe(user="Who should get squished?")
+    @app_commands.checks.cooldown(1, 5.0)
+    async def squish(self, interaction: discord.Interaction, user: discord.Member | discord.User) -> None:
+        await self._send_action_response(interaction, "squish", user, SQUISH_MESSAGES, "Squish")
+
+    @app_commands.command(name="trip", description="Trip someone up.")
+    @app_commands.describe(user="Who should trip?")
+    @app_commands.checks.cooldown(1, 5.0)
+    async def trip(self, interaction: discord.Interaction, user: discord.Member | discord.User) -> None:
+        await self._send_action_response(interaction, "trip", user, TRIP_MESSAGES, "Trip")
+
+    @app_commands.command(name="marry", description="Propose to someone.")
+    @app_commands.describe(user="Who are you proposing to?")
+    @app_commands.checks.cooldown(1, 5.0)
+    async def marry(self, interaction: discord.Interaction, user: discord.Member | discord.User) -> None:
+        await self._send_action_response(interaction, "marry", user, MARRY_MESSAGES, "Marry")
+
+    @app_commands.command(name="divorce", description="Divorce someone.")
+    @app_commands.describe(user="Who are you divorcing?")
+    @app_commands.checks.cooldown(1, 5.0)
+    async def divorce(self, interaction: discord.Interaction, user: discord.Member | discord.User) -> None:
+        await self._send_action_response(interaction, "divorce", user, DIVORCE_MESSAGES, "Divorce")
 
     @app_commands.command(name="trivia", description="Get a multiple-choice trivia question.")
     @app_commands.checks.cooldown(1, 10.0)

@@ -1,0 +1,464 @@
+{
+ "_about": "GIPHY GIFs the user action commands embed (owner, 2026-12-06). id = GIPHY id; the link is https://media.giphy.com/media/<id>/giphy.gif. theme: pop culture, anime, meme, silly or pets. from: owner (their picks) or search.",
+ "divorce": [
+  {
+   "id": "jO2ePlDcDdFZAONsQS",
+   "theme": "meme",
+   "title": "Divorce GIF by Angela Shelton",
+   "from": "owner"
+  },
+  {
+   "id": "Qkq39arx3rOqlP8rcK",
+   "theme": "pop culture",
+   "title": "Sad The End GIF by Hollyoaks",
+   "from": "owner"
+  },
+  {
+   "id": "iRDJWSgrMj6XCMRHNr",
+   "theme": "silly",
+   "title": "Car Breaking Up GIF by megan lockhart",
+   "from": "owner"
+  },
+  {
+   "id": "H5B8XQoh49DOGtsLXr",
+   "theme": "silly",
+   "title": "Sad Break Up GIF by iamnotshane",
+   "from": "owner"
+  }
+ ],
+ "hug": [
+  {
+   "id": "5zM3QKTv7F4FsJav9R",
+   "theme": "pets",
+   "title": "Dogs Embracing GIF",
+   "from": "owner"
+  },
+  {
+   "id": "RPyUPymjO4YJa",
+   "theme": "pop culture",
+   "title": "Adventure Time Hug GIF",
+   "from": "owner"
+  },
+  {
+   "id": "VogNJM2e5i4Pm",
+   "theme": "pop culture",
+   "title": "Adventure Time Hug GIF",
+   "from": "owner"
+  },
+  {
+   "id": "45Lg3ECIw25Fe",
+   "theme": "pop culture",
+   "title": "Big Hero Baymax Comfort GIF",
+   "from": "owner"
+  },
+  {
+   "id": "4CTlTWDNqcBva",
+   "theme": "pop culture",
+   "title": "Get In Dr Evil GIF",
+   "from": "owner"
+  },
+  {
+   "id": "EvYHHSntaIl5m",
+   "theme": "silly",
+   "title": "Get Well Soon Hug GIF",
+   "from": "owner"
+  },
+  {
+   "id": "N0CIxcyPLputW",
+   "theme": "silly",
+   "title": "Pat GIF",
+   "from": "owner"
+  },
+  {
+   "id": "3oEdv4hwWTzBhWvaU0",
+   "theme": "silly",
+   "title": "Sad Best Friends GIF by Lisa Vertudaches",
+   "from": "owner"
+  }
+ ],
+ "kill": [],
+ "kiss": [
+  {
+   "id": "HSqQ6Eku1T3X78vZno",
+   "theme": "anime",
+   "title": "Karekano Kiss GIF",
+   "from": "owner"
+  },
+  {
+   "id": "MQVpBqASxSlFu",
+   "theme": "anime",
+   "title": "Ryuji Takasu Kiss GIF",
+   "from": "owner"
+  },
+  {
+   "id": "CGXnGb7zpsvXD2uwvd",
+   "theme": "pets",
+   "title": "Fun Kiss GIF by Los Angeles Zoo",
+   "from": "owner"
+  },
+  {
+   "id": "W1hd3uXRIbddu",
+   "theme": "pets",
+   "title": "Kitty Kiss GIF",
+   "from": "owner"
+  },
+  {
+   "id": "dYfnPQ8FXSZhe",
+   "theme": "pets",
+   "title": "bear kiss GIF",
+   "from": "owner"
+  }
+ ],
+ "lick": [
+  {
+   "id": "9qsj4xMT3FJnvm3YYO",
+   "theme": "anime",
+   "title": "Blood Lad Phone GIF",
+   "from": "owner"
+  },
+  {
+   "id": "1oTiJoGZkPfIPcE83O",
+   "theme": "anime",
+   "title": "Jojos Bizzare Adventure Jjba GIF",
+   "from": "owner"
+  },
+  {
+   "id": "0YI5q5xswpaD2n9Og2",
+   "theme": "anime",
+   "title": "Touhou Project Cat GIF",
+   "from": "owner"
+  },
+  {
+   "id": "LFNa8wmHn7X0e6U11W",
+   "theme": "pets",
+   "title": "Cat Lick GIF",
+   "from": "owner"
+  },
+  {
+   "id": "5cREBFcGOkC2I",
+   "theme": "pop culture",
+   "title": "Hungry Lilo And Stitch GIF",
+   "from": "owner"
+  },
+  {
+   "id": "nmwnEm0TET2xi",
+   "theme": "pop culture",
+   "title": "Hungry Patrick Star GIF by SpongeBob SquarePants",
+   "from": "owner"
+  },
+  {
+   "id": "JDZuGimacPnJcrlVl9",
+   "theme": "pop culture",
+   "title": "Hungry Thats My Boy GIF by Laff",
+   "from": "owner"
+  },
+  {
+   "id": "l3vR86dbnjSTamNhe",
+   "theme": "pop culture",
+   "title": "Lick Hello GIF by Mario + Rabbids",
+   "from": "owner"
+  },
+  {
+   "id": "yEBp5wtjX2pPqWfhIk",
+   "theme": "silly",
+   "title": "Man Flying GIF",
+   "from": "owner"
+  }
+ ],
+ "marry": [
+  {
+   "id": "vTfFCC3rSfKco",
+   "theme": "silly",
+   "title": "Relationship Love GIF",
+   "from": "owner"
+  }
+ ],
+ "punch": [
+  {
+   "id": "yo3TC0yeHd53G",
+   "theme": "anime",
+   "title": "Saitama GIF",
+   "from": "owner"
+  },
+  {
+   "id": "RySVSQ94mB3qr9IU2s",
+   "theme": "pets",
+   "title": "Cat Boxing GIF",
+   "from": "owner"
+  },
+  {
+   "id": "Y7XgnPqBCRa4Yw2OPZ",
+   "theme": "pets",
+   "title": "Cat Ia GIF",
+   "from": "owner"
+  },
+  {
+   "id": "B16L7eZKgHY8jNlugt",
+   "theme": "pop culture",
+   "title": "Beat Up Gingerbread Man GIF by WWE",
+   "from": "owner"
+  },
+  {
+   "id": "SzC42gUrhHopW",
+   "theme": "pop culture",
+   "title": "Dean Winchester Punch GIF",
+   "from": "owner"
+  },
+  {
+   "id": "LPIaOdW7YXoOUTuwRe",
+   "theme": "pop culture",
+   "title": "Sparring Mike Tyson GIF by DAZN",
+   "from": "owner"
+  },
+  {
+   "id": "xT9DPErFASWkKCaAJW",
+   "theme": "silly",
+   "title": "Tv Show Animation GIF",
+   "from": "owner"
+  }
+ ],
+ "slap": [
+  {
+   "id": "l4DeddeQzgoAfcBHze",
+   "theme": "anime",
+   "title": "Bonk Chika Fujiwara GIF",
+   "from": "owner"
+  },
+  {
+   "id": "RXGNsyRb1hDJm",
+   "theme": "anime",
+   "title": "Sailor Moon Slap GIF",
+   "from": "owner"
+  },
+  {
+   "id": "9U5J7JpaYBr68",
+   "theme": "meme",
+   "title": "Slap Gif GIF",
+   "from": "owner"
+  },
+  {
+   "id": "mEtSQlxqBtWWA",
+   "theme": "meme",
+   "title": "bitch slap GIF",
+   "from": "owner"
+  },
+  {
+   "id": "LrWCuB9VtudZPZgSba",
+   "theme": "pets",
+   "title": "Angry Cat GIF by Respective",
+   "from": "owner"
+  },
+  {
+   "id": "XBFnr8wrKIzbwXc8bf",
+   "theme": "pets",
+   "title": "Chicken Fight GIF by happydog",
+   "from": "owner"
+  },
+  {
+   "id": "lX03hULhgCYQ8",
+   "theme": "pets",
+   "title": "Dog Slapping GIF",
+   "from": "owner"
+  },
+  {
+   "id": "3Lizo2acPyMcnqg5vF",
+   "theme": "silly",
+   "title": "Slap Dont Say That GIF",
+   "from": "owner"
+  },
+  {
+   "id": "Gf3AUz3eBNbTW",
+   "theme": "silly",
+   "title": "Slap Slapping GIF",
+   "from": "owner"
+  }
+ ],
+ "squish": [
+  {
+   "id": "YQbME9dBMYtkSZdQ8w",
+   "theme": "silly",
+   "title": "Cheeks Squeeze GIF",
+   "from": "owner"
+  },
+  {
+   "id": "l49tEgxrt0AYU",
+   "theme": "silly",
+   "title": "Squish GIF",
+   "from": "owner"
+  },
+  {
+   "id": "DExL0S30fcvXHehGDu",
+   "theme": "silly",
+   "title": "Squish Joetrick GIF",
+   "from": "owner"
+  }
+ ],
+ "stare": [
+  {
+   "id": "15pwURcJq20iotEMLi",
+   "theme": "anime",
+   "title": "David Martinez Shock GIF",
+   "from": "owner"
+  },
+  {
+   "id": "WFBpAlZ3L2ykABVZUh",
+   "theme": "anime",
+   "title": "Jjk What GIF",
+   "from": "owner"
+  },
+  {
+   "id": "d2PqO9s7M9CNO",
+   "theme": "anime",
+   "title": "Saitama One Punch Man GIF",
+   "from": "owner"
+  },
+  {
+   "id": "jv8qan4dHWDcsLcYA3",
+   "theme": "meme",
+   "title": "Unimpressed Not Funny GIF",
+   "from": "owner"
+  },
+  {
+   "id": "dwzbqcZT2IubAR6oRg",
+   "theme": "pop culture",
+   "title": "Master Shifu Stare GIF",
+   "from": "owner"
+  },
+  {
+   "id": "MVoX99cLXXU0gq7QuG",
+   "theme": "pop culture",
+   "title": "Prove It Dexter Morgan GIF",
+   "from": "owner"
+  },
+  {
+   "id": "d7fLM8K8FCV39d7Qxz",
+   "theme": "pop culture",
+   "title": "Scared Monster House GIF",
+   "from": "owner"
+  },
+  {
+   "id": "qV57XdnY3xpkIRNnaZ",
+   "theme": "pop culture",
+   "title": "Spongebob Wtf GIF",
+   "from": "owner"
+  },
+  {
+   "id": "PQmB04w7PTKiJD6O5c",
+   "theme": "pop culture",
+   "title": "Stare Shrek GIF",
+   "from": "owner"
+  },
+  {
+   "id": "rSlipMeTcmLxA9ynqx",
+   "theme": "pop culture",
+   "title": "Staring Call Of Duty GIF",
+   "from": "owner"
+  },
+  {
+   "id": "4ZrAuFJI5gJt0A6t4J",
+   "theme": "pop culture",
+   "title": "Staring Don Cheadle GIF",
+   "from": "owner"
+  },
+  {
+   "id": "96DeW8wUdpN96",
+   "theme": "pop culture",
+   "title": "Staring Samuel L Jackson GIF",
+   "from": "owner"
+  },
+  {
+   "id": "Q5bEJQgv4kheOhlMXs",
+   "theme": "pop culture",
+   "title": "Suspicious Spongebob Squarepants GIF",
+   "from": "owner"
+  },
+  {
+   "id": "c5FhF1waAJ5wk",
+   "theme": "pop culture",
+   "title": "The Office No GIF",
+   "from": "owner"
+  },
+  {
+   "id": "13cswZEvNJM7ZK",
+   "theme": "silly",
+   "title": "Comment Spoiler GIF",
+   "from": "owner"
+  },
+  {
+   "id": "IqCZIkSY48eW2Nh0qr",
+   "theme": "silly",
+   "title": "Stare Terrifying GIF",
+   "from": "owner"
+  }
+ ],
+ "trip": [
+  {
+   "id": "pVBUBqNdTdsVuiybM4",
+   "theme": "meme",
+   "title": "Movie Theater Popcorn GIF by MOODMAN",
+   "from": "owner"
+  },
+  {
+   "id": "ZfkoYy1w5506A",
+   "theme": "pets",
+   "title": "Penguin Fail GIF",
+   "from": "owner"
+  },
+  {
+   "id": "vwFuxizsjsWX0ECl0S",
+   "theme": "silly",
+   "title": "Falling Down Wow GIF",
+   "from": "owner"
+  },
+  {
+   "id": "rCUc2lUToNLzO",
+   "theme": "silly",
+   "title": "Hole Falling GIF",
+   "from": "owner"
+  },
+  {
+   "id": "Z9VjNxfI12amHUrwdO",
+   "theme": "silly",
+   "title": "Roller Derby Dancing GIF by Robert E Blackmon",
+   "from": "owner"
+  }
+ ],
+ "wave": [
+  {
+   "id": "Da7tyT3iQ1gKK1MKiK",
+   "theme": "anime",
+   "title": "Goj GIF",
+   "from": "owner"
+  },
+  {
+   "id": "y4nk5bgwpWL6T5Ax9y",
+   "theme": "pets",
+   "title": "Cat Meme GIF",
+   "from": "owner"
+  },
+  {
+   "id": "3ogwFGEHrVxusDbDjO",
+   "theme": "pop culture",
+   "title": "Episode 15 Hello GIF by SpongeBob SquarePants",
+   "from": "owner"
+  },
+  {
+   "id": "gSJ5Q7Uh8Fi4E",
+   "theme": "pop culture",
+   "title": "Lilo And Stitch Hello GIF",
+   "from": "owner"
+  },
+  {
+   "id": "xT9IgG50Fb7Mi0prBC",
+   "theme": "pop culture",
+   "title": "Tom Hanks Hello GIF",
+   "from": "owner"
+  },
+  {
+   "id": "FZcSYI9o2cAaC49uuP",
+   "theme": "silly",
+   "title": "Face Smile GIF",
+   "from": "owner"
+  }
+ ]
+}

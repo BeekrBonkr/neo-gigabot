@@ -41,7 +41,7 @@ CATEGORY_DEFS: Final[list[tuple[str, str, str, list[str]]]] = [
         [
             "ping", "server", "wiki", "weather", "reddit", "meme", "cursed", "gif",
             "cute", "beans", "catfact", "fact", "joke", "8ball", "coinflip", "roll",
-            "ascii", "snipe", "hug", "kiss", "kill", "insult", "trivia", "tictactoe",
+            "ascii", "snipe", "hug", "kiss", "kill", "slap", "punch", "wave", "stare", "lick", "squish", "trip", "marry", "divorce", "insult", "trivia", "tictactoe",
             "simon", "hotpotato",
         ],
     ),
