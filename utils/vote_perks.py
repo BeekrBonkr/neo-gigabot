@@ -10,7 +10,7 @@
 - 100 days: the server's owner gets the bot setting `supporter_role` in the
   support server while the streak lasts. Admins can list the server on the
   public supporters list.
-- 365 days: a free month of the highest tier, kept here until paid tiers exist.
+- 365 days: a free month of Ultimate (the highest tier). It starts by itself, and waits while the server already pays for Ultimate.
 
 The cog (cogs/voting.py) applies roles and looks every 10 minutes; this module
 only keeps the records.
@@ -28,6 +28,7 @@ VOTER_ROLE_SECONDS = 12 * 3600
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 IMAGE_KINDS = ("avatar", "banner")
 GIFT_TIER = "ultimate"
+GIFT_SECONDS = 30 * 86400  # one month of the gift tier
 
 SCHEMA = (
     "CREATE TABLE IF NOT EXISTS voter_role_grants (user_id INTEGER PRIMARY KEY, guild_id INTEGER NOT NULL, granted_at INTEGER NOT NULL)",
@@ -223,6 +224,37 @@ def give_gifts(storage_path: Path, guild_id: int, streak: int, now: float | None
                                    (int(guild_id), run_start, number, GIFT_TIER, current))
                 new.append(number)
     return new
+
+
+def gift_until(storage_path: Path, guild_id: int, now: float | None = None) -> int | None:
+    """When the server's running gift month ends, or None if none is running."""
+    current = int(now if now is not None else time.time())
+    ensure(storage_path)
+    with connect(storage_path) as connection:
+        row = connection.execute("SELECT MAX(used_at) FROM vote_gifts WHERE guild_id = ? AND used_at IS NOT NULL", (int(guild_id),)).fetchone()
+    started = row[0] if row else None
+    return int(started) + GIFT_SECONDS if started and current < int(started) + GIFT_SECONDS else None
+
+
+def start_gift(storage_path: Path, guild_id: int, bought_tier: str, now: float | None = None) -> int | None:
+    """Start the next waiting gift month, unless one is running or the server
+    already pays for the gift tier (then the gift waits until that ends: the
+    owner wanted it to be a free month either way). Returns the gift's number."""
+    current = int(now if now is not None else time.time())
+    if bought_tier == GIFT_TIER or gift_until(storage_path, guild_id, current):
+        return None
+    with connect(storage_path) as connection:
+        row = connection.execute("SELECT id, number FROM vote_gifts WHERE guild_id = ? AND used_at IS NULL ORDER BY id LIMIT 1", (int(guild_id),)).fetchone()
+        if row is None:
+            return None
+        connection.execute("UPDATE vote_gifts SET used_at = ? WHERE id = ?", (current, int(row["id"])))
+    return int(row["number"])
+
+
+def waiting_gifts(storage_path: Path) -> list[dict[str, Any]]:
+    ensure(storage_path)
+    with connect(storage_path) as connection:
+        return [dict(r) for r in connection.execute("SELECT guild_id, number FROM vote_gifts WHERE used_at IS NULL")]
 
 
 def gifts(storage_path: Path, guild_id: int) -> list[dict[str, Any]]:

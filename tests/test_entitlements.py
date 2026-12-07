@@ -55,3 +55,19 @@ def test_purchase_buttons_only_when_buying_is_on_and_this_bot_sells(monkeypatch)
     assert voting.purchase_sku("plus") == PLUS
     monkeypatch.setenv("ENTITLEMENT_APP_ID", "1048763611687948421")  # Beta reading the live app's purchases
     assert voting.purchase_sku("plus") is None
+
+
+def test_a_365_day_gift_is_a_free_month_of_ultimate_that_waits_while_paid(storage):
+    from utils import vote_perks
+
+    vote_perks.ensure(storage)
+    from utils.db import connect
+    with connect(storage) as c:
+        c.execute("INSERT INTO vote_gifts (guild_id, run_start, number, tier, months, given_at) VALUES (?, 0, 1, 'ultimate', 1, 0)", (GUILD,))
+    now = time.time()
+    assert vote_perks.start_gift(storage, GUILD, "ultimate", now) is None  # already pays for Ultimate: the gift waits
+    assert vote_perks.start_gift(storage, GUILD, "free", now) == 1
+    assert vote_perks.gift_until(storage, GUILD, now) == int(now) + vote_perks.GIFT_SECONDS
+    tiers.load(storage)
+    assert tiers.tier(GUILD) == "ultimate"
+    assert vote_perks.gift_until(storage, GUILD, now + vote_perks.GIFT_SECONDS + 1) is None

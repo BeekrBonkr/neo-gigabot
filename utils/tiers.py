@@ -137,6 +137,12 @@ def _standing(gid: int) -> tuple[str, float]:
     if TIER_ORDER.index(bought) > TIER_ORDER.index(found):
         found = bought
     try:
+        from utils import vote_perks  # a 365-day streak's free month
+        if vote_perks.gift_until(_storage, gid):
+            found = vote_perks.GIFT_TIER
+    except Exception:  # noqa: BLE001
+        pass
+    try:
         extra = votes.server_streak(_storage, gid)["bonus"] if found != "free" else 0.0
     except Exception:  # noqa: BLE001
         extra = 0.0

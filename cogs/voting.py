@@ -328,6 +328,12 @@ class Voting(commands.Cog):
             streak = votes.server_streak(storage, guild_id)["streak"]
             for number in vote_perks.give_gifts(storage, guild_id, streak):
                 LOGGER.info("Guild %s earned 365-day gift number %s", guild_id, number)
+        from utils import entitlements
+        for guild_id in {g["guild_id"] for g in vote_perks.waiting_gifts(storage)}:
+            started = vote_perks.start_gift(storage, guild_id, entitlements.guild_tier(storage, guild_id))
+            if started:
+                tiers.forget(guild_id)
+                LOGGER.info("Guild %s started its free month of %s (gift %s)", guild_id, vote_perks.GIFT_TIER, started)
 
     @tasks.loop(minutes=10)
     async def grace_warnings(self) -> None:

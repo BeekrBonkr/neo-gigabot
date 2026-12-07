@@ -42,6 +42,7 @@ from utils import ratelimits
 from utils import tiers
 from utils import votes
 from utils import vote_perks
+from utils import entitlements
 from utils import content_filter
 from utils import bot_settings
 from utils import site_access
@@ -1690,6 +1691,8 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         state["streak"] = votes.server_streak(self.storage, guild.id)["streak"]
         state["sites"] = votes.SITES
         state["links"] = votes.vote_links(guild.id)
+        state["tier"] = tiers.tier(guild.id)
+        state["tier_name"] = tiers.TIER_NAMES[state["tier"]]
         return web.json_response(state)
 
     async def h_guild_voting(self, request: web.Request) -> web.Response:
@@ -1706,7 +1709,9 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             "plus": plus, "streak": streak, "voters": voters, "usage": tiers.usage(guild.id), "sites": votes.SITES,
             "links": votes.vote_links(guild.id), "profile": vote_perks.profile(self.storage, guild.id),
             "options": {k: v for k, v in vote_perks.options(self.storage, guild.id).items() if k != "announced"},
-            "gifts": vote_perks.gifts(self.storage, guild.id),
+            "gifts": vote_perks.gifts(self.storage, guild.id), "gift_until": vote_perks.gift_until(self.storage, guild.id),
+            "bought": entitlements.guild_tier(self.storage, guild.id),
+            "bought_test": any(e["test"] for e in entitlements.active(self.storage, guild.id)),
         })
 
     async def h_guild_voting_options(self, request: web.Request) -> web.Response:
