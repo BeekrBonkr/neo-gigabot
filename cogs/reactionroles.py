@@ -147,7 +147,7 @@ class ReactionRoleBuilderView(discord.ui.View):
             self._build_idle_items()
             await cancel_interaction.response.edit_message(
                 embed=self.cog.bot.embeds.info_embed(
-                    "Reaction Role Builder", "Cancelled that mapping. Press **Add Mapping** to try again, or **Done** to finish."
+                    "Reaction Role Builder", "Canceled that mapping. Press **Add Mapping** to try again, or **Done** to finish."
                 ),
                 view=self,
             )

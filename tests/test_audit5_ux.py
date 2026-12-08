@@ -112,7 +112,6 @@ def test_UXR_15_the_retired_schedule_group_is_one_pointer_not_three():
 
 # ---------- house style ----------
 
-@pytest.mark.xfail(strict=True, reason="UXR-13: \"Cancelled\" (British) in confirmation replies; the house style is American (\"Canceled\")")
 def test_UXR_13_replies_use_american_spelling():
     british = re.compile(r'"[^"\n]*\b(Cancelled|cancelling|colour|centre|favourite|behaviour|licence)\b[^"\n]*"')
     found = []
@@ -141,12 +140,10 @@ def _dashes() -> list[str]:
 
 
 def test_the_dashes_left_in_replies_are_the_five_from_before_the_range():
-    """Nothing added since 345265a uses an em or en dash; these five are older (UXR-13 lists them)."""
-    files = [found.rsplit(":", 1)[0] for found in _dashes()]  # by file: line numbers move with every edit
-    assert files == ["cogs/music.py", "cogs/music.py", "cogs/settings.py", "cogs/settings.py", "cogs/settings.py"]
+    """Nothing added since 345265a uses an em or en dash; the five older ones UXR-13 listed are gone too (audit 5, UX-108)."""
+    assert _dashes() == []
 
 
-@pytest.mark.xfail(strict=True, reason="UXR-13: five replies still join clauses with an em dash (/playlist profile and liked, /settings), against the owner's no-dash rule")
 def test_UXR_13_no_dash_is_used_as_a_dash_in_what_the_bot_says():
     assert not _dashes()
 

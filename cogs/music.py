@@ -3336,7 +3336,7 @@ class PlaylistGroup(app_commands.Group):
         lines = []
         for playlist in visible:
             marker = "🔒" if playlist["status"] == "private" else "🌐"
-            lines.append(f"{marker} **{playlist['display_name']}** — {len(playlist['songs'])} song(s), ❤️ {len(playlist['likes'])}")
+            lines.append(f"{marker} **{playlist['display_name']}**: {len(playlist['songs'])} song(s), ❤️ {len(playlist['likes'])}")
 
         entries = [(target.id, playlist) for playlist in visible]
         view = PlaylistPickerView(
@@ -3393,7 +3393,7 @@ class PlaylistGroup(app_commands.Group):
             await self.cog.bot.embeds.info_interaction(interaction, "No Liked Playlists", "You haven't liked any playlists yet.")
             return
 
-        lines = [f"**{p['display_name']}** (owner <@{p['owner_id']}>) — {len(p['songs'])} song(s)" for p in liked_playlists]
+        lines = [f"**{p['display_name']}** (owner <@{p['owner_id']}>): {len(p['songs'])} song(s)" for p in liked_playlists]
         entries = [(p["owner_id"], p) for p in liked_playlists]
         view = PlaylistPickerView(
             cog=self.cog, viewer_id=interaction.user.id, entries=entries, lines=lines, title="Playlists You've Liked"

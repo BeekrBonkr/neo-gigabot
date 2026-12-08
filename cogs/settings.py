@@ -1131,7 +1131,7 @@ class SettingsDashboardView(discord.ui.View):
     @staticmethod
     def _on_off(enabled: bool, detail: str | None = None) -> str:
         if enabled:
-            return f"🟢 On — {detail}" if detail else "🟢 On"
+            return f"🟢 On: {detail}" if detail else "🟢 On"
         return "⚫ Off"
 
     def _module_state(self, settings: dict, module: str, configured: bool, detail: str | None = None) -> str:
@@ -1151,7 +1151,7 @@ class SettingsDashboardView(discord.ui.View):
         label, emoji, blurb = next(
             (label, emoji, blurb) for value, label, emoji, blurb in CATEGORIES if value == self.category
         )
-        embed = self.bot.embeds.create(title=f"{emoji} Server Settings — {label}", color=self.bot.embeds.default_color)
+        embed = self.bot.embeds.create(title=f"{emoji} Server Settings: {label}", color=self.bot.embeds.default_color)
         embed.description = blurb
         if self._notice:
             embed.description = f"{self._notice}\n\n{blurb}"
@@ -1201,7 +1201,7 @@ class SettingsDashboardView(discord.ui.View):
                 if int(settings.get("warn_window_days", 0) or 0) > 0:
                     escalation += f"\nOnly counting warnings from the last **{settings.get('warn_window_days')}** day(s)"
             else:
-                escalation = "⚫ Off — no automatic action on warnings"
+                escalation = "⚫ Off: no automatic action on warnings"
             embed.add_field(name="Warning Escalation", value=escalation, inline=False)
         elif self.category == "modlog":
             mod_log_enabled = bool(settings.get("mod_log_enabled")) and bool(settings.get("mod_log_channel_id"))

@@ -1243,7 +1243,7 @@ class Moderation(commands.Cog):
 
         async def cancelled() -> None:
             try:
-                await interaction.edit_original_response(embed=self.bot.embeds.info_embed("Cancelled", "No roles were changed."), view=None)
+                await interaction.edit_original_response(embed=self.bot.embeds.info_embed("Canceled", "No roles were changed."), view=None)
             except discord.HTTPException:
                 pass
 
@@ -1345,7 +1345,7 @@ class Moderation(commands.Cog):
         await view.wait()
 
         if not view.value:
-            await interaction.edit_original_response(embed=self.bot.embeds.info_embed("Cancelled", "No members were kicked."), view=None)
+            await interaction.edit_original_response(embed=self.bot.embeds.info_embed("Canceled", "No members were kicked."), view=None)
             return
 
         reason = f"Prune ({reason_label}) by {interaction.user}"
