@@ -9,6 +9,7 @@ bot's.
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import discord
@@ -325,6 +326,12 @@ def runtime_problem(storage_path, guild: Any, automation: dict[str, Any]) -> str
     return None
 
 
+RISKY_NOTICES_PER_WINDOW = 3
+RISKY_WINDOW_SECONDS = 600
+_risky_told: dict[int, list[float]] = {}  # server -> when its last notices went out
+_risky_held: dict[int, int] = {}  # server -> notices held back since
+
+
 async def tell_risky_publish(guild: Any, member: Any, saved: dict[str, Any], rule: dict[str, Any], before: dict[str, Any] | None) -> None:
     """Post in the log channel when an automation (or a module's spot) with risky blocks (the
     ones that ask for a confirmation tick) is published, or its risks or its saver change, so
@@ -341,9 +348,21 @@ async def tell_risky_publish(guild: Any, member: Any, saved: dict[str, Any], rul
     channel = _log_channel(guild)
     if channel is None:
         return
+    # At most RISKY_NOTICES_PER_WINDOW a server in 10 minutes, so flipping a risky option on
+    # each publish can't flood the log channel or bury a real notice (audit 5, F-222).
+    now = time.monotonic()
+    told = [t for t in _risky_told.get(guild.id, []) if now - t < RISKY_WINDOW_SECONDS]
+    if len(told) >= RISKY_NOTICES_PER_WINDOW:
+        _risky_told[guild.id] = told
+        _risky_held[guild.id] = _risky_held.get(guild.id, 0) + 1
+        return
+    _risky_told[guild.id] = told + [now]
+    held = _risky_held.pop(guild.id, 0)
+    more = (f"\n({held} more risky publish{'es' if held != 1 else ''} in this server went unannounced in the last 10 minutes: "
+            "see the automations page.)") if held else ""
     embed = discord.Embed(title="Automation with risky blocks published", color=discord.Color.orange(),
                           description=f"**{discord.utils.escape_markdown(saved['name'])}**, published by {member.mention}. It runs with their permissions.\n"
-                                      + "\n".join(f"• {risk}" for risk in risks))
+                                      + "\n".join(f"• {risk}" for risk in risks) + more)
     try:
         await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
     except (discord.HTTPException, AttributeError):

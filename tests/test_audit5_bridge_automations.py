@@ -132,8 +132,6 @@ def test_the_notice_is_posted_again_when_someone_else_publishes_or_the_risks_cha
     run(storage, scenario)
 
 
-@pytest.mark.xfail(strict=True, reason="EDT-7: adding and removing a risky option on each publish posts a notice every time, with no limit "
-                                       "(the website allows 10 publishes a minute per person)")
 def test_EDT_7_risky_notices_are_limited(storage):
     async def scenario(w, call, posted):
         status, reply = await call("POST", AUTOMATIONS, action="save", name="Flip", rule=HELLO)

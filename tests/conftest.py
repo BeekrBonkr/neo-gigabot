@@ -53,3 +53,13 @@ def _no_content_filter_models(request, monkeypatch):
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "real_models: run the content filter's real models (skipped when not downloaded)")
+
+
+@pytest.fixture(autouse=True)
+def _fresh_risky_notice_counts():
+    """The risky-publish notice is limited per server (audit 5, F-222); each test starts fresh."""
+    from utils.automations import access
+
+    access._risky_told.clear()
+    access._risky_held.clear()
+
