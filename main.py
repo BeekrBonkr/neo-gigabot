@@ -13,7 +13,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from utils import discord_patches, error_alerts, tiers, usage_counts, user_app
+from utils import busy, discord_patches, error_alerts, tiers, usage_counts, user_app
 from cogs.voting import uncredited_notice
 from utils.automations import hooks as automation_hooks
 from utils.command_log import record_command
@@ -353,11 +353,16 @@ class GigaBot(commands.Bot):
             "Unhandled error in %s", event_method, extra={"guild_id": guild.id if guild else None})  # for the Errors page
         error_alerts.record_event_error(self.storage_path, event_method, error)
 
+    async def on_interaction(self, interaction: discord.Interaction) -> None:
+        if interaction.type == discord.InteractionType.application_command:
+            busy.command_started(interaction.id)  # a scheduled restart can wait for it (utils/busy.py)
+
     async def on_app_command_completion(
         self,
         interaction: discord.Interaction,
         command: app_commands.Command | app_commands.ContextMenu,
     ) -> None:
+        busy.command_finished(interaction.id)
         await record_command(self.storage_path, interaction, command, status="OK")
         automation_hooks.command_used(self, interaction, command)
         await uncredited_notice(self, interaction, command)
@@ -368,6 +373,7 @@ class GigaBot(commands.Bot):
         error: app_commands.AppCommandError,
     ) -> None:
         command = interaction.command
+        busy.command_finished(interaction.id)
         automation_hooks.command_used(self, interaction, command, error_kind(error))
 
         if isinstance(error, app_commands.CommandOnCooldown):

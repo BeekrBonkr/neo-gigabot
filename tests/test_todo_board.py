@@ -110,3 +110,60 @@ def test_waiting_entries_are_capped():
         handler.emit(_record("cogs.x", f"boom {n}"))
     entries = handler.take_batch(None)["entries"]
     assert len(entries) == error_alerts.MAX_ENTRIES and entries[-1]["message"] == f"boom {error_alerts.MAX_ENTRIES + 49}"
+
+
+# ---------- item 7: what a scheduled restart waits for ----------
+
+def test_commands_count_while_running_and_a_lost_one_stops_counting(monkeypatch):
+    from utils import busy
+    busy._started.clear()
+    busy.command_started(1)
+    busy.command_started(2)
+    busy.command_finished(1)
+    busy.command_finished(99)  # one we never saw start
+    assert busy.commands_running() == 1
+    later = busy.time.monotonic() + busy.STALE + 1
+    monkeypatch.setattr(busy.time, "monotonic", lambda: later)
+    assert busy.commands_running() == 0
+
+
+def test_the_bridge_says_what_is_busy(storage):
+    import asyncio
+    from types import SimpleNamespace
+
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from cogs.panel_bridge import PanelBridge
+    from utils import busy
+
+    playing = SimpleNamespace(guild=SimpleNamespace(id=111111111111111111, name="Loud"), is_playing=lambda: True)
+    paused = SimpleNamespace(guild=SimpleNamespace(id=222222222222222222, name="Quiet"), is_playing=lambda: False)
+    engine = SimpleNamespace(busy=lambda: 3)
+    bot = SimpleNamespace(storage_path=storage, guilds=[], voice_clients=[playing, paused], get_guild=lambda _id: None,
+                          get_cog=lambda name: SimpleNamespace(engine=engine) if name == "Automations" else None)
+    cog = PanelBridge(bot)
+    cog._token = "t" * 40
+    busy._started.clear()
+    busy.command_started(5)
+
+    async def run():
+        async with TestClient(TestServer(cog.build_app())) as client:
+            response = await client.get("/v1/busy", headers={"Authorization": "Bearer " + "t" * 40})
+            return response.status, await response.json()
+
+    status, body = asyncio.run(run())
+    busy._started.clear()
+    assert status == 200 and body == {"music": 1, "music_guilds": [{"id": "111111111111111111", "name": "Loud"}], "commands": 1, "automations": 3}
+
+
+def test_the_automation_engine_counts_events_running_and_queued(storage):
+    import asyncio
+
+    from utils.automations.engine import Engine
+
+    engine = Engine(storage, None)
+    assert engine.busy() == 0
+    engine._queues[1] = asyncio.Queue()
+    engine._queues[1].put_nowait("x")
+    engine._active = 2
+    assert engine.busy() == 3

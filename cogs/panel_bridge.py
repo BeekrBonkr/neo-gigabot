@@ -38,6 +38,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from utils import bans as bot_bans
+from utils import busy
 from utils import ratelimits
 from utils import tiers
 from utils import votes
@@ -438,6 +439,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         r.add_post("/v1/actions/presence", self.h_presence)
         r.add_post("/v1/actions/avatar", self.h_avatar)
         r.add_post("/v1/actions/restart", self.h_restart)
+        r.add_get("/v1/busy", self.h_busy)
         r.add_post("/v1/notify", self.h_notify)
         r.add_post("/v1/errors/take", self.h_errors_take)
         r.add_get("/v1/announce/channel/{channel_id}", self.h_announce_channel)
@@ -2003,6 +2005,20 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         log.info("Restart requested by owner via web panel")
         restart.restart(self.bot)  # after a moment, so the HTTP response goes out first
         return web.json_response({"ok": True})
+
+    async def h_busy(self, request: web.Request) -> web.Response:
+        """What the bot is in the middle of, for a scheduled restart that waits until it is quiet: servers where music
+        is playing (not paused), slash commands still running, and automation events being run or queued."""
+        playing = [vc.guild for vc in self.bot.voice_clients
+                   if getattr(vc, "guild", None) is not None and callable(getattr(vc, "is_playing", None)) and vc.is_playing()]
+        cog = self.bot.get_cog("Automations")
+        engine = getattr(cog, "engine", None)
+        return web.json_response({
+            "music": len(playing),
+            "music_guilds": [{"id": str(g.id), "name": g.name} for g in playing[:25]],
+            "commands": busy.commands_running(),
+            "automations": engine.busy() if engine is not None and hasattr(engine, "busy") else 0,
+        })
 
     async def h_errors_take(self, request: web.Request) -> web.Response:
         """Errors outside slash commands that are due for an owner alert: each

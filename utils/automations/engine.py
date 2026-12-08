@@ -450,6 +450,7 @@ class Engine:
         self.now = now or (lambda: datetime.now(timezone.utc))
         self._queues: dict[int, asyncio.Queue] = {}
         self._workers: dict[int, asyncio.Task] = {}
+        self._active = 0  # events being worked on right now, across servers
 
     # ---------- entry points ----------
 
@@ -480,10 +481,18 @@ class Engine:
             except asyncio.TimeoutError:
                 self._workers.pop(guild_id, None)
                 return
+            self._active += 1
             try:
                 await self.process(event)
             except Exception:  # noqa: BLE001 - one bad automation must not stop the server's others
                 LOGGER.exception("Automation run failed in guild %s", guild_id)
+            finally:
+                self._active -= 1
+
+    def busy(self) -> int:
+        """Automation events being run or waiting in a queue right now (not ones paused on a Wait block, which
+        carry on after a restart)."""
+        return self._active + sum(queue.qsize() for queue in self._queues.values())
 
     async def decide(self, event: Event, deadline: float | None = None) -> dict[str, Any] | None:
         """Run the server's "A command is about to run" automations right away
