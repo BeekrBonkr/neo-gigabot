@@ -997,7 +997,10 @@ class ImageToolkit:
         async with self.bot.http_session.get(url, timeout=aiohttp.ClientTimeout(total=20), allow_redirects=False) as response:
             if 300 <= getattr(response, "status", 200) < 400:
                 raise ValueError("That image link leads somewhere else. Upload the image or attach it directly.")
-            response.raise_for_status()
+            if getattr(response, "status", 200) >= 400:
+                # Discord's copy of a picture from another site can be refused (a GIPHY link's copy answered
+                # 401) or gone: the person can't fix that link, so say so plainly instead of reporting a bug.
+                raise ValueError("Discord wouldn't hand over that embedded image. Save it and attach it to the command instead.")
             if response.content_length is not None and response.content_length > max_bytes:
                 raise ValueError(f"That image is too large (max {max_bytes // (1024 * 1024)} MB).")
             data = bytearray()

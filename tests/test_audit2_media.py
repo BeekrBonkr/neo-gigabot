@@ -789,3 +789,23 @@ def test_music_play_errors_are_private():
     interaction.delete_original_response = delete
     asyncio.run(Music.play.callback(cog, interaction, "song"))
     assert log == ["delete"] and interaction.followups[-1]["ephemeral"] is True
+
+
+def test_a_refused_embedded_image_gets_a_plain_message_not_a_bug_report():
+    """Discord's copy of a GIPHY link answered 401 on live (2026-12-08): the person sees what to do, and it isn't
+    logged as an unexpected error."""
+    class Refused:
+        status = 401
+        content_length = None
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    toolkit = ImageToolkit(SimpleNamespace(http_session=SimpleNamespace(get=lambda url, **kw: Refused())))
+    with pytest.raises(ValueError) as caught:
+        asyncio.run(toolkit.fetch_bytes_from_url("https://images-ext-1.discordapp.net/external/abc/https/media3.giphy.com/media/x/giphy.gif"))
+    assert "attach it" in str(caught.value)
+    assert toolkit.user_error_message(caught.value) == str(caught.value)
