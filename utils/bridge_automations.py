@@ -360,6 +360,9 @@ class AutomationRoutes:
         risks = model.dangers(rule)
         if not risks:
             return
+        # a row that was never published (saved as a draft first, the editor's usual order) counts as new (audit 5, F-209)
+        if before is not None and not before.get("published"):
+            before = None
         if before is not None and model.dangers(before.get("rule") or {}) == risks and int(before.get("updated_by") or 0) == member.id:
             return
         channel = access._log_channel(guild)

@@ -366,9 +366,9 @@ def test_the_risky_notice_names_no_one_twice_pings_no_one_and_never_fails_the_sa
     content, embed = world.log.sent[0]
     assert content is None and "Kick \\*them\\*" in embed.description and "removes members" in embed.description
     # the same person publishing the same risks again: no second notice; another person: one more
-    asyncio.run(tell(world.guild, world.mod, saved, risky, {"rule": risky, "updated_by": world.mod.id}))
+    asyncio.run(tell(world.guild, world.mod, saved, risky, {"rule": risky, "updated_by": world.mod.id, "published": True}))
     assert len(world.log.sent) == 1
-    asyncio.run(tell(world.guild, world.sam, saved, risky, {"rule": risky, "updated_by": world.mod.id}))
+    asyncio.run(tell(world.guild, world.sam, saved, risky, {"rule": risky, "updated_by": world.mod.id, "published": True}))
     assert len(world.log.sent) == 2
     asyncio.run(tell(world.guild, world.mod, saved, rule_of({"id": "a", "type": "add_role", "options": {"role": "1"}}), None))
     assert len(world.log.sent) == 2  # nothing risky: nothing said

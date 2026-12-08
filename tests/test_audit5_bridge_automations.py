@@ -85,8 +85,6 @@ def test_a_risky_automation_published_in_one_step_is_announced(storage):
     run(storage, scenario)
 
 
-@pytest.mark.xfail(strict=True, reason="EDT-2: Save (a draft) and then Publish, the editor's usual order, posts no risky-publish notice: "
-                                       "the unpublished draft row already has the same risks and the same saver")
 def test_EDT_2_risky_notice_is_posted_when_a_draft_is_published(storage):
     async def scenario(w, call, posted):
         status, reply = await call("POST", AUTOMATIONS, action="draft", name="Purge", rule=PURGE)
