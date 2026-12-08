@@ -369,3 +369,11 @@ def test_F_251_a_purchase_is_found_by_id_and_one_with_no_server_is_not_kept(stor
     assert entitlements.get_row(storage, 7)["id"] == "7" and entitlements.get_row(storage, 8) is None
     assert entitlements.record(storage, _real(9, PRO, guild=None)) is None
     assert entitlements.get_row(storage, 9) is None
+
+
+def test_F_251_a_resent_vote_with_no_id_or_time_counts_once(storage):
+    """Audit 5, F-251: the older top.gg format has no vote ID or time; the list's resend minutes later is the same vote."""
+    now = int(time.time())
+    assert votes.record(storage, "topgg", 9, now=now)["recorded"]
+    assert not votes.record(storage, "topgg", 9, now=now + 120)["recorded"]
+    assert votes.record(storage, "topgg", 9, now=now + 13 * 3600)["recorded"]  # the next real vote, 12 hours on

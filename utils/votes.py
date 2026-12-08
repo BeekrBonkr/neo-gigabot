@@ -87,10 +87,12 @@ def record(storage_path: Path, site: str, user_id: Any, *, voted_at: Any = None,
     ensure_table(storage_path)
     with connect(storage_path) as connection:
         same = connection.execute("SELECT id FROM votes WHERE site = ? AND site_vote_id = ?", (site, vote_id)).fetchone()
-        if same is None and site == "dbl" and not str(site_vote_id or "").strip():
+        # no ID of its own: discordbotlist.com always, and the older top.gg format or an untimed rank.top vote, whose resend
+        # (after a slow answer) would otherwise count twice; a list takes one vote per member every 12 hours (audit 5, F-251)
+        if same is None and not str(site_vote_id or "").strip() and (site == "dbl" or voted_at is None):
             same = connection.execute(
-                "SELECT id FROM votes WHERE site = 'dbl' AND user_id = ? AND voted_at > ? AND voted_at < ?",
-                (user, when - SAME_VOTE_SECONDS, when + SAME_VOTE_SECONDS)).fetchone()
+                "SELECT id FROM votes WHERE site = ? AND user_id = ? AND voted_at > ? AND voted_at < ?",
+                (site, user, when - SAME_VOTE_SECONDS, when + SAME_VOTE_SECONDS)).fetchone()
         if same is not None:
             return {"recorded": False, "reason": "duplicate", "id": int(same["id"])}
         cursor = connection.execute(
