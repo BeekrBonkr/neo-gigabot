@@ -27,6 +27,7 @@ import random
 import re
 import time
 from collections import deque
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +40,7 @@ from discord.ext import commands
 
 from utils import bans as bot_bans
 from utils import busy
+from utils import owner_tiers
 from utils import ratelimits
 from utils import tiers
 from utils import votes
@@ -382,6 +384,8 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         r.add_post("/v1/guilds/{guild_id}/invite", self.h_guild_invite)
         r.add_get("/v1/guilds/{guild_id}/limits", self.h_limits_get)
         r.add_put("/v1/guilds/{guild_id}/limits", self.h_limits_put)
+        r.add_get("/v1/guilds/{guild_id}/owner-tier", self.h_owner_tier_get)
+        r.add_post("/v1/guilds/{guild_id}/owner-tier", self.h_owner_tier_post)
         r.add_get("/v1/subscriptions", self.h_subscriptions)
         r.add_post("/v1/subscriptions/sync", self.h_subscriptions_sync)
         r.add_post("/v1/subscriptions/test", self.h_subscriptions_test)
@@ -1637,6 +1641,101 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             raise BridgeError(400, str(exc)) from exc
         return web.json_response(view)
 
+    # ---------- owner panel: one server's tier (owner's tier controls, step 2, 2026-12-08) ----------
+
+    def _owner_tier_view(self, guild_id: int) -> dict[str, Any]:
+        level = tiers.tier(guild_id)
+        where = tiers.source(guild_id)
+        purchases = []
+        for row in entitlements.owned(self.storage, guild_id):
+            purchases.append({**row, "tier_name": tiers.TIER_NAMES.get(row["tier"], row["tier"]), "status": entitlements.status(row)})
+        streak = votes.server_streak(self.storage, guild_id)
+        return {
+            "tier": level, "tier_name": tiers.TIER_NAMES[level], "tier_label": tiers.tier_label(guild_id),
+            "source": where, "source_name": tiers.SOURCE_NAMES[where], "tiers": {k: tiers.TIER_NAMES[k] for k in owner_tiers.TIERS},
+            "grant": owner_tiers.granted(self.storage, guild_id), "purchases": purchases,
+            "plus": votes.plus_state(self.storage, guild_id),
+            "gift_until": vote_perks.gift_until(self.storage, guild_id), "gifts": vote_perks.gifts(self.storage, guild_id),
+            "gift_tier": tiers.TIER_NAMES.get(vote_perks.GIFT_TIER, vote_perks.GIFT_TIER),
+            "streak": {k: streak[k] for k in ("streak", "best", "bonus", "freezes_left", "extra_freezes", "set_by_owner", "voted_today")},
+            "freeze_from": votes.FREEZE_FROM,
+            "votes": votes.credited_votes(self.storage, guild_id), "sites": votes.SITES,
+            "look": {**vote_perks.profile(self.storage, guild_id), "blocked": owner_tiers.look_blocked(self.storage, guild_id),
+                     "unlocked": votes.has_perk(self.storage, guild_id, "profile")},
+        }
+
+    async def h_owner_tier_get(self, request: web.Request) -> web.Response:
+        return web.json_response(self._owner_tier_view(self._guild_id(request)))
+
+    async def _clear_look(self, guild_id: int, reason: str) -> None:
+        """Take the custom look off the bot in that server now, if it is on."""
+        guild = self.bot.get_guild(guild_id)
+        if guild is None or not vote_perks.profile(self.storage, guild_id)["applied"]:
+            return
+        try:
+            await guild.me.edit(avatar=None, banner=None, reason=reason)
+            vote_perks.mark_applied(self.storage, guild_id, False)
+        except discord.HTTPException as exc:  # the voting loop tries again
+            log.info("Could not reset the bot's look in %s: %s", guild_id, exc)
+
+    async def h_owner_tier_post(self, request: web.Request) -> web.Response:
+        """The owner's actions on one server's tier. Grants live only in this bot's database: nothing is created
+        on Discord. {"action": grant | revoke | gift_start | gift_end | streak_set | streak_clear | freeze |
+        votes_add | votes_remove | look_remove | look_block | look_unblock, ...}. Returns the view and "done", a
+        sentence for the owner's audit log."""
+        guild_id = self._guild_id(request)
+        body = await self._json(request)
+        action = str(body.get("action") or "")
+        try:
+            if action == "grant":
+                given = owner_tiers.grant(self.storage, guild_id, str(body.get("tier") or ""), body.get("until"), str(body.get("note") or ""))
+                done = f"Granted {tiers.TIER_NAMES[given['tier']]} " + (f"until {_day(given['until'])}" if given["until"] else "with no end date")
+            elif action == "revoke":
+                if not owner_tiers.revoke(self.storage, guild_id):
+                    raise BridgeError(400, "That server has no tier from you.")
+                done = "Revoked the tier you granted"
+            elif action == "gift_start":
+                ends = vote_perks.owner_start_gift(self.storage, guild_id)
+                done = f"Started a gift month of {tiers.TIER_NAMES.get(vote_perks.GIFT_TIER, vote_perks.GIFT_TIER)}, until {_day(ends)}"
+            elif action == "gift_end":
+                if not vote_perks.owner_end_gift(self.storage, guild_id):
+                    raise BridgeError(400, "No gift month is running there.")
+                done = "Ended the gift month"
+            elif action == "streak_set":
+                votes.set_streak(self.storage, guild_id, body.get("value"))
+                done = f"Set the streak to {int(body.get('value'))}"
+            elif action == "streak_clear":
+                votes.set_streak(self.storage, guild_id, None)
+                done = "Put the streak back to what the votes give"
+            elif action == "freeze":
+                extra = votes.give_freeze(self.storage, guild_id)
+                done = f"Gave a streak freeze ({extra} extra this month)"
+            elif action == "votes_add":
+                site = str(body.get("site") or "")
+                added = votes.add_owner_votes(self.storage, guild_id, site, body.get("count"))
+                done = f"Added {added} vote{'s' if added != 1 else ''} on {votes.SITES[site]}"
+            elif action == "votes_remove":
+                result = votes.remove_votes(self.storage, list(body.get("ids") or []), guild_id=guild_id)
+                if not result["removed"]:
+                    raise BridgeError(400, "Pick the votes to remove.")
+                done = f"Removed {result['removed']} vote{'s' if result['removed'] != 1 else ''}"
+            elif action in ("look_remove", "look_block"):
+                for kind in vote_perks.IMAGE_KINDS:
+                    vote_perks.save_image(self.storage, guild_id, kind, None)
+                if action == "look_block":
+                    owner_tiers.block_look(self.storage, guild_id, True, str(body.get("reason") or ""))
+                await self._clear_look(guild_id, "Custom look removed by the bot's developer")
+                done = "Removed the bot's custom look" + (" and blocked the server from setting one" if action == "look_block" else "")
+            elif action == "look_unblock":
+                owner_tiers.block_look(self.storage, guild_id, False)
+                done = "Let the server set a custom look again"
+            else:
+                raise BridgeError(400, "Unknown action.")
+        except (owner_tiers.GrantError, votes.VoteError, vote_perks.PerkError) as exc:
+            raise BridgeError(400, str(exc)) from exc
+        tiers.forget(guild_id)
+        return web.json_response({**self._owner_tier_view(guild_id), "done": done})
+
     # ---------- owner panel: every purchase (owner, 2026-12-08) ----------
 
     def _premium(self):
@@ -1872,6 +1971,8 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             data = base64.b64decode(raw, validate=True) if raw else None
         except (ValueError, TypeError):
             raise BridgeError(400, "That picture could not be read.") from None
+        if data is not None and owner_tiers.look_blocked(self.storage, guild.id):
+            raise BridgeError(403, "The bot's developer turned off the custom look for this server.")
         if data is not None and not votes.has_perk(self.storage, guild.id, "profile"):
             raise BridgeError(403, "A custom bot look needs a 30-day voting streak.")
         try:
@@ -3257,6 +3358,11 @@ def _dm_refused(exc: discord.Forbidden) -> str:
         "Discord privacy settings. Turn on direct messages from server members for at least one server you share "
         "with the bot (right-click the server, Privacy Settings, Direct Messages), then try again."
     )
+
+
+def _day(ts: int) -> str:
+    """A UNIX time as a plain UTC date and time, for sentences in the owner's audit log."""
+    return datetime.fromtimestamp(int(ts), timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
 
 def _stringify_ids(value: Any) -> Any:

@@ -156,6 +156,14 @@ def _standing(gid: int) -> tuple[str, float]:
         LOGGER.exception("Could not read the gift month of server %s", gid)
         failed = True
     try:
+        from utils import owner_tiers  # a tier the owner granted from the owner panel
+        given = owner_tiers.granted(_storage, gid)
+        if given and TIER_ORDER.index(given["tier"]) > TIER_ORDER.index(found):
+            found = given["tier"]
+    except Exception:  # noqa: BLE001
+        LOGGER.exception("Could not read the owner grant of server %s", gid)
+        failed = True
+    try:
         extra = votes.server_streak(_storage, gid)["bonus"] if found != "free" else 0.0
     except Exception:  # noqa: BLE001
         LOGGER.exception("Could not read the streak of server %s", gid)
@@ -187,9 +195,37 @@ def plus_name(guild_id: int | None, *, paid: bool | None = None) -> str:
     return "Paid Plus" if bought else "Free Plus"
 
 
-def tier_label(guild_id: int | None) -> str:
-    """The server's tier as the site and bot show it: Plus says where it comes from (UX-113)."""
+def source(guild_id: int | None) -> str:
+    """Where the server's tier comes from: "free", "votes", "purchase", "gift" (a gift month) or "grant" (the owner
+    granted it). When two give the same tier, the one the server earned or paid for is named."""
     level = tier(guild_id)
+    if level == "free" or guild_id is None or _storage is None:
+        return "free"
+    from utils import entitlements, owner_tiers, vote_perks, votes
+    gid = int(guild_id)
+    try:
+        if entitlements.guild_tier(_storage, gid) == level:
+            return "purchase"
+        if level == "plus" and votes.plus_state(_storage, gid)["plus"]:
+            return "votes"
+        if level == vote_perks.GIFT_TIER and vote_perks.gift_until(_storage, gid):
+            return "gift"
+        if (owner_tiers.granted(_storage, gid) or {}).get("tier") == level:
+            return "grant"
+    except Exception:  # noqa: BLE001 - a name only
+        LOGGER.exception("Could not tell where the tier of server %s comes from", gid)
+    return "votes" if level == "plus" else "purchase"
+
+
+SOURCE_NAMES = {"free": "Free", "votes": "Votes", "purchase": "Purchase", "gift": "Gift month", "grant": "Owner grant"}
+
+
+def tier_label(guild_id: int | None) -> str:
+    """The server's tier as the site and bot show it: Plus says where it comes from (UX-113), and a tier the owner
+    granted says "(from the developer)" (owner, 2026-12-08)."""
+    level = tier(guild_id)
+    if level != "free" and source(guild_id) == "grant":
+        return f"{TIER_NAMES[level]} (from the developer)"
     return plus_name(guild_id) if level == "plus" else TIER_NAMES[level]
 
 

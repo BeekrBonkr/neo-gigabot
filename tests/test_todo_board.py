@@ -167,3 +167,125 @@ def test_the_automation_engine_counts_events_running_and_queued(storage):
     engine._queues[1].put_nowait("x")
     engine._active = 2
     assert engine.busy() == 3
+
+
+# ---------- item 8, step 2: one server's tier from the owner panel ----------
+
+DAY = 86400
+NOW = 20_000 * DAY + 3600  # a fixed day, 01:00 UTC
+
+
+def test_an_owner_grant_raises_the_tier_and_says_from_the_developer(storage):
+    from utils import owner_tiers
+    tiers.load(storage)
+    try:
+        assert tiers.tier(SERVER) == "free" and tiers.source(SERVER) == "free"
+        owner_tiers.grant(storage, SERVER, "pro", note="friend")
+        tiers.forget()
+        assert tiers.tier(SERVER) == "pro" and tiers.source(SERVER) == "grant"
+        assert tiers.tier_label(SERVER) == "Pro (from the developer)"
+        assert tiers.limit("tags", SERVER) == tiers.PRO["tags"]
+        owner_tiers.revoke(storage, SERVER)
+        tiers.forget()
+        assert tiers.tier(SERVER) == "free"
+        import time
+        owner_tiers.grant(storage, SERVER, "plus", until=int(time.time()) + 60)
+        assert owner_tiers.granted(storage, SERVER, now=time.time() + 61) is None  # it ends by itself
+    finally:
+        tiers._storage = None
+
+
+def test_grants_refuse_bad_tiers_and_past_dates(storage):
+    import pytest
+    from utils import owner_tiers
+    with pytest.raises(owner_tiers.GrantError):
+        owner_tiers.grant(storage, SERVER, "free")
+    with pytest.raises(owner_tiers.GrantError):
+        owner_tiers.grant(storage, SERVER, "pro", until=1, now=NOW)
+
+
+def test_the_owner_can_set_reset_and_clear_a_streak_and_give_a_freeze(storage):
+    from utils import votes
+    votes.add_owner_votes(storage, SERVER, "topgg", 1, now=NOW - 2 * DAY)
+    votes.add_owner_votes(storage, SERVER, "topgg", 1, now=NOW - DAY)
+    assert votes.server_streak(storage, SERVER, now=NOW)["streak"] == 2
+    votes.set_streak(storage, SERVER, 40, now=NOW - DAY)
+    state = votes.server_streak(storage, SERVER, now=NOW)
+    assert state["streak"] == 40 and state["set_by_owner"]["value"] == 40
+    votes.add_owner_votes(storage, SERVER, "dbl", 1, now=NOW)
+    assert votes.server_streak(storage, SERVER, now=NOW)["streak"] == 41  # votes after the day it was set count on top
+    left = votes.server_streak(storage, SERVER, now=NOW)["freezes_left"]
+    votes.give_freeze(storage, SERVER, now=NOW)
+    assert votes.server_streak(storage, SERVER, now=NOW)["freezes_left"] == left + 1
+    votes.set_streak(storage, SERVER, 0, now=NOW)
+    assert votes.server_streak(storage, SERVER, now=NOW)["streak"] == 0
+    votes.set_streak(storage, SERVER, None)
+    assert votes.server_streak(storage, SERVER, now=NOW)["streak"] == 3
+
+
+def test_owner_votes_count_for_plus_and_can_be_removed(storage):
+    from utils import votes
+    for site in votes.SITES:
+        votes.add_owner_votes(storage, SERVER, site, votes.PLUS_VOTES_PER_SITE, now=NOW)
+    assert votes.plus_state(storage, SERVER, now=NOW + 60)["plus"]
+    assert votes.server_voters(storage, SERVER, now=NOW + 60) == []  # no member to show
+    listed = votes.credited_votes(storage, SERVER)
+    assert len(listed) == 3 * votes.PLUS_VOTES_PER_SITE and all(v["source"] == "owner" for v in listed)
+    assert votes.remove_votes(storage, [listed[0]["id"]], guild_id=SERVER + 1)["removed"] == 0  # only that server's votes
+    assert votes.remove_votes(storage, [listed[0]["id"]], guild_id=SERVER) == {"removed": 1, "guilds": [SERVER]}
+    assert not votes.plus_state(storage, SERVER, now=NOW + 60)["qualifies"]
+
+
+def test_the_owner_can_start_and_end_a_gift_month(storage):
+    import pytest
+    from utils import vote_perks
+    ends = vote_perks.owner_start_gift(storage, SERVER, now=NOW)
+    assert vote_perks.gift_until(storage, SERVER, now=NOW + 10) == ends
+    with pytest.raises(vote_perks.PerkError):
+        vote_perks.owner_start_gift(storage, SERVER, now=NOW + 10)
+    assert vote_perks.owner_end_gift(storage, SERVER, now=NOW + 20)
+    assert vote_perks.gift_until(storage, SERVER, now=NOW + 20) is None and not vote_perks.owner_end_gift(storage, SERVER, now=NOW + 30)
+
+
+def test_a_blocked_look_is_not_unlocked_even_with_pro(storage):
+    from utils import owner_tiers, votes
+    owner_tiers.grant(storage, SERVER, "ultimate")
+    assert votes.has_perk(storage, SERVER, "profile")  # a granted Pro or Ultimate gives the look, as a bought one does
+    owner_tiers.block_look(storage, SERVER, True, "bad picture")
+    assert not votes.has_perk(storage, SERVER, "profile")
+    owner_tiers.block_look(storage, SERVER, False)
+    assert votes.has_perk(storage, SERVER, "profile")
+
+
+def test_the_bridge_owner_tier_routes(storage):
+    import asyncio
+    from types import SimpleNamespace
+
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from cogs.panel_bridge import PanelBridge
+
+    bot = SimpleNamespace(storage_path=storage, guilds=[], voice_clients=[], get_guild=lambda _id: None, get_cog=lambda name: None)
+    cog = PanelBridge(bot)
+    cog._token = "t" * 40
+    auth = {"Authorization": "Bearer " + "t" * 40}
+    tiers.load(storage)
+
+    async def run():
+        async with TestClient(TestServer(cog.build_app())) as client:
+            path = f"/v1/guilds/{SERVER}/owner-tier"
+            first = await (await client.get(path, headers=auth)).json()
+            granted = await (await client.post(path, json={"action": "grant", "tier": "pro"}, headers=auth)).json()
+            bad = await client.post(path, json={"action": "votes_add", "site": "nope", "count": 1}, headers=auth)
+            blocked = await (await client.post(path, json={"action": "look_block", "reason": "x"}, headers=auth)).json()
+            unknown = await client.post(path, json={"action": "explode"}, headers=auth)
+            return first, granted, bad.status, blocked, unknown.status
+
+    try:
+        first, granted, bad, blocked, unknown = asyncio.run(run())
+    finally:
+        tiers._storage = None
+    assert first["tier"] == "free" and first["grant"] is None and set(first["sites"]) == {"topgg", "dbl", "ranktop"}
+    assert granted["tier_label"] == "Pro (from the developer)" and granted["source"] == "grant" and granted["done"] == "Granted Pro with no end date"
+    assert bad == 400 and unknown == 400
+    assert blocked["look"]["blocked"]["reason"] == "x" and not blocked["look"]["unlocked"]

@@ -177,6 +177,8 @@ def _ensure_2b(connection: Any) -> None:
     if "thanked" not in columns:
         connection.execute("ALTER TABLE votes ADD COLUMN thanked INTEGER NOT NULL DEFAULT 0")
     connection.execute(REMINDER_SQL)
+    connection.execute(STREAK_SET_SQL)
+    connection.execute(FREEZE_GIFT_SQL)
     _ready.add(key)
 
 
@@ -297,7 +299,7 @@ def server_voters(storage_path: Path, guild_id: int, days: int = 30, now: float 
     with connect(storage_path) as connection:
         _ensure_2b(connection)
         rows = connection.execute(
-            "SELECT user_id, COUNT(*) AS n, MAX(voted_at) AS last FROM votes WHERE guild_id = ? AND voted_at >= ? "
+            "SELECT user_id, COUNT(*) AS n, MAX(voted_at) AS last FROM votes WHERE guild_id = ? AND voted_at >= ? AND user_id != 0 "
             "GROUP BY user_id ORDER BY n DESC, last DESC LIMIT 100", (int(guild_id), current - days * 86400)).fetchall()
     return [{"user_id": str(r["user_id"]), "votes": int(r["n"]), "last": int(r["last"])} for r in rows]
 
@@ -419,6 +421,15 @@ def _month(day: int) -> str:
 
 LATE_CREDIT_DAYS = 7
 
+# The owner panel can set a server's streak (owner's tier controls, 2026-12-08): it is `value` as of `day`, and only
+# votes from the day after count on top. Removing the row puts the streak back to what the votes alone give.
+STREAK_SET_SQL = "CREATE TABLE IF NOT EXISTS streak_sets (guild_id INTEGER PRIMARY KEY, day INTEGER NOT NULL, value INTEGER NOT NULL)"
+# Freezes the owner gave on top of the monthly ones, per server and month ("2026-12").
+FREEZE_GIFT_SQL = ("CREATE TABLE IF NOT EXISTS streak_freeze_gifts (guild_id INTEGER NOT NULL, month TEXT NOT NULL, extra INTEGER NOT NULL, "
+                   "PRIMARY KEY (guild_id, month))")
+MAX_STREAK_SET = 5000
+OWNER_VOTE_USER = 0  # votes the owner adds from the owner panel carry this voter
+
 
 def server_streak(storage_path: Path, guild_id: int, now: float | None = None) -> dict[str, Any]:
     """The server's streak, with the freezes it used and its best ever."""
@@ -431,20 +442,27 @@ def server_streak(storage_path: Path, guild_id: int, now: float | None = None) -
         rows = connection.execute("SELECT voted_at, site FROM votes WHERE guild_id = ? AND voted_at >= ? AND voted_at <= ? "
                                   "AND (credited_at IS NULL OR credited_at <= voted_at + ?)",
                                   (int(guild_id), (today - STREAK_LOOKBACK_DAYS) * 86400, current, LATE_CREDIT_DAYS * 86400)).fetchall()
+        fixed = connection.execute("SELECT day, value FROM streak_sets WHERE guild_id = ?", (int(guild_id),)).fetchone()
+        extra = {r["month"]: int(r["extra"]) for r in connection.execute("SELECT month, extra FROM streak_freeze_gifts WHERE guild_id = ?",
+                                                                            (int(guild_id),))}
     sites_by_day: dict[int, set[str]] = {}
     for row in rows:
         sites_by_day.setdefault(int(row["voted_at"]) // 86400, set()).add(row["site"])
     streak = best = 0
     used: dict[str, int] = {}
     frozen: list[int] = []
-    if sites_by_day:
-        for day in range(min(sites_by_day), today + 1):
+    first = min(sites_by_day) if sites_by_day else None
+    if fixed is not None and int(fixed["day"]) <= today:  # set by the owner: count on from the day after
+        streak = best = int(fixed["value"])
+        first = int(fixed["day"]) + 1
+    if first is not None:
+        for day in range(first, today + 1):
             found = sites_by_day.get(day)
             if found:
                 streak += 2 if len(found) >= len(SITES) else 1
             elif day == today:
                 pass
-            elif streak >= FREEZE_FROM and used.get(_month(day), 0) < FREEZES_PER_MONTH:
+            elif streak >= FREEZE_FROM and used.get(_month(day), 0) < FREEZES_PER_MONTH + extra.get(_month(day), 0):
                 used[_month(day)] = used.get(_month(day), 0) + 1
                 frozen.append(day)
             else:
@@ -453,10 +471,88 @@ def server_streak(storage_path: Path, guild_id: int, now: float | None = None) -
             best = max(best, streak)
     month = _month(today)
     return {"streak": streak, "best": best, "bonus": streak_bonus(streak), "voted_today": today in sites_by_day,
-            "freezes_left": max(0, FREEZES_PER_MONTH - used.get(month, 0)) if streak >= FREEZE_FROM else 0,
+            "freezes_left": max(0, FREEZES_PER_MONTH + extra.get(month, 0) - used.get(month, 0)) if streak >= FREEZE_FROM else 0,
+            "extra_freezes": extra.get(month, 0), "set_by_owner": dict(fixed) if fixed is not None else None,
             "frozen_days": [datetime.fromtimestamp(d * 86400, timezone.utc).strftime("%Y-%m-%d") for d in frozen],
             "perks": [{"days": d, "key": k, "label": label, "unlocked": streak >= d} for d, k, label in PERKS],
             "next_bonus": next(((d, b) for d, b in reversed(STREAK_BONUS) if streak < d), None)}
+
+
+def set_streak(storage_path: Path, guild_id: int, value: Any, now: float | None = None) -> None:
+    """The owner sets the server's streak to `value` as of today (0 resets it); None goes back to the votes alone."""
+    with connect(storage_path) as connection:
+        _ensure_2b(connection)
+        if value is None:
+            connection.execute("DELETE FROM streak_sets WHERE guild_id = ?", (int(guild_id),))
+            return
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            raise VoteError("The streak must be a whole number.") from None
+        if not 0 <= number <= MAX_STREAK_SET:
+            raise VoteError(f"The streak can be from 0 to {MAX_STREAK_SET:,}.")
+        day = int(now if now is not None else time.time()) // 86400
+        connection.execute("INSERT INTO streak_sets (guild_id, day, value) VALUES (?, ?, ?) ON CONFLICT(guild_id) DO UPDATE "
+                           "SET day = excluded.day, value = excluded.value", (int(guild_id), day, number))
+
+
+def give_freeze(storage_path: Path, guild_id: int, now: float | None = None) -> int:
+    """One more forgiven day this month for the server. Returns the extra freezes it has this month."""
+    month = _month(int(now if now is not None else time.time()) // 86400)
+    with connect(storage_path) as connection:
+        _ensure_2b(connection)
+        connection.execute("INSERT INTO streak_freeze_gifts (guild_id, month, extra) VALUES (?, ?, 1) ON CONFLICT(guild_id, month) "
+                           "DO UPDATE SET extra = extra + 1", (int(guild_id), month))
+        return int(connection.execute("SELECT extra FROM streak_freeze_gifts WHERE guild_id = ? AND month = ?",
+                                      (int(guild_id), month)).fetchone()[0])
+
+
+def add_owner_votes(storage_path: Path, guild_id: int, site: str, count: Any, now: float | None = None) -> int:
+    """The owner credits `count` votes on one list to the server, cast now. They count for Plus and the streak like
+    any vote, carry no voter (OWNER_VOTE_USER) and are marked source "owner". Returns how many were added."""
+    if site not in SITES:
+        raise VoteError("Pick a vote list.")
+    try:
+        number = int(count)
+    except (TypeError, ValueError):
+        raise VoteError("The number of votes must be a whole number.") from None
+    if not 1 <= number <= 50:
+        raise VoteError("Add from 1 to 50 votes at a time.")
+    current = int(now if now is not None else time.time())
+    with connect(storage_path) as connection:
+        _ensure_2b(connection)
+        for n in range(number):
+            connection.execute(
+                "INSERT INTO votes (site, site_vote_id, user_id, voted_at, guild_id, credited_at, source, received_at, notified, thanked) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'owner', ?, 1, 1)",
+                (site, f"owner:{int(guild_id)}:{current}:{n}:{time.monotonic_ns()}", OWNER_VOTE_USER, current - n, int(guild_id), current - n, current))
+    return number
+
+
+def credited_votes(storage_path: Path, guild_id: int, limit: int = 50) -> list[dict[str, Any]]:
+    """The newest votes credited to a server, for the owner panel."""
+    with connect(storage_path) as connection:
+        _ensure_2b(connection)
+        rows = connection.execute("SELECT id, site, user_id, voted_at, source FROM votes WHERE guild_id = ? ORDER BY voted_at DESC, id DESC LIMIT ?",
+                                  (int(guild_id), int(limit))).fetchall()
+    return [{"id": int(r["id"]), "site": r["site"], "site_name": SITES.get(r["site"], r["site"]), "user_id": str(r["user_id"]),
+             "voted_at": int(r["voted_at"]), "source": r["source"]} for r in rows]
+
+
+def remove_votes(storage_path: Path, vote_ids: list[Any], *, guild_id: int | None = None, user_id: int | None = None) -> dict[str, Any]:
+    """Delete votes by ID (fraud, or ones the owner added by mistake), only those of the given server or voter.
+    Returns {"removed": n, "guilds": [ids whose tier may change]}."""
+    ids = [int(v) for v in vote_ids if str(v).strip().isdigit()][:500]
+    if not ids or (guild_id is None and user_id is None):
+        return {"removed": 0, "guilds": []}
+    where, scope = ("guild_id = ?", int(guild_id)) if guild_id is not None else ("user_id = ?", int(user_id))
+    marks = ",".join("?" * len(ids))
+    with connect(storage_path) as connection:
+        _ensure_2b(connection)
+        guilds = [int(r[0]) for r in connection.execute(f"SELECT DISTINCT guild_id FROM votes WHERE id IN ({marks}) AND {where} AND guild_id IS NOT NULL",
+                                                           (*ids, scope))]
+        removed = connection.execute(f"DELETE FROM votes WHERE id IN ({marks}) AND {where}", (*ids, scope)).rowcount
+    return {"removed": int(removed), "guilds": guilds}
 
 
 def streak_bonus(streak: int) -> float:
@@ -465,20 +561,29 @@ def streak_bonus(streak: int) -> float:
 
 def has_perk(storage_path: Path, guild_id: int, key: str, now: float | None = None) -> bool:
     days = next(d for d, k, _ in PERKS if k == key)
-    if key == "profile" and look_by_tier(storage_path, guild_id, now):
-        return True
+    if key == "profile":
+        from utils import owner_tiers
+        if owner_tiers.look_blocked(storage_path, guild_id):  # the owner blocked this server's look (bad pictures)
+            return False
+        if look_by_tier(storage_path, guild_id, now):
+            return True
     return server_streak(storage_path, guild_id, now=now)["streak"] >= days
 
 
+LOOK_TIERS = ("pro", "ultimate")  # tiers that give the bot's own look without a streak (tier rules can change it)
+
+
 def look_by_tier(storage_path: Path, guild_id: int, now: float | None = None) -> bool:
-    """Pro and Ultimate (bought, or the gift month) give the bot's own look
+    """Pro and Ultimate (bought, the gift month, or granted by the owner) give the bot's own look
     without a streak; Plus still needs the 30-day streak (owner, 2026-12-08)."""
-    from utils import entitlements, vote_perks
+    from utils import entitlements, owner_tiers, vote_perks
 
     try:
-        if entitlements.guild_tier(storage_path, guild_id, now) in ("pro", "ultimate"):
+        if entitlements.guild_tier(storage_path, guild_id, now) in LOOK_TIERS:
             return True
-        return vote_perks.gift_until(storage_path, guild_id, now) is not None
+        if (owner_tiers.granted(storage_path, guild_id, now) or {}).get("tier") in LOOK_TIERS:
+            return True
+        return vote_perks.gift_until(storage_path, guild_id, now) is not None and vote_perks.GIFT_TIER in LOOK_TIERS
     except Exception:  # noqa: BLE001 - a missing table means nothing bought
         return False
 

@@ -279,6 +279,29 @@ def start_gift(storage_path: Path, guild_id: int, bought_tier: str, now: float |
     return int(row["number"])
 
 
+def owner_start_gift(storage_path: Path, guild_id: int, now: float | None = None) -> int:
+    """The owner starts a gift month for the server now, from the owner panel. Kept with the streak gifts as
+    number 0, so the server's pages show it the same way. Returns when it ends."""
+    current = int(now if now is not None else time.time())
+    if gift_until(storage_path, guild_id, current):
+        raise PerkError("A gift month is already running there.")
+    with connect(storage_path) as connection:
+        connection.execute("INSERT INTO vote_gifts (guild_id, run_start, number, tier, months, given_at, used_at) VALUES (?, ?, 0, ?, 1, ?, ?)",
+                           (int(guild_id), -current, GIFT_TIER, current, current))
+    return current + GIFT_SECONDS
+
+
+def owner_end_gift(storage_path: Path, guild_id: int, now: float | None = None) -> bool:
+    """The owner ends the server's running gift month now. False when none is running."""
+    current = int(now if now is not None else time.time())
+    if not gift_until(storage_path, guild_id, current):
+        return False
+    with connect(storage_path) as connection:
+        connection.execute("UPDATE vote_gifts SET used_at = ? WHERE guild_id = ? AND used_at IS NOT NULL AND used_at > ?",
+                           (current - GIFT_SECONDS, int(guild_id), current - GIFT_SECONDS))
+    return True
+
+
 def waiting_gifts(storage_path: Path) -> list[dict[str, Any]]:
     ensure(storage_path)
     with connect(storage_path) as connection:
