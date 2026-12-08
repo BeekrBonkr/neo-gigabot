@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import signal
 import hashlib
 import json
 import logging
@@ -150,6 +151,7 @@ class GigaBot(commands.Bot):
     async def setup_hook(self) -> None:
         self.http_session = aiohttp.ClientSession(headers={"User-Agent": "neo-gigabot/1.0"})
         ensure_storage_layout(self.storage_path)
+        self._usage_flusher = asyncio.get_running_loop().create_task(self._flush_usage_counts())
         tiers.load(self.storage_path)  # owner boosts of per-server limits
         # a member's playlists follow the best tier of the servers they share with the bot (owner, 2026-12-08)
         tiers.member_guilds = lambda user_id: [g.id for g in self.guilds if g.get_member(user_id) is not None]
@@ -316,7 +318,19 @@ class GigaBot(commands.Bot):
 
         return True
 
+    async def _flush_usage_counts(self) -> None:
+        """Module counts reach the database within a minute or two even when nothing else is counted (audit 5, F-247)."""
+        while True:
+            await asyncio.sleep(60)
+            try:
+                usage_counts.flush_due()
+            except Exception:  # noqa: BLE001
+                self.logger.warning("Could not write usage counts", exc_info=True)
+
     async def close(self) -> None:
+        flusher = getattr(self, "_usage_flusher", None)
+        if flusher is not None:
+            flusher.cancel()
         usage_counts.flush(self.storage_path)  # the last minute of module counts (utils/usage_counts.py)
         if self.http_session is not None and not self.http_session.closed:
             await self.http_session.close()
@@ -439,6 +453,12 @@ async def main() -> None:
     error_alerts.install()
 
     bot = GigaBot()
+    # systemctl restart / stop send SIGTERM: close the bot properly (counts written, voice left, cogs unloaded) (audit 5, F-247)
+    loop = asyncio.get_running_loop()
+    try:
+        loop.add_signal_handler(signal.SIGTERM, lambda: loop.create_task(bot.close()))
+    except (NotImplementedError, RuntimeError):
+        pass  # not on this platform
     async with bot:
         await bot.start(config.token)
 

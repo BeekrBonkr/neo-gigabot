@@ -70,6 +70,14 @@ def bump(storage_path: Path | None, guild_id: int | None, module: str, event: st
         LOGGER.warning("Could not count usage for %s/%s", module, event, exc_info=True)
 
 
+def flush_due() -> int:
+    """Write what is pending once FLUSH_EVERY has passed, without waiting for the
+    next count. The bot calls it every minute (audit 5, F-247)."""
+    with _lock:
+        due = bool(_pending) and time.monotonic() - _last_flush >= FLUSH_EVERY
+    return flush() if due else 0
+
+
 def flush(storage_path: Path | None = None) -> int:
     """Write the pending counters (of one storage, or of all). Returns how many rows changed."""
     global _last_flush

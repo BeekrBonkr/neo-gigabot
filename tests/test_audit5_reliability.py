@@ -227,8 +227,6 @@ def test_usage_counts_are_written_by_flush_and_kept_when_the_write_fails(storage
     assert _usage_rows(storage) == [(GUILD, "welcome", "posted", 2)]
 
 
-@pytest.mark.xfail(strict=True, reason="REL-6: counters are only written when a later event arrives a minute or more after the last write, "
-                                       "or by close(), which a SIGTERM (systemctl restart) never runs")
 def test_REL_6_a_count_reaches_the_database_without_waiting_for_another_event(storage, monkeypatch):
     usage_counts.flush()
     import time as real_time
@@ -240,10 +238,7 @@ def test_REL_6_a_count_reaches_the_database_without_waiting_for_another_event(st
         usage_counts.bump(storage, GUILD, "tickets", "opened")
         clock[0] += 3600  # a quiet hour: nothing else happens
 
-        async def idle():
-            await asyncio.sleep(0.05)
-
-        asyncio.run(idle())
+        usage_counts.flush_due()  # what the bot's one-minute task calls (audit 5, F-247), not another count
         assert _usage_rows(storage) == [(GUILD, "tickets", "opened", 1)]
     finally:
         usage_counts.flush()
