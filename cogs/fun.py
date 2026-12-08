@@ -665,28 +665,43 @@ class Fun(commands.Cog):
     async def _deleted_by_someone_else(self, message: discord.Message) -> bool:
         """Whether the audit log says someone other than the author deleted
         `message`. False when it can't tell (no View Audit Log permission, or
-        the log could not be read): a deletion with no entry is the author's own."""
+        the log could not be read): a deletion with no entry is the author's own.
+        Deletions that arrive together share one read of the log per server
+        (audit 5, F-248), instead of one request each."""
         guild = message.guild
         me = getattr(guild, "me", None)
         if me is None or not me.guild_permissions.view_audit_log:
             return False
-        await asyncio.sleep(SNIPE_AUDIT_LOG_WAIT_SECONDS)
+        reads = self.__dict__.setdefault("_audit_reads", {})
+        pending = reads.get(guild.id)
+        if pending is None:
+            pending = reads[guild.id] = asyncio.ensure_future(self._read_deletions(guild))
+        entries = await asyncio.shield(pending)
+        if entries is None:
+            return False
+        return any(target == message.author.id and channel == message.channel.id and ((seen is None and fresh) or (seen is not None and count > seen))
+                   for target, channel, fresh, seen, count in entries)
+
+    async def _read_deletions(self, guild: discord.Guild) -> list[tuple[Any, Any, bool, int | None, int]] | None:
+        """One read of the server's recent message deletions, after the short wait for Discord to write them:
+        (target id, channel id, fresh, count when last seen, count now) for each, or None if it couldn't be read."""
+        try:
+            await asyncio.sleep(SNIPE_AUDIT_LOG_WAIT_SECONDS)
+        finally:
+            # deletions from here on wait for the next read: this one may be too early for them
+            self.__dict__.get("_audit_reads", {}).pop(guild.id, None)
         now = discord.utils.utcnow()
-        found = False
+        found = []
         try:
             async for entry in guild.audit_logs(limit=10, action=discord.AuditLogAction.message_delete):
                 count = int(getattr(entry.extra, "count", 1) or 1)
                 seen = self._audit_counts.get(entry.id)
                 self._audit_counts[entry.id] = count
-                target = getattr(entry, "target", None)
-                channel = getattr(entry.extra, "channel", None)
-                if getattr(target, "id", None) != message.author.id or getattr(channel, "id", None) != message.channel.id:
-                    continue
                 fresh = (now - entry.created_at).total_seconds() <= SNIPE_AUDIT_LOG_FRESH_SECONDS
-                if (seen is None and fresh) or (seen is not None and count > seen):
-                    found = True
+                found.append((getattr(getattr(entry, "target", None), "id", None), getattr(getattr(entry.extra, "channel", None), "id", None),
+                              fresh, seen, count))
         except discord.HTTPException:
-            return False
+            return None
         if len(self._audit_counts) > 1024:
             self._audit_counts = dict(list(self._audit_counts.items())[-256:])
         return found

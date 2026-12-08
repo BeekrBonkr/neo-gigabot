@@ -405,8 +405,6 @@ def test_the_action_library_holds_only_giphy_ids_with_nothing_shared_between_act
 
 # ---------- content: /snipe reads the audit log ----------
 
-@pytest.mark.xfail(strict=True, reason="FUN-3: every deleted message costs its own audit log request (after a one second wait), so a "
-                                       "burst of deletions becomes as many requests")
 def test_FUN_3_a_burst_of_deletions_reads_the_audit_log_a_few_times_not_once_each(storage, monkeypatch):
     from cogs import fun as fun_mod
 
