@@ -17,12 +17,15 @@ change them.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import time
 from pathlib import Path
 from typing import Any
 
 from utils.db import connect
+
+LOGGER = logging.getLogger(__name__)
 
 FREE: dict[str, int] = {
     "tags": 25,             # was 50
@@ -132,26 +135,35 @@ def _standing(gid: int) -> tuple[str, float]:
     if cached and cached[0] > now:
         return cached[1], cached[2]
     from utils import entitlements, votes  # they keep the votes and purchases; this only reads them
+    failed = False  # a read that broke is logged and not cached as the answer (audit 5, F-212)
     try:
         found = "plus" if votes.plus_state(_storage, gid)["plus"] else "free"
     except Exception:  # noqa: BLE001 - a broken votes table must never stop a limit check
-        found = "free"
+        LOGGER.exception("Could not read the votes of server %s for its tier", gid)
+        found, failed = "free", True
     try:
         bought = entitlements.guild_tier(_storage, gid)
     except Exception:  # noqa: BLE001
-        bought = "free"
+        LOGGER.exception("Could not read the purchases of server %s for its tier", gid)
+        bought, failed = "free", True
     if TIER_ORDER.index(bought) > TIER_ORDER.index(found):
         found = bought
     try:
-        from utils import vote_perks  # a 365-day streak's free month
+        from utils import vote_perks  # a 365-point streak's free month
         if vote_perks.gift_until(_storage, gid):
             found = vote_perks.GIFT_TIER
     except Exception:  # noqa: BLE001
-        pass
+        LOGGER.exception("Could not read the gift month of server %s", gid)
+        failed = True
     try:
         extra = votes.server_streak(_storage, gid)["bonus"] if found != "free" else 0.0
     except Exception:  # noqa: BLE001
-        extra = 0.0
+        LOGGER.exception("Could not read the streak of server %s", gid)
+        extra, failed = 0.0, True
+    if failed:
+        if cached:  # the last good answer stands until a read works again
+            return cached[1], cached[2]
+        return found, extra
     _tier_cache[gid] = (now + TIER_CACHE_SECONDS, found, extra)
     return found, extra
 

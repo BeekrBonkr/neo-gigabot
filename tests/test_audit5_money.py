@@ -131,7 +131,6 @@ def test_MNY_4_a_downgrade_keeps_the_activity_log(storage):
     assert kept == 3000  # the owner's rule: a downgrade deletes nothing
 
 
-@pytest.mark.xfail(strict=True, reason="MNY-5: one failed read of the purchases makes a paying server Free for a minute (cached), and limit checks and clean-ups act on it")
 def test_MNY_5_a_failed_read_is_not_cached_as_free(storage, monkeypatch):
     tiers.load(storage)
     entitlements.record(storage, _real(1, ULTIMATE))
