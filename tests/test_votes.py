@@ -220,7 +220,7 @@ def _day_votes(storage, guild, days_back, now, sites=("topgg",), user=USER):
         for site in sites:
             vote_id = votes.record(storage, site, user, site_vote_id=f"d{site}{back}{user}", voted_at=now - back * DAY, now=now - back * DAY)["id"]
             if guild:
-                votes.credit(storage, vote_id, guild, now=now)
+                votes.credit(storage, vote_id, guild, now=now - back * DAY)  # credited when it came in, as with a vote server set (F-250)
 
 
 def test_a_server_streak_counts_days_in_a_row_and_all_three_lists_double(storage):

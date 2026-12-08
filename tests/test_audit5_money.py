@@ -352,3 +352,12 @@ def test_a_30_day_streak_gives_the_bots_look_on_free_too(storage):
     _vote_days(storage, GUILD, today - 30, today, sites=("topgg",))  # one list only: never Plus
     assert not votes.plus_state(storage, GUILD)["plus"]
     assert votes.has_perk(storage, GUILD, "profile") and not votes.look_by_tier(storage, GUILD)
+
+
+def test_F_250_votes_banked_before_a_server_was_picked_dont_make_an_instant_streak(storage):
+    """Audit 5, F-250: a vote credited more than 7 days after it was cast doesn't count toward the streak."""
+    now = (int(time.time()) // DAY) * DAY + 3600
+    for day in range(40):  # 40 days of votes with no vote server
+        votes.record(storage, "topgg", 9, voted_at=now - day * DAY, site_vote_id=f"v{day}", now=now - day * DAY)
+    votes.set_vote_server(storage, 9, GUILD, now=now)
+    assert votes.server_streak(storage, GUILD, now=now)["streak"] <= 8

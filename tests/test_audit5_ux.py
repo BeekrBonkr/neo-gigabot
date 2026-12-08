@@ -29,7 +29,7 @@ def _commands() -> set[str]:
 def _one_vote_a_day(storage, days: int, now: int) -> None:
     for back in range(days):
         vote_id = votes.record(storage, "topgg", USER, site_vote_id=f"u{back}", voted_at=now - back * DAY, now=now - back * DAY)["id"]
-        votes.credit(storage, vote_id, SERVER, now=now)
+        votes.credit(storage, vote_id, SERVER, now=now - back * DAY)  # credited when it came in (F-250)
 
 
 # ---------- limit messages ----------

@@ -415,14 +415,20 @@ def _month(day: int) -> str:
     return datetime.fromtimestamp(day * 86400, timezone.utc).strftime("%Y-%m")
 
 
+LATE_CREDIT_DAYS = 7
+
+
 def server_streak(storage_path: Path, guild_id: int, now: float | None = None) -> dict[str, Any]:
     """The server's streak, with the freezes it used and its best ever."""
     current = int(now if now is not None else time.time())
     today = current // 86400
     with connect(storage_path) as connection:
         _ensure_2b(connection)
-        rows = connection.execute("SELECT voted_at, site FROM votes WHERE guild_id = ? AND voted_at >= ? AND voted_at <= ?",
-                                  (int(guild_id), (today - STREAK_LOOKBACK_DAYS) * 86400, current)).fetchall()
+        # a vote credited long after it was cast (a member who picked a server later) counts only if it was
+        # cast in the 7 days before, as for Plus: a banked history can't hand a server a long streak at once (audit 5, F-250)
+        rows = connection.execute("SELECT voted_at, site FROM votes WHERE guild_id = ? AND voted_at >= ? AND voted_at <= ? "
+                                  "AND (credited_at IS NULL OR credited_at <= voted_at + ?)",
+                                  (int(guild_id), (today - STREAK_LOOKBACK_DAYS) * 86400, current, LATE_CREDIT_DAYS * 86400)).fetchall()
     sites_by_day: dict[int, set[str]] = {}
     for row in rows:
         sites_by_day.setdefault(int(row["voted_at"]) // 86400, set()).add(row["site"])
