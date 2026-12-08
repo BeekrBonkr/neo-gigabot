@@ -56,7 +56,12 @@ def normalize_domain(text: str) -> str | None:
     host = (text or "").strip().lower()
     host = re.sub(r"^[a-z][a-z0-9+.-]*://", "", host)
     host = re.split(r"[/?#\\]", host, maxsplit=1)[0]
-    host = host.rsplit("@", 1)[-1].split(":", 1)[0].strip(".")
+    host = host.rsplit("@", 1)[-1]
+    # The host ends at the first character a host name can't have, so a link
+    # followed by a comma, "!", or wrapped in **bold** or ||spoilers|| still
+    # counts: Discord shows those as links (audit 5, F-199).
+    host = re.match(r"(?:[^\W_]|[.:\u3002\uff0e\uff61-])*", host).group(0)
+    host = host.split(":", 1)[0].strip(".")
     if host.startswith("www."):
         host = host[4:]
     if not host.isascii():

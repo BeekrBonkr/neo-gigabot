@@ -119,7 +119,6 @@ def test_an_allowed_domain_outranks_the_list_for_itself_and_what_is_under_it():
     assert SCAMS.match("https://scam-site.com", {"scam-site.com"}) is None  # a server's own allowed list
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-1: a scam link followed by a comma, !, ; or wrapped in **bold**, *italics*, ||spoiler|| or `code` is not read as a link, though Discord shows it as one")
 @pytest.mark.parametrize("text", [
     "https://scam-site.com, free nitro for everyone", "**https://scam-site.com**", "||https://scam-site.com||", "*https://scam-site.com*",
     "claim it at https://scam-site.com!", "https://scam-site.com; hurry", "__https://scam-site.com__", "~~https://scam-site.com~~",
