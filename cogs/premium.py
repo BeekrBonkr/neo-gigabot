@@ -14,6 +14,7 @@ from utils import entitlements, tiers
 
 LOGGER = logging.getLogger(__name__)
 API = "https://discord.com/api/v10"
+POLL_FAILURES_ALERT = 3  # failed reads in a row before the owner is alerted (audit 5, F-204)
 POLL_MINUTES = 5
 
 
@@ -23,6 +24,7 @@ class Premium(commands.Cog):
         self.storage = bot.storage_path
         entitlements.ensure(self.storage)
         self.poll_ok: bool | None = None
+        self.poll_failures = 0  # failed reads in a row
 
     async def cog_load(self) -> None:
         self.poll.start()
@@ -207,22 +209,37 @@ class Premium(commands.Cog):
 
     @tasks.loop(minutes=POLL_MINUTES)
     async def poll(self) -> None:
+        # The whole body is guarded: discord.py stops a tasks.loop for good on
+        # an error, and this poll is how ended or missed purchases are noticed (audit 5, F-204).
+        try:
+            await self._poll_once()
+        except Exception:  # noqa: BLE001
+            LOGGER.exception("The entitlement poll failed; it tries again in %s minutes", POLL_MINUTES)
+
+    async def _poll_once(self) -> None:
         try:
             current = await self.fetch_active()
         except Exception as exc:  # noqa: BLE001 - a failed poll keeps what is known
+            self.poll_failures += 1
             if self.poll_ok is not False:
                 LOGGER.warning("Could not read the entitlements: %s", exc)
+            if self.poll_failures == POLL_FAILURES_ALERT:  # the owner hears of it (the alert handler takes ERROR)
+                LOGGER.error("Could not read the entitlements %s times in a row: %s", self.poll_failures, exc)
             self.poll_ok = False
             return
         if current is None:
             return
         self.poll_ok = True
+        self.poll_failures = 0
         known = entitlements.known_ids(self.storage)
         self._changed(entitlements.sync(self.storage, current))
         if known:  # a first poll on an empty table is catching up, not news
             for ent in current:
                 if ent["id"] not in known and ent["sku_id"] and str(ent["sku_id"]) in entitlements.skus():
-                    await self._new_purchase(ent)
+                    try:
+                        await self._new_purchase(ent)
+                    except Exception:  # noqa: BLE001 - one purchase's notice must not stop the others
+                        LOGGER.exception("Could not handle the new purchase %s", ent["id"])
 
     @poll.before_loop
     async def _wait(self) -> None:

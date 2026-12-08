@@ -170,16 +170,22 @@ class Voting(commands.Cog):
             LOGGER.exception("Could not check vote reminders")
             return
         for person in due:
-            user = self.bot.get_user(person["user_id"])
-            if user is None:
-                continue
-            chosen = votes.vote_server(self.bot.storage_path, user.id)
-            names = ", ".join(votes.SITES[s] for s in person["sites"])
-            embed = self.bot.embeds.info_embed("🔔 You can vote again", f"You can vote again on {names}. Every vote counts toward Plus for your server.")
-            try:
-                await user.send(embed=embed, view=link_view(chosen["guild_id"] if chosen else None))
-            except discord.HTTPException:
-                votes.set_reminder(self.bot.storage_path, user.id, False)  # DMs closed: stop trying
+            try:  # one person's error must not end the loop: discord.py stops it for good (audit 5, F-204)
+                await self._remind(person)
+            except Exception:  # noqa: BLE001
+                LOGGER.exception("Could not send the vote reminder to %s", person.get("user_id"))
+
+    async def _remind(self, person: dict) -> None:
+        user = self.bot.get_user(person["user_id"])
+        if user is None:
+            return
+        chosen = votes.vote_server(self.bot.storage_path, user.id)
+        names = ", ".join(votes.SITES[s] for s in person["sites"])
+        embed = self.bot.embeds.info_embed("🔔 You can vote again", f"You can vote again on {names}. Every vote counts toward Plus for your server.")
+        try:
+            await user.send(embed=embed, view=link_view(chosen["guild_id"] if chosen else None))
+        except discord.HTTPException:
+            votes.set_reminder(self.bot.storage_path, user.id, False)  # DMs closed: stop trying
 
     @reminders.before_loop
     async def before_reminders(self) -> None:
@@ -364,20 +370,26 @@ class Voting(commands.Cog):
         except Exception:  # noqa: BLE001
             LOGGER.exception("Could not post voting news")
         for state in due:
-            tiers.forget(state["guild_id"])
-            guild = self.bot.get_guild(state["guild_id"])
-            channel_id = votes.vote_channel(self.bot.storage_path, state["guild_id"])
-            channel = guild.get_channel(channel_id) if guild and channel_id else None
-            if channel is None or not hasattr(channel, "send"):
-                continue
-            mine = channel.permissions_for(guild.me)
-            if not (mine.view_channel and mine.send_messages and mine.embed_links):
-                continue
-            embed = self.bot.embeds.info_embed("⏳ Plus is ending soon", plus_line(guild.name, state) + "\nRun `/vote` or use the buttons below.")
-            try:
-                await channel.send(embed=embed, view=link_view(guild.id))
-            except discord.HTTPException as exc:
-                LOGGER.info("Could not post the Plus warning in guild %s: %s", guild.id, exc)
+            try:  # one server's error must not end the loop (audit 5, F-204)
+                await self._grace_warning(state)
+            except Exception:  # noqa: BLE001
+                LOGGER.exception("Could not post the Plus warning in guild %s", state.get("guild_id"))
+
+    async def _grace_warning(self, state: dict) -> None:
+        tiers.forget(state["guild_id"])
+        guild = self.bot.get_guild(state["guild_id"])
+        channel_id = votes.vote_channel(self.bot.storage_path, state["guild_id"])
+        channel = guild.get_channel(channel_id) if guild and channel_id else None
+        if channel is None or not hasattr(channel, "send"):
+            return
+        mine = channel.permissions_for(guild.me)
+        if not (mine.view_channel and mine.send_messages and mine.embed_links):
+            return
+        embed = self.bot.embeds.info_embed("⏳ Plus is ending soon", plus_line(guild.name, state) + "\nRun `/vote` or use the buttons below.")
+        try:
+            await channel.send(embed=embed, view=link_view(guild.id))
+        except discord.HTTPException as exc:
+            LOGGER.info("Could not post the Plus warning in guild %s: %s", guild.id, exc)
 
     @grace_warnings.before_loop
     async def before_grace_warnings(self) -> None:

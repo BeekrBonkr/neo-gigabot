@@ -175,8 +175,6 @@ def test_REL_3_a_restored_snapshot_brings_its_bans_back_without_a_restart(storag
 
 # ---------- background loops ----------
 
-@pytest.mark.xfail(strict=True, reason="REL-4: only the fetch is guarded; an error while storing the entitlements leaves poll(), and "
-                                       "discord.py stops a tasks.loop for good on such an error")
 def test_REL_4_the_entitlement_poll_survives_a_database_error(storage, monkeypatch):
     from cogs import premium
     from utils import entitlements
@@ -194,7 +192,6 @@ def test_REL_4_the_entitlement_poll_survives_a_database_error(storage, monkeypat
     asyncio.run(cog.poll.coro(cog))  # must not raise: a raise here ends the loop until the next restart
 
 
-@pytest.mark.xfail(strict=True, reason="REL-4: the vote reminder loop guards reading who is due, not the work per person")
 def test_REL_4_the_vote_reminder_loop_survives_a_database_error(storage, monkeypatch):
     from cogs import voting
     from utils import votes
