@@ -13,7 +13,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from utils import busy, discord_patches, error_alerts, tiers, usage_counts, user_app
+from utils import busy, discord_patches, error_alerts, tier_rules, tiers, usage_counts, user_app
 from cogs.voting import uncredited_notice
 from utils.automations import hooks as automation_hooks
 from utils.command_log import record_command
@@ -153,6 +153,7 @@ class GigaBot(commands.Bot):
         ensure_storage_layout(self.storage_path)
         self._usage_flusher = asyncio.get_running_loop().create_task(self._flush_usage_counts())
         tiers.load(self.storage_path)  # owner boosts of per-server limits
+        tier_rules.apply(self.storage_path)  # the owner's changes to tier rules, over the code's values
         # a member's playlists follow the best tier of the servers they share with the bot (owner, 2026-12-08)
         tiers.member_guilds = lambda user_id: [g.id for g in self.guilds if g.get_member(user_id) is not None]
         for extension in COGS:

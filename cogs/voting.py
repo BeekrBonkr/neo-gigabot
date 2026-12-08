@@ -86,7 +86,7 @@ def purchase_sku(tier: str) -> str | None:
 
     from utils import entitlements
 
-    if os.getenv("PREMIUM_PURCHASE", "").strip() != "1" or os.getenv("ENTITLEMENT_APP_ID", "").strip():
+    if not tiers.selling() or tier not in tiers.SOLD_TIERS or os.getenv("ENTITLEMENT_APP_ID", "").strip():
         return None
     return entitlements.sku_for(tier)
 

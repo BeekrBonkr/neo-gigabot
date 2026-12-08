@@ -603,10 +603,14 @@ def member_vote_days(storage_path: Path, user_id: int, days: int = 7, now: float
     return len({int(r[0]) for r in rows})
 
 
+MEMBER_PRO_STREAK = 30     # a member's own streak for Pro playlists (tier rules can change it)
+MEMBER_PLUS_VOTE_DAYS = 5  # vote days in the last 7 for Plus playlists
+
+
 def member_tier(storage_path: Path, user_id: int, now: float | None = None) -> str:
-    if member_streak(storage_path, user_id, now=now) >= 30:
+    if member_streak(storage_path, user_id, now=now) >= MEMBER_PRO_STREAK:
         return "pro"
-    if member_vote_days(storage_path, user_id, now=now) >= 5:
+    if member_vote_days(storage_path, user_id, now=now) >= MEMBER_PLUS_VOTE_DAYS:
         return "plus"
     return "free"
 

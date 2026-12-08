@@ -29,6 +29,7 @@ MAX_IMAGE_BYTES = 8 * 1024 * 1024
 IMAGE_KINDS = ("avatar", "banner")
 GIFT_TIER = "ultimate"
 GIFT_SECONDS = 30 * 86400  # one month of the gift tier
+GIFT_ENABLED = True        # tier rules can turn the streak gift off; one already given still starts
 
 SCHEMA = (
     "CREATE TABLE IF NOT EXISTS voter_role_grants (user_id INTEGER PRIMARY KEY, guild_id INTEGER NOT NULL, granted_at INTEGER NOT NULL)",
@@ -241,8 +242,10 @@ def give_gifts(storage_path: Path, guild_id: int, streak: int, now: float | None
         connection.execute("INSERT INTO vote_gift_runs (guild_id, run_start, last_streak) VALUES (?, ?, ?) "
                            "ON CONFLICT(guild_id) DO UPDATE SET run_start = excluded.run_start, last_streak = excluded.last_streak",
                            (int(guild_id), run_start, streak))
-        years = streak // 365
-        if years < 1:
+        from utils import votes
+        every = next((d for d, k, _ in votes.PERKS if k == "gift"), 365)
+        years = streak // every
+        if years < 1 or not GIFT_ENABLED:
             return []
         given = {int(r[0]) for r in connection.execute("SELECT number FROM vote_gifts WHERE guild_id = ? AND run_start = ?",
                                                         (int(guild_id), run_start))}

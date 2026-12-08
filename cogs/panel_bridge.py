@@ -41,6 +41,7 @@ from discord.ext import commands
 from utils import bans as bot_bans
 from utils import busy
 from utils import owner_tiers
+from utils import tier_rules
 from utils import ratelimits
 from utils import tiers
 from utils import votes
@@ -384,6 +385,9 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         r.add_post("/v1/guilds/{guild_id}/invite", self.h_guild_invite)
         r.add_get("/v1/guilds/{guild_id}/limits", self.h_limits_get)
         r.add_put("/v1/guilds/{guild_id}/limits", self.h_limits_put)
+        r.add_get("/v1/tier-rules", self.h_tier_rules)
+        r.add_post("/v1/tier-rules", self.h_tier_rules_set)
+        r.add_get("/v1/tier-rules/public", self.h_tier_rules_public)
         r.add_get("/v1/guilds/{guild_id}/owner-tier", self.h_owner_tier_get)
         r.add_post("/v1/guilds/{guild_id}/owner-tier", self.h_owner_tier_post)
         r.add_get("/v1/subscriptions", self.h_subscriptions)
@@ -1640,6 +1644,25 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         except tiers.BoostError as exc:
             raise BridgeError(400, str(exc)) from exc
         return web.json_response(view)
+
+    # ---------- owner panel: tier rules (owner's tier controls, step 3, 2026-12-08) ----------
+
+    async def h_tier_rules(self, request: web.Request) -> web.Response:
+        return web.json_response(tier_rules.view(self.storage))
+
+    async def h_tier_rules_set(self, request: web.Request) -> web.Response:
+        """Change one rule ({"key", "value"}) or put it back to the code's value ({"key", "reset": true}). Returns the
+        rule with its value before, for the website's audit log."""
+        body = await self._json(request)
+        key = str(body.get("key") or "")
+        try:
+            row = tier_rules.reset(self.storage, key) if body.get("reset") else tier_rules.set_rule(self.storage, key, body.get("value"))
+        except tier_rules.RuleError as exc:
+            raise BridgeError(400, str(exc)) from exc
+        return web.json_response(row)
+
+    async def h_tier_rules_public(self, request: web.Request) -> web.Response:
+        return web.json_response(tier_rules.public())
 
     # ---------- owner panel: one server's tier (owner's tier controls, step 2, 2026-12-08) ----------
 

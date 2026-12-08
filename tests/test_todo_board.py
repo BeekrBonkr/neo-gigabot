@@ -289,3 +289,67 @@ def test_the_bridge_owner_tier_routes(storage):
     assert granted["tier_label"] == "Pro (from the developer)" and granted["source"] == "grant" and granted["done"] == "Granted Pro with no end date"
     assert bad == 400 and unknown == 400
     assert blocked["look"]["blocked"]["reason"] == "x" and not blocked["look"]["unlocked"]
+
+
+# ---------- item 8, step 3: tier rules ----------
+
+def test_tier_rules_lay_over_the_code_values_and_reset(storage):
+    import pytest
+    from utils import tier_rules, vote_perks, votes
+    from utils.automations import model
+    tiers.load(storage)
+    try:
+        assert tier_rules.RULES["limits.pro.tags"].default == tiers.PRO["tags"]
+        tier_rules.set_rule(storage, "limits.pro.tags", "1,234")
+        tier_rules.set_rule(storage, "limits.free.automations", 12)
+        tier_rules.set_rule(storage, "plus.window_days", 10)
+        tier_rules.set_rule(storage, "perks.freeze", 21)
+        tier_rules.set_rule(storage, "streak.bonus", "7:5, 100:30")
+        tier_rules.set_rule(storage, "gift.enabled", "off")
+        row = tier_rules.set_rule(storage, "selling.tiers", ["ultimate", "pro"])
+        assert row["value"] == ["pro", "ultimate"] and row["before"] == ["plus", "pro", "ultimate"] and row["changed"]
+        assert tiers.PRO["tags"] == 1234 and model.LIMITS["automations_per_guild"] == 12 and votes.PLUS_WINDOW == 10 * 86400
+        assert votes.FREEZE_FROM == 21 and votes.streak_bonus(120) == 0.30 and not vote_perks.GIFT_ENABLED
+        assert vote_perks.give_gifts(storage, SERVER, 400) == []  # no new gift while it is off
+        assert tiers.SOLD_TIERS == ("pro", "ultimate")
+        # stored, so a restart lays them over again
+        tier_rules.apply()
+        assert tiers.PRO["tags"] == 1234
+        view = {r["key"]: r for r in tier_rules.view(storage)["rules"]}
+        assert view["limits.pro.tags"]["changed"] and not view["limits.plus.tags"]["changed"]
+        tier_rules.reset(storage, "limits.pro.tags")
+        assert tiers.PRO["tags"] == tier_rules.RULES["limits.pro.tags"].default
+        tier_rules.set_rule(storage, "plus.window_days", 7)  # the default again: the change goes away
+        assert not {r["key"]: r for r in tier_rules.view(storage)["rules"]}["plus.window_days"]["changed"]
+        with pytest.raises(tier_rules.RuleError):
+            tier_rules.set_rule(storage, "limits.pro.tags", 999_999)
+        with pytest.raises(tier_rules.RuleError):
+            tier_rules.set_rule(storage, "streak.bonus", "7:5, 7:9")
+        with pytest.raises(tier_rules.RuleError):
+            tier_rules.set_rule(storage, "nope", 1)
+    finally:
+        for key in list(tier_rules.RULES):
+            try:
+                tier_rules.reset(storage, key)
+            except Exception:  # noqa: BLE001
+                pass
+        tier_rules.apply()
+        tier_rules._storage = None
+        tiers._storage = None
+    assert tiers.PRO["tags"] == tier_rules.RULES["limits.pro.tags"].default and vote_perks.GIFT_ENABLED
+
+
+def test_the_buying_switch_wins_over_the_env(storage, monkeypatch):
+    from utils import tier_rules
+    monkeypatch.setenv("PREMIUM_PURCHASE", "1")
+    try:
+        assert tiers.selling()
+        tier_rules.set_rule(storage, "selling.mode", "off")
+        assert not tiers.selling() and not tiers._on_sale("pro")
+        monkeypatch.setenv("PREMIUM_PURCHASE", "0")
+        tier_rules.set_rule(storage, "selling.mode", "on")
+        assert tiers.selling() and tier_rules.public()["selling"]
+    finally:
+        tier_rules.reset(storage, "selling.mode")
+        tier_rules._storage = None
+    assert tiers.SELLING is None

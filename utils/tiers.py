@@ -371,13 +371,25 @@ USAGE_SQL = {
 }
 
 
-def _on_sale(level: str) -> bool:
-    """Whether the owner turned buying on (PREMIUM_PURCHASE=1, as the website's Premium page) and the tier has a SKU."""
+# Set by tier rules (owner panel): None follows PREMIUM_PURCHASE in .env, True or False wins over it.
+SELLING: bool | None = None
+SOLD_TIERS: tuple[str, ...] = ("plus", "pro", "ultimate")  # tiers that get a Purchase button
+
+
+def selling() -> bool:
+    """Whether buying is on: the owner's switch on the Tier rules page, else PREMIUM_PURCHASE=1."""
     import os
 
+    if SELLING is not None:
+        return SELLING
+    return os.getenv("PREMIUM_PURCHASE", "").strip() == "1"
+
+
+def _on_sale(level: str) -> bool:
+    """Whether the owner turned buying on and the tier is sold and has a SKU."""
     from utils import entitlements
 
-    return os.getenv("PREMIUM_PURCHASE", "").strip() == "1" and entitlements.sku_for(level) is not None
+    return selling() and level in SOLD_TIERS and entitlements.sku_for(level) is not None
 
 
 def tiers_page() -> str:
