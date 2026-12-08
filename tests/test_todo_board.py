@@ -467,3 +467,16 @@ def test_each_buyer_message_is_logged_with_what_happened(storage, monkeypatch):
     beta = _Bot(storage, application_id=222)
     asyncio.run(Premium(beta)._new_purchase(_real(2, PRO, user=BUYER + 1)))
     assert beta.sent == [] and buyer_dms.recent(storage)[0]["outcome"] == "skipped"
+
+
+def test_startup_makes_every_table_a_tier_check_reads(storage):
+    """A tier check must never need a write: a caller inside its own write would wait on itself (seen on Beta)."""
+    from utils.db import connect
+    tiers.load(storage)
+    try:
+        with connect(storage) as connection:
+            names = {r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        assert {"owner_tier_grants", "owner_member_grants", "look_blocks", "vote_blocks", "streak_sets", "streak_freeze_gifts",
+                "buyer_dm_settings", "buyer_dm_log", "votes"} <= names
+    finally:
+        tiers._storage = None

@@ -300,6 +300,14 @@ def load(storage_path: Path) -> None:
     global _storage
     _storage = storage_path
     _tier_cache.clear()
+    # Every table a tier check reads is made here, once, at startup: made later, on first use, the CREATE needs a
+    # write lock, and a caller that checks a limit inside its own open write would wait on itself until the timeout.
+    from utils import buyer_dms, owner_tiers, votes
+    owner_tiers.ensure(storage_path)
+    with connect(storage_path) as connection:
+        votes._ensure_2b(connection)
+        for sql in buyer_dms.SQL:
+            connection.execute(sql)
     with connect(storage_path) as connection:
         connection.execute(BOOST_SQL)
         rows = connection.execute("SELECT guild_id, multiplier, overrides, note FROM guild_limit_boosts").fetchall()
