@@ -313,7 +313,6 @@ def test_lowering_the_cap_keeps_running_sessions_and_refuses_new_ones(storage) -
 
 # ---------- the web player (bridge) ----------
 
-@pytest.mark.xfail(strict=True, reason="MUS-5 (gap in the F-53 fix): save_queue copies the queue of a voice channel the member can't see")
 def test_MUS_5_the_queue_of_a_hidden_voice_channel_cant_be_saved_from_the_website(storage) -> None:
     make_client, state, voice = _music_world(storage)
     voice.channel.permissions_for = lambda member: NS(view_channel=member.id != 2, connect=member.id != 2)

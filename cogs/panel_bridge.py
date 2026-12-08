@@ -1238,8 +1238,10 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             return {"session": None, "can_control": False, "reason": WEB_PLAYER_OFF, "join_channel": None,
                     "queue_limit": self._queue_limit(guild.id), "disabled": True}
         can_control, reason = self._music_access(guild, user_id)
+        sees = self._can_see_voice(guild, user_id)
         return {
-            "session": (self._music_session(guild) if session is self._NO_SESSION else session) if self._can_see_voice(guild, user_id) else None,
+            "session": (self._music_session(guild) if session is self._NO_SESSION else session) if sees else None,
+            "hidden": not sees,  # the website leaves out this server's recent songs too (audit 5, F-236)
             "can_control": can_control,
             "can_autoplay": self._autoplay_access(guild, user_id)[0],
             "reason": reason,
@@ -2420,6 +2422,8 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
                 raise BridgeError(404, "Server not found.")
             if not self._web_enabled(guild, "web_player_enabled"):
                 raise BridgeError(403, WEB_PLAYER_OFF)
+            if not self._can_see_voice(guild, user_id):  # as the player view (F-53; audit 5, F-236)
+                raise BridgeError(404, "Nothing is playing there.")
             music = self.bot.get_cog("Music")
             state = getattr(music, "guild_states", {}).get(guild.id) if music else None
             playing = ([state.current] if state and state.current else []) + (list(state.queue) if state else [])
