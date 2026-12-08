@@ -393,3 +393,37 @@ def test_a_dry_run_says_what_it_would_run(storage, monkeypatch):
     result = asyncio.run(cog.engine.run(entry, sample_event(entry, guild, mod, channel), dry=True))
     text = result["detail"]["steps"][0]["result"]
     assert text.startswith("Would run /warn user:<@10> reason:Used /ping") and text.endswith("its reply going to #mod-log")
+
+
+def test_a_commands_answer_from_an_automation_pings_only_the_member_and_people_in_its_options():
+    """Hardening, 2026-12-08: a /say typed with someone's mention can't ping them."""
+    import discord
+    from utils.automations.command_runner import CommandRun
+
+    async def deliver(payload):
+        return None
+
+    member = discord.Object(id=5)
+    limited = CommandRun(deliver, ping_users=[member])._clean({"content": "<@9> <@5> @everyone", "allowed_mentions": discord.AllowedMentions.all()}, ("content", "allowed_mentions"))
+    mentions = limited["allowed_mentions"]
+    assert mentions.users == [member] and mentions.everyone is False and mentions.roles is False
+    assert CommandRun(deliver, ping_users=[])._clean({"content": "x"}, ("content", "allowed_mentions"))["allowed_mentions"].users is False
+    assert CommandRun(deliver)._clean({"content": "x"}, ("content", "allowed_mentions"))["allowed_mentions"].users is True  # typed by a person: as before
+
+
+def test_role_pings_from_automations_are_capped_and_then_sent_without_pings(storage):
+    import sys
+    sys.path.insert(0, str(__import__("pathlib").Path(__file__).parent))
+    from nodeworld import World
+    from cogs.automations import build_event
+    from utils.automations import model
+
+    world = World(storage)
+    world.save({"v": 2, "trigger": {"type": "message_sent", "options": {}},
+                "nodes": [{"id": "a", "type": "send_message", "options": {"channel": "70", "content": "@everyone hi", "ping_roles": True}}],
+                "links": [{"from": "trigger", "port": "next", "to": "a", "toPort": "in"}]})
+    results = []
+    for _ in range(model.LIMITS["role_pings_per_10_minutes_guild"] + 1):
+        results.append(world.process(build_event("message_sent", world.guild, member=world.sam, channel=world.channel, message=world.message()))[0])
+    assert all(r["status"] == "ok" for r in results) and len(world.channel.sent) == len(results)
+    assert "without its pings" in results[-1]["detail"]["steps"][-1]["result"] and "without its pings" not in results[0]["detail"]["steps"][-1]["result"]

@@ -82,8 +82,9 @@ class _Stub:
 class CommandRun:
     """Catches what a command answers and sends it on with `deliver`."""
 
-    def __init__(self, deliver: Callable[[dict[str, Any]], Awaitable[Any]], *, private_ok: bool = True) -> None:
+    def __init__(self, deliver: Callable[[dict[str, Any]], Awaitable[Any]], *, private_ok: bool = True, ping_users: list | None = None) -> None:
         self.deliver = deliver
+        self.ping_users = ping_users  # None: any user mention; else only these people can be pinged by the answer
         self.private_ok = private_ok  # False: the reply goes "here", where a private answer must never land
         self.private_defer = False  # the command deferred privately, so its first answer is private too
         self.message: Any = None
@@ -101,7 +102,12 @@ class CommandRun:
                 view.stop()  # nobody would be there to press them: leave them off, and don't let the command wait
                 if "Its buttons were left off: nobody would be there to press them." not in self.notes:
                     self.notes.append("Its buttons were left off: nobody would be there to press them.")
-        payload.setdefault("allowed_mentions", discord.AllowedMentions(everyone=False, roles=False, users=True))
+        if self.ping_users is not None:
+            # From an automation: only the event's member and people named in the command's own options
+            # can be pinged, never someone typed into the text (hardening, 2026-12-08).
+            payload["allowed_mentions"] = discord.AllowedMentions(everyone=False, roles=False, users=self.ping_users or False)
+        else:
+            payload.setdefault("allowed_mentions", discord.AllowedMentions(everyone=False, roles=False, users=True))
         return payload
 
     async def reply(self, kwargs: dict[str, Any]) -> Any:
@@ -243,14 +249,14 @@ def _failure(name: str, user: Any, channel: Any, error: BaseException, timeout: 
 
 async def run(bot: Any, command: Any, guild: Any, user: Any, channel: Any, values: dict[str, Any],
               deliver: Callable[[dict[str, Any]], Awaitable[Any]], *, automation_id: int = 0, timeout: float | None = None,
-              private_ok: bool = True) -> CommandRun:
+              private_ok: bool = True, ping_users: list | None = None) -> CommandRun:
     """Run `command` as `user` in `channel` with option `values` (already
     turned into what the command expects). Returns what it answered; raises
     CommandFailed with a reason for the run log. With private_ok False (the
     reply goes to the channel it happened in) private answers are held back."""
     name = command.qualified_name
     timeout = RUN_TIMEOUT if timeout is None else timeout
-    outcome = CommandRun(deliver, private_ok=private_ok)
+    outcome = CommandRun(deliver, private_ok=private_ok, ping_users=ping_users)
     interaction = RunInteraction(bot, command, guild, user, channel, SimpleNamespace(**values), outcome, automation_id=automation_id)
     gate = getattr(bot, "command_gate", None)
     if gate is not None and not await gate(interaction, name):

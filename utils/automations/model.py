@@ -43,6 +43,7 @@ LIMITS: dict[str, int] = {
     "actions_per_minute_bot": 1200,  # every server together (20 a second, well under Discord's 50 requests a second for the bot)
     "dms_per_minute_guild": 20,     # DMs to members (the DM block and warn notices); going over pauses the automation
     "dms_per_minute_bot": 120,      # every server together, so no one server gets the bot flagged for DM spam; going over skips the DM
+    "role_pings_per_10_minutes_guild": 2,  # messages that ping @everyone, @here or roles; more still go out, without the pings
     # Mass moderation, all automations of one server together; going over pauses the automation (hardening, 2026-12-08)
     "kicks_per_10_minutes_guild": 10,
     "timeouts_per_10_minutes_guild": 20,

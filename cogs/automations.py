@@ -545,6 +545,10 @@ class DiscordExecutor:
         written = " ".join(str(step["options"].get(key) or "") for key in ("content", "embed_title", "embed_description"))
         everyone = "@everyone" in written or "@here" in written
         roles = [discord.Object(id=int(rid)) for rid in dict.fromkeys(re.findall(r"<@&(\d+)>", written))]
+        if (everyone or roles) and not self._under_cap(event.guild_id, "pinged", model.LIMITS["role_pings_per_10_minutes_guild"]):
+            # Over the cap the message still goes out, without the @everyone and role pings (hardening, 2026-12-08)
+            event.objects["pings_dropped"] = True
+            return discord.AllowedMentions(everyone=False, roles=False, users=users, replied_user=True)
         return discord.AllowedMentions(everyone=everyone, roles=roles or False, users=users, replied_user=True)
 
     @staticmethod
@@ -776,7 +780,8 @@ class DiscordExecutor:
         deliver = self._reply_to(options, event)
         try:
             outcome = await command_runner.run(self.bot, command, guild, editor, channel, values, deliver, automation_id=automation.get("id", 0),
-                                               private_ok=options.get("reply", "here") != "here")
+                                               private_ok=options.get("reply", "here") != "here",
+                                               ping_users=[u for u in [event.objects.get("member"), *values.values()] if isinstance(u, (discord.Member, discord.User))])
         except command_runner.CommandFailed as exc:
             raise StepError(str(exc)) from exc
         said = "; ".join(outcome.replies)[:150]
@@ -1133,13 +1138,13 @@ class DiscordExecutor:
                 self._no_adult_links(channel, parts["content"], parts["embed"])
                 sent = await channel.send(**parts, allowed_mentions=self._mentions(step, event))
                 event.objects["sent"] = sent
-                return f"Posted in #{getattr(channel, 'name', channel.id)}"
+                return f"Posted in #{getattr(channel, 'name', channel.id)}" + (" without its pings: this server's automations already pinged @everyone or roles twice in 10 minutes" if event.objects.pop("pings_dropped", False) else "")
             if kind == "reply":
                 message = await self._message(event)
                 parts = self._message_parts(step, text)
                 self._no_adult_links(getattr(message, "channel", None) or event.objects.get("channel"), parts["content"], parts["embed"])
                 event.objects["sent"] = await message.reply(**parts, allowed_mentions=self._mentions(step, event))
-                return "Replied"
+                return "Replied" + (" without its pings: this server's automations already pinged @everyone or roles twice in 10 minutes" if event.objects.pop("pings_dropped", False) else "")
             if kind == "dm_member":
                 if member is None or getattr(member, "bot", False):
                     raise StepError("There is no member to DM.")
