@@ -344,24 +344,46 @@ def _on_sale(level: str) -> bool:
     return os.getenv("PREMIUM_PURCHASE", "").strip() == "1" and entitlements.sku_for(level) is not None
 
 
+def tiers_page() -> str:
+    """The website's Tiers and benefits page (/premium), or "" when no website is set (WEBSITE_URL), so a copy
+    without the site never links to one. Comparing tiers can always be offered; buying is only mentioned when
+    PREMIUM_PURCHASE=1 (UX-110)."""
+    import os
+
+    from utils.config import _http_url
+
+    base = _http_url(os.getenv("WEBSITE_URL", ""))
+    return f"{base}/premium" if base else ""
+
+
+def compare_line(text: str = "") -> str:
+    """The words that end a limit message with a link to compare the tiers, unless the message already has it."""
+    page = tiers_page()
+    return f" Compare the tiers: {page}" if page and page not in text else ""
+
+
 def vote_hint(key: str, guild_id: int | None) -> str:
     """Added to a limit message: on Free, what Plus gives and that votes get it (or buying it);
-    above Free, the next tier that raises this limit, if it can be bought (audit 5, UX-110)."""
+    above Free, the next tier that raises this limit, if it can be bought (audit 5, UX-110). Then a link to
+    compare the tiers on the website (todo board, 2026-12-08)."""
     if guild_id is None or key not in NOUNS:
         return ""
     from utils import entitlements
 
     level, current = tier(guild_id), limit(key, guild_id)
+    hint = ""
     if level == "free":
         plus = PLUS[key]
-        if plus <= current:
-            return ""
-        bought = " or $1.99 a month" if _on_sale("plus") else ""
-        return f" Servers that vote get Plus for free{bought}, with {plus:,} {NOUNS[key]}: see `/vote`."
-    for higher in entitlements.ORDER[entitlements.ORDER.index(level) + 1:]:
-        if base_for(higher, key) > current and _on_sale(higher):
-            return f" {TIER_NAMES[higher]} gives {base_for(higher, key):,} {NOUNS[key]}: see the Tiers page on the website."
-    return ""
+        if plus > current:
+            bought = " or $1.99 a month" if _on_sale("plus") else ""
+            hint = f" Servers that vote get Plus for free{bought}, with {plus:,} {NOUNS[key]}: see `/vote`."
+    else:
+        for higher in entitlements.ORDER[entitlements.ORDER.index(level) + 1:]:
+            if base_for(higher, key) > current and _on_sale(higher):
+                page = tiers_page()
+                hint = f" {TIER_NAMES[higher]} gives {base_for(higher, key):,} {NOUNS[key]}: " + (f"see {page}" if page else "see the Tiers page on the website.")
+                break
+    return hint + compare_line(hint)
 
 
 def usage(guild_id: int) -> list[dict[str, Any]]:

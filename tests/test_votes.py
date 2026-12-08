@@ -310,9 +310,10 @@ def test_reminders_are_opt_in_and_come_once_a_list_reopens(storage):
     assert not votes.has_reminder(storage, int(USER))
 
 
-def test_limit_messages_say_what_voting_unlocks_on_free_only(storage):
+def test_limit_messages_say_what_voting_unlocks_on_free_only(storage, monkeypatch):
     from utils import tags, tiers
 
+    monkeypatch.delenv("WEBSITE_URL", raising=False)  # no website: no "Compare the tiers" link on the end
     tiers.load(storage)
     assert tiers.vote_hint("tags", int(SERVER)) == " Servers that vote get Plus for free, with 50 tags: see `/vote`."
     assert tiers.vote_hint("activity_rows", 5) != "" and tiers.vote_hint("nope", 5) == ""

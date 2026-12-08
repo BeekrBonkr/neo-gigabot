@@ -19,9 +19,11 @@ def vote_hint(key: str, most: int) -> str:
     if most >= tiers.MEMBER_TIERS["ultimate"][key]:
         return ""
     if most >= tiers.MEMBER_TIERS["plus"][key]:
-        return " Being in a server with Pro or Ultimate raises it further: see the Tiers page on the website."  # not a command (audit 5, UX-101)
+        page = tiers.tiers_page()
+        return (" Being in a server with Pro or Ultimate raises it further: "  # not a command (audit 5, UX-101)
+                + (f"see {page}" if page else "see the Tiers page on the website."))
     return (f" Vote for the bot on 5 days in a week, or be in a server with Plus or higher, to raise it to "
-            f"{tiers.MEMBER_TIERS['plus'][key]}: see `/vote`.")
+            f"{tiers.MEMBER_TIERS['plus'][key]}: see `/vote`." + tiers.compare_line())
 MAX_SONGS_ADDED_PER_CALL = 10
 MAX_NAME_LENGTH = 20
 MAX_DESCRIPTION_LENGTH = 200

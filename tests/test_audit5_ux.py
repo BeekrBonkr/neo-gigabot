@@ -165,6 +165,7 @@ def test_UXR_16_the_departure_sweep_covers_the_tables_added_since():
 
 def test_UX_110_limit_messages_name_the_next_tier_once_tiers_are_sold(storage, monkeypatch):
     """Audit 5, UX-110: with buying on, Free hears Plus can be bought too, and a server above Free hears the next tier's number."""
+    monkeypatch.delenv("WEBSITE_URL", raising=False)  # no website: the Tiers page is named, not linked
     tiers.load(storage)
     try:
         monkeypatch.setenv("PREMIUM_PURCHASE", "1")

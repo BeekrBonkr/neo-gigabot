@@ -56,6 +56,9 @@ def link_view(guild_id: int | None, remind: bool = True) -> discord.ui.View:
     sku = purchase_sku("plus") if not _paid(guild_id) else None
     if sku:  # Discord's own Purchase button for Plus, once the owner turns buying on (not for a server that already pays)
         view.add_item(discord.ui.Button(style=discord.ButtonStyle.premium, sku_id=int(sku)))
+    page = tiers.tiers_page()
+    if page:  # the website's Tiers and benefits page, to compare what each tier gives (todo board, 2026-12-08)
+        view.add_item(discord.ui.Button(label="Compare tiers", url=page, emoji="💜"))
     return view
 
 
