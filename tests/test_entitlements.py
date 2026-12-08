@@ -147,3 +147,20 @@ def test_pro_and_ultimate_unlock_the_bots_look_without_a_streak(storage):
     entitlements.record(storage, _ent(2, PRO), deleted=True)
     entitlements.record(storage, _ent(3, ULTIMATE))
     assert votes.has_perk(storage, GUILD, "profile")
+
+
+def test_discords_subscription_says_when_it_was_canceled_and_when_it_renews():
+    now = 1796700000
+    row = {"kind": 1, "starts_at": now - 86400, "ends_at": None}
+    sub = entitlements.from_subscription({"id": "55", "sku_ids": [PLUS], "renewal_sku_ids": None, "entitlement_ids": ["7"], "status": 0,
+                                          "canceled_at": None, "current_period_start": "2026-12-07T23:12:30+00:00",
+                                          "current_period_end": "2027-01-07T23:12:30+00:00"})
+    assert sub["subscription_id"] == "55" and sub["entitlement_ids"] == ["7"] and sub["period_end"] > sub["period_start"]
+    assert entitlements.status(row, now, sub)["label"] == "Active, renews monthly"
+    assert entitlements.status(row, now, {**sub, "renewal_tier": "pro"})["label"] == "Active, changes to Pro at renewal"
+    ending = entitlements.status(row, now, {**sub, "sub_status": 1, "canceled_at": now - 60})
+    assert ending["state"] == "canceled" and ending["days_left"] > 0
+    assert entitlements.status(row, now, {**sub, "sub_status": 2, "canceled_at": now - 60})["state"] == "inactive"
+    switch = entitlements.from_subscription({"id": "56", "sku_ids": [PLUS], "renewal_sku_ids": [PRO], "status": 0})
+    assert switch["renewal_tier"] == "pro"
+    assert entitlements.status({"kind": 4}, now, sub)["state"] == "test"

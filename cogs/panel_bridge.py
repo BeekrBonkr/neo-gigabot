@@ -1678,7 +1678,19 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         status["vote_server_name"] = chosen.name if chosen else None
         status["links"] = votes.vote_links(int(status["vote_server"]) if status["vote_server"] else None)
         subs = []
-        for sub in entitlements.by_user(self.storage, user_id):
+        owned = entitlements.by_user(self.storage, user_id)
+        premium_cog = self.bot.get_cog("Premium")
+        found = None
+        if owned and premium_cog is not None:
+            found = await premium_cog.subscriptions(user_id, [o["sku_id"] for o in owned if not o["test"]])
+        for sub in owned:
+            info = (found or {}).get(sub["id"])
+            if info:  # Discord's own word on cancel date, period and status (owner, 2026-12-08)
+                sub = {**sub, **{k: v for k, v in info.items() if k != "entitlement_ids"},
+                       "status": entitlements.status(sub, None, info)}
+                if info.get("renewal_tier"):
+                    sub["renewal_tier_name"] = tiers.TIER_NAMES.get(info["renewal_tier"], info["renewal_tier"].title())
+            sub["sub_checked"] = found is not None
             guild = self.bot.get_guild(int(sub["guild_id"])) if sub["guild_id"] else None
             gid = int(sub["guild_id"]) if sub["guild_id"] else None
             subs.append({**sub, "tier_name": tiers.TIER_NAMES.get(sub["tier"], sub["tier"].title()),
@@ -1720,6 +1732,15 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         for row in voters:
             member = guild.get_member(int(row["user_id"]))
             row["name"] = member.display_name if member else None
+        bought_rows = entitlements.owned(self.storage, guild.id)
+        bought_status = None
+        if bought_rows:
+            top = bought_rows[0]
+            info = None
+            premium_cog = self.bot.get_cog("Premium")
+            if premium_cog is not None and top.get("user_id") and not entitlements.status(top)["state"] == "test":
+                info = ((await premium_cog.subscriptions(int(top["user_id"]), [str(top["sku_id"])])) or {}).get(str(top["id"]))
+            bought_status = entitlements.status(top, None, info)
         return web.json_response({
             "tier": tiers.tier(guild.id), "tier_name": tiers.TIER_NAMES[tiers.tier(guild.id)], "bonus": tiers.bonus(guild.id),
             "plus": plus, "streak": streak, "voters": voters, "usage": tiers.usage(guild.id), "sites": votes.SITES,
@@ -1729,7 +1750,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             "options": {k: v for k, v in vote_perks.options(self.storage, guild.id).items() if k != "announced"},
             "gifts": vote_perks.gifts(self.storage, guild.id), "gift_until": vote_perks.gift_until(self.storage, guild.id),
             "bought": entitlements.guild_tier(self.storage, guild.id),
-            "bought_status": (lambda rows: entitlements.status(rows[0]) if rows else None)(entitlements.owned(self.storage, guild.id)),
+            "bought_status": bought_status,
             "bought_test": any(e["test"] for e in entitlements.active(self.storage, guild.id)),
         })
 

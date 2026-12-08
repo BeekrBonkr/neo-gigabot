@@ -220,14 +220,44 @@ def left_notice(server_name: str, tier: str) -> str:
             f"and keeps renewing. It comes back if the bot is added again. To stop paying, cancel it in {MANAGE}.")
 
 
-def status(row: dict[str, Any], now: float | None = None) -> dict[str, Any]:
+SUB_ACTIVE, SUB_ENDING, SUB_INACTIVE = 0, 1, 2  # Discord's subscription statuses
+
+
+def from_subscription(sub: dict[str, Any]) -> dict[str, Any]:
+    """Discord's subscription object (GET /skus/{sku}/subscriptions), as the
+    fields people need: status, when it was canceled, the period it is in, and
+    a tier change waiting for the renewal (owner, 2026-12-08)."""
+    renewal = [str(x) for x in (sub.get("renewal_sku_ids") or [])]
+    now_skus = [str(x) for x in (sub.get("sku_ids") or [])]
+    by_sku = skus()  # SKU id -> tier
+    renewal_tier = next((by_sku[x] for x in renewal if x in by_sku), None) if renewal and renewal != now_skus else None
+    return {"subscription_id": str(sub.get("id") or ""), "sub_status": int(sub.get("status") or 0),
+            "canceled_at": _ts(sub.get("canceled_at")), "period_start": _ts(sub.get("current_period_start")),
+            "period_end": _ts(sub.get("current_period_end")), "renewal_tier": renewal_tier,
+            "entitlement_ids": [str(x) for x in (sub.get("entitlement_ids") or [])]}
+
+
+def status(row: dict[str, Any], now: float | None = None, sub: dict[str, Any] | None = None) -> dict[str, Any]:
     """A purchase's state for people: active and renewing, canceled with days
-    left, or a test."""
+    left, or a test. With Discord's subscription (from_subscription) it also
+    knows when it was canceled and the exact renewal or last day."""
     current = int(now if now is not None else time.time())
     ends = row.get("ends_at")
     test = int(row.get("kind") or 0) == TEST_KIND or (row.get("starts_at") is None and ends is None)
     if test:
         return {"state": "test", "label": "Test subscription", "days_left": None}
+    if sub:
+        end = ends or sub.get("period_end")
+        days = max(0, -(-(int(end) - current) // DAY)) if end else None
+        left = f": {days} day{'s' if days != 1 else ''} left" if days is not None else ""
+        if sub["sub_status"] == SUB_INACTIVE:
+            return {"state": "inactive", "label": "Canceled, not renewing", "days_left": None}
+        if sub["sub_status"] == SUB_ENDING or sub.get("canceled_at") or ends:
+            return {"state": "canceled", "label": "Canceled" + left, "days_left": days}
+        label = "Active, renews monthly"
+        if sub.get("renewal_tier"):
+            label = f"Active, changes to {sub['renewal_tier'].title()} at renewal"
+        return {"state": "active", "label": label, "days_left": None}
     if ends:
         days = max(0, -(-(int(ends) - current) // DAY))
         return {"state": "canceled", "label": f"Canceled: {days} day{'s' if days != 1 else ''} left", "days_left": days}

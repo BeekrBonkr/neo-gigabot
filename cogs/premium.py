@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 
 import discord
 from discord.ext import commands, tasks
@@ -68,6 +69,7 @@ class Premium(commands.Cog):
 
     @commands.Cog.listener()
     async def on_entitlement_create(self, entitlement: discord.Entitlement) -> None:
+        self.forget_subscriptions(getattr(entitlement, "user_id", None))
         ent = entitlements.from_object(entitlement)
         new = ent["id"] not in entitlements.known_ids(self.storage)
         self._changed([entitlements.record(self.storage, ent)])
@@ -83,11 +85,55 @@ class Premium(commands.Cog):
 
     @commands.Cog.listener()
     async def on_entitlement_update(self, entitlement: discord.Entitlement) -> None:
+        self.forget_subscriptions(getattr(entitlement, "user_id", None))
         self._changed([entitlements.record(self.storage, entitlements.from_object(entitlement))])
 
     @commands.Cog.listener()
     async def on_entitlement_delete(self, entitlement: discord.Entitlement) -> None:
+        self.forget_subscriptions(getattr(entitlement, "user_id", None))
         self._changed([entitlements.record(self.storage, entitlements.from_object(entitlement), deleted=True)])
+
+    # ---------- subscriptions: status, cancel date and period, for "Your subscriptions" ----------
+
+    SUB_TTL = 300
+
+    async def subscriptions(self, user_id: int, sku_ids: list[str]) -> dict[str, dict] | None:
+        """Discord's subscriptions of this member for these SKUs, by entitlement
+        id (entitlements.from_subscription). Cached 5 minutes; None when Discord
+        can't be asked, so the page falls back to what the entitlement says."""
+        app, token = self._app_and_token()
+        session = getattr(self.bot, "http_session", None)
+        if not token or session is None or session.closed:
+            return None
+        cache = self.__dict__.setdefault("_subs", {})
+        found: dict[str, dict] = {}
+        for sku in sorted(set(sku_ids)):
+            key = (int(user_id), sku)
+            hit = cache.get(key)
+            if hit and hit[0] > time.monotonic():
+                rows = hit[1]
+            else:
+                try:
+                    async with session.get(f"{API}/skus/{sku}/subscriptions", params={"user_id": str(int(user_id)), "limit": "100"},
+                                           headers={"Authorization": f"Bot {token}"}) as response:
+                        if response.status != 200:
+                            raise RuntimeError(f"Discord answered {response.status}")
+                        rows = [entitlements.from_subscription(item) for item in await response.json()]
+                except Exception as exc:  # noqa: BLE001 - the page still works from the entitlement
+                    LOGGER.info("Could not read subscriptions for %s: %s", user_id, exc)
+                    return None
+                if len(cache) > 2000:
+                    cache.clear()
+                cache[key] = (time.monotonic() + self.SUB_TTL, rows)
+            for row in rows:
+                for ent_id in row["entitlement_ids"]:
+                    found[ent_id] = row
+        return found
+
+    def forget_subscriptions(self, user_id: int | None = None) -> None:
+        cache = self.__dict__.setdefault("_subs", {})
+        for key in [k for k in cache if user_id is None or k[0] == int(user_id)]:
+            cache.pop(key, None)
 
     # ---------- the poll: catches anything the gateway missed, and is how Beta reads them ----------
 
