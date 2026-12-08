@@ -152,7 +152,6 @@ def test_REL_1_a_rename_discord_refuses_for_ten_minutes_is_tried_again():
 
 # ---------- /owner restore and the caches (utils/storage.py clear_caches) ----------
 
-@pytest.mark.xfail(strict=True, reason="REL-3: clear_caches() leaves utils/bans.py's cache (and the tier boosts) as they were before the restore")
 def test_REL_3_a_restored_snapshot_brings_its_bans_back_without_a_restart(storage):
     bans.clear_cache()
     try:

@@ -53,3 +53,11 @@ def clear_caches() -> None:
     automations_store.clear_cache()
     scamlinks.clear_cache()
     scamposts.clear_cache()
+    # bans, limit boosts and the "table is ready" notes too, so a restored snapshot is what the bot uses (audit 5, F-245)
+    from utils import bans, tempvoice, tiers, usage_counts, votes
+
+    bans.clear_cache()
+    for module in (tempvoice, usage_counts, votes):
+        module._ready.clear()
+    if tiers._storage is not None:
+        tiers.load(tiers._storage)
