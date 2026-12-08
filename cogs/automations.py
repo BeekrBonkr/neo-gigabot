@@ -1102,6 +1102,9 @@ class DiscordExecutor:
                 raise StepError("That response no longer exists.")
             if kind == "decide_response":
                 approve = options.get("decision", "approve") == "approve"
+                if approve and form["kind"] == form_store.APPEAL:
+                    # approving a ban appeal unbans: automations never ban or unban (audit 5, F-196)
+                    raise StepError("Automations can't approve ban appeals: approving one unbans the person. Decide appeals on the website or in Discord.")
                 if response["status"] != form_store.PENDING:
                     raise StepError("That response isn't waiting for a decision (the form may not review responses, or it was already decided).")
                 try:

@@ -534,7 +534,7 @@ STEPS: dict[str, dict[str, Any]] = {
                 "fields": [field("tag", "Tag", "tag", required=True),
                            field("channel", "Channel", "channel", help="Leave empty for the channel it happened in.")]},
     "decide_response": {"label": "Approve or deny the response", "group": "Forms", "needs": "response", "bot": [], "editor": ["manage_guild"],
-                        "help": "Only for forms that review responses. The form's own approve or deny actions and its message to the person run too.",
+                        "help": "Only for forms that review responses. The form's own approve or deny actions and its message to the person run too. Ban appeals can be denied but not approved (that would unban).",
                         "fields": [field("decision", "Decision", "choice", default="approve", choices=["approve", "deny"],
                                          choice_labels={"approve": "Approve", "deny": "Deny"}),
                                    field("note", "Note to the person (optional)", "template", max=500)]},

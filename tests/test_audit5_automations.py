@@ -523,7 +523,6 @@ def test_AUT_6_a_role_given_by_hand_after_the_timed_one_was_removed_is_kept(stor
 
 # ---------- forms in automations: ban appeals ----------
 
-@pytest.mark.xfail(strict=True, reason="AUT-12: 'Approve the response' on the ban appeals form unbans people automatically, with Manage Server only")
 def test_AUT_12_an_automation_cannot_unban_by_approving_ban_appeals(storage):
     from utils import forms
     from utils.automations import hooks
