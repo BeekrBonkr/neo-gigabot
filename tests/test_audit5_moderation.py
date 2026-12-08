@@ -143,7 +143,6 @@ def test_banned_words_only_match_whole_words(text):
     assert rules.content_violation(text, 0, WORDS) is None
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-5: invisible combining characters (U+034F, variation selectors) and strikethrough marks inside a word get past the banned-word rule")
 @pytest.mark.parametrize("text", ["bad͏word", "bad️word", "b̶a̶d̶w̶o̶r̶d̶"])
 def test_MOD_5_invisible_combining_characters_do_not_hide_a_banned_word(text):
     assert rules.content_violation(text, 0, WORDS) == "words"

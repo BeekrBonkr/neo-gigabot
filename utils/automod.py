@@ -36,9 +36,11 @@ def fold(text: str) -> str:
     """Text as the banned-word rule compares it: fullwidth and other
     compatibility forms made plain (NFKC), invisible format characters such
     as zero-width spaces taken out, case folded, and letters from other
-    alphabets that look like Latin ones turned into those."""
-    text = unicodedata.normalize("NFKC", text or "")
-    text = "".join(char for char in text if unicodedata.category(char) != "Cf")
+    alphabets that look like Latin ones turned into those. Combining marks
+    (strikethrough, Zalgo, the invisible grapheme joiner, variation selectors,
+    accents) come off too, as in scamposts.words (audit 5, F-226)."""
+    text = unicodedata.normalize("NFKD", text or "")
+    text = "".join(char for char in text if unicodedata.category(char) not in ("Cf", "Mn", "Me"))
     return text.casefold().translate(_LOOKALIKES)
 
 
