@@ -168,6 +168,31 @@ def _standing(gid: int) -> tuple[str, float]:
     return found, extra
 
 
+def plus_name(guild_id: int | None, *, paid: bool | None = None) -> str:
+    """Plus with where it comes from (owner naming, 2026-12-08, audit 5 UX-113): Free Plus from votes alone,
+    Paid Plus bought without votes, Premium Plus when both. The same Plus limits under each name."""
+    from utils import entitlements, votes
+
+    voted = bought = False
+    if guild_id is not None and _storage is not None:
+        try:
+            voted = bool(votes.plus_state(_storage, int(guild_id))["plus"])
+            bought = entitlements.guild_tier(_storage, int(guild_id)) == "plus" if paid is None else paid
+        except Exception:  # noqa: BLE001 - a name only: plain Plus when the tables can't be read
+            return "Plus"
+    elif paid:
+        bought = True
+    if voted and bought:
+        return "Premium Plus"
+    return "Paid Plus" if bought else "Free Plus"
+
+
+def tier_label(guild_id: int | None) -> str:
+    """The server's tier as the site and bot show it: Plus says where it comes from (UX-113)."""
+    level = tier(guild_id)
+    return plus_name(guild_id) if level == "plus" else TIER_NAMES[level]
+
+
 def member_standing(user_id: int | None) -> dict[str, Any]:
     """Where a member's playlist limits come from: their own votes, or the best
     tier of a server they share with the bot, whichever is higher.
@@ -250,7 +275,7 @@ def boost_view(guild_id: int) -> dict[str, Any]:
     boost = _boosts.get(int(guild_id)) or {"multiplier": 1.0, "overrides": {}, "note": ""}
     return {
         "multiplier": boost["multiplier"], "note": boost["note"], "range": list(MULTIPLIER_RANGE),
-        "tier": tier(guild_id), "tier_name": TIER_NAMES[tier(guild_id)], "bonus": bonus(guild_id),
+        "tier": tier(guild_id), "tier_name": TIER_NAMES[tier(guild_id)], "tier_label": tier_label(guild_id), "bonus": bonus(guild_id),
         "limits": [{"key": key, "label": label, "base": base(key, guild_id), "value": limit(key, guild_id),
                     "override": boost["overrides"].get(key), "max": most} for key, (label, most) in BOOSTABLE.items()],
     }

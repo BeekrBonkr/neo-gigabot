@@ -177,3 +177,24 @@ def test_UX_110_limit_messages_name_the_next_tier_once_tiers_are_sold(storage, m
     finally:
         tiers._storage = None
         tiers.forget()
+
+
+def test_UX_113_plus_is_named_after_where_it_comes_from(storage, monkeypatch):
+    """Owner naming (2026-12-08, audit 5 UX-113): Free Plus from votes, Paid Plus bought, Premium Plus both."""
+    from utils import entitlements, votes
+
+    tiers.load(storage)
+    try:
+        voted, bought = {"plus": True}, "plus"
+        monkeypatch.setattr(votes, "plus_state", lambda storage, gid: dict(voted))
+        monkeypatch.setattr(entitlements, "guild_tier", lambda storage, gid: bought)
+        assert tiers.plus_name(SERVER) == "Premium Plus"
+        bought = "free"
+        assert tiers.plus_name(SERVER) == "Free Plus"
+        voted["plus"], bought = False, "plus"
+        assert tiers.plus_name(SERVER) == "Paid Plus"
+        monkeypatch.setattr(tiers, "tier", lambda gid: "pro")
+        assert tiers.tier_label(SERVER) == "Pro"
+    finally:
+        tiers._storage = None
+        tiers.forget()

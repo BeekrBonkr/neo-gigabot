@@ -1669,6 +1669,8 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             row = {**r, **({k: v for k, v in info.items() if k != "entitlement_ids"} if info else {}),
                    "test": entitlements.is_test(r), "status": entitlements.status(r, now, info),
                    "tier_name": tiers.TIER_NAMES.get(r["tier"], r["tier"].title()),
+                   "tier_label": tiers.plus_name(int(r["guild_id"]) if r["guild_id"] else None, paid=True) if r["tier"] == "plus"
+                   else tiers.TIER_NAMES.get(r["tier"], r["tier"].title()),  # UX-113
                    "guild_name": guild.name if guild else None, "bot_in_guild": guild is not None,
                    "user_name": (user.display_name if user else None)}
             if r["deleted"]:
@@ -1780,6 +1782,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             guild = self.bot.get_guild(int(sub["guild_id"])) if sub["guild_id"] else None
             gid = int(sub["guild_id"]) if sub["guild_id"] else None
             subs.append({**sub, "tier_name": tiers.TIER_NAMES.get(sub["tier"], sub["tier"].title()),
+                         "tier_label": tiers.plus_name(gid, paid=True) if sub["tier"] == "plus" else tiers.TIER_NAMES.get(sub["tier"], sub["tier"].title()),
                          "guild_name": guild.name if guild else None,
                          "guild_icon": str(guild.icon.url) if guild and guild.icon else None,
                          "voted_plus": bool(gid and votes.plus_state(self.storage, gid)["plus"])})
@@ -1807,6 +1810,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         # The server's current limits, so the site can show raised caps (owner, 2026-12-08).
         state["limits"] = {key: tiers.limit(key, guild.id) for key in tiers.PLUS if key not in ("playlists", "songs")}
         state["tier_name"] = tiers.TIER_NAMES[state["tier"]]
+        state["tier_label"] = tiers.tier_label(guild.id)  # Free Plus, Paid Plus or Premium Plus (UX-113)
         return web.json_response(state)
 
     async def h_guild_voting(self, request: web.Request) -> web.Response:
@@ -1828,8 +1832,8 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
                 info = ((await premium_cog.subscriptions(int(top["user_id"]), [str(top["sku_id"])])) or {}).get(str(top["id"]))
             bought_status = entitlements.status(top, None, info)
         return web.json_response({
-            "tier": tiers.tier(guild.id), "tier_name": tiers.TIER_NAMES[tiers.tier(guild.id)], "bonus": tiers.bonus(guild.id),
-            "plus": plus, "streak": streak, "voters": voters, "usage": tiers.usage(guild.id), "sites": votes.SITES,
+            "tier": tiers.tier(guild.id), "tier_name": tiers.TIER_NAMES[tiers.tier(guild.id)], "tier_label": tiers.tier_label(guild.id),
+            "bonus": tiers.bonus(guild.id), "plus": plus, "streak": streak, "voters": voters, "usage": tiers.usage(guild.id), "sites": votes.SITES,
             "links": votes.vote_links(guild.id), "profile": vote_perks.profile(self.storage, guild.id),
             "look_unlocked": votes.has_perk(self.storage, guild.id, "profile"),
             "look_by_tier": votes.look_by_tier(self.storage, guild.id),
