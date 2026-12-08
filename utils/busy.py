@@ -12,12 +12,14 @@ STALE = 15 * 60
 _started: dict[int, float] = {}
 
 
-def command_started(interaction_id: int) -> None:
-    _started[int(interaction_id)] = time.monotonic()
+def command_started(interaction_id: int | None) -> None:
+    if interaction_id is not None:
+        _started[int(interaction_id)] = time.monotonic()
 
 
-def command_finished(interaction_id: int) -> None:
-    _started.pop(int(interaction_id), None)
+def command_finished(interaction_id: int | None) -> None:
+    if interaction_id is not None:
+        _started.pop(int(interaction_id), None)
 
 
 def commands_running() -> int:

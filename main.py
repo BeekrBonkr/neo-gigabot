@@ -355,14 +355,14 @@ class GigaBot(commands.Bot):
 
     async def on_interaction(self, interaction: discord.Interaction) -> None:
         if interaction.type == discord.InteractionType.application_command:
-            busy.command_started(interaction.id)  # a scheduled restart can wait for it (utils/busy.py)
+            busy.command_started(getattr(interaction, "id", None))  # a scheduled restart can wait for it (utils/busy.py)
 
     async def on_app_command_completion(
         self,
         interaction: discord.Interaction,
         command: app_commands.Command | app_commands.ContextMenu,
     ) -> None:
-        busy.command_finished(interaction.id)
+        busy.command_finished(getattr(interaction, "id", None))
         await record_command(self.storage_path, interaction, command, status="OK")
         automation_hooks.command_used(self, interaction, command)
         await uncredited_notice(self, interaction, command)
@@ -373,7 +373,7 @@ class GigaBot(commands.Bot):
         error: app_commands.AppCommandError,
     ) -> None:
         command = interaction.command
-        busy.command_finished(interaction.id)
+        busy.command_finished(getattr(interaction, "id", None))
         automation_hooks.command_used(self, interaction, command, error_kind(error))
 
         if isinstance(error, app_commands.CommandOnCooldown):
