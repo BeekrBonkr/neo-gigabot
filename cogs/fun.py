@@ -7,6 +7,7 @@ import random
 import re
 import time
 from collections import OrderedDict
+from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from typing import Any, Final
 from urllib.parse import quote
@@ -164,6 +165,53 @@ GIPHY_SEARCH_URL: Final[str] = (
 )
 CUTE_GIF_QUERY: Final[str] = "cute animals"
 BEANS_GIF_QUERY: Final[str] = "beans"
+
+# The GIPHY key allows 100 searches an hour (and live and Beta share it), so
+# the bot counts its own searches and rests at GIPHY_HOURLY_BUDGET, and keeps
+# each search's results for an hour: /cute and /beans ask once an hour (owner, audit 5 F-205).
+GIPHY_HOURLY_BUDGET: Final[int] = 80
+GIPHY_CACHE_SECONDS: Final[int] = 3600
+GIPHY_CACHE_SIZE: Final[int] = 200
+
+
+class GiphyBudget:
+    """Bot-wide: the searches made in the last hour, when GIPHY said it was
+    used up, and each search's results for an hour."""
+
+    def __init__(self) -> None:
+        self.calls: list[float] = []
+        self.resting_until = 0.0
+        self.cache: OrderedDict[str, tuple[float, list]] = OrderedDict()
+
+    def cached(self, query: str, now: float) -> list | None:
+        found = self.cache.get(query.lower())
+        if found and now - found[0] < GIPHY_CACHE_SECONDS:
+            return found[1]
+        return None
+
+    def keep(self, query: str, results: list, now: float) -> None:
+        self.cache[query.lower()] = (now, results)
+        self.cache.move_to_end(query.lower())
+        while len(self.cache) > GIPHY_CACHE_SIZE:
+            self.cache.popitem(last=False)
+
+    def rest_until(self, now: float) -> float | None:
+        """When searching may start again, or None if it may now."""
+        self.calls = [t for t in self.calls if now - t < 3600]
+        if now < self.resting_until:
+            return self.resting_until
+        if len(self.calls) >= GIPHY_HOURLY_BUDGET:
+            return self.calls[0] + 3600
+        return None
+
+    def spend(self, now: float) -> None:
+        self.calls.append(now)
+
+    def used_up(self, now: float) -> float:
+        """GIPHY answered 429: rest until the top of the next hour."""
+        self.resting_until = (now // 3600 + 1) * 3600
+        return self.resting_until
+
 
 # Reddit's own rule for subreddit names. Anything else is refused before a URL
 # is built from it, so a name can't walk out of /r/ (like "a/../../api").
@@ -579,6 +627,7 @@ class Fun(commands.Cog):
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+        self.giphy = GiphyBudget()  # one per bot: the cog is loaded once
         self._snipes: dict[int, dict[str, Any]] = {}
         self._hotpotato_games: dict[int, HotPotatoGame] = {}
         self._reddit_token: tuple[str, float] | None = None  # (access token, time it stops being usable)
@@ -1373,9 +1422,25 @@ class Fun(commands.Cog):
             return
 
         await interaction.response.defer(thinking=True)
-        url = GIPHY_SEARCH_URL.format(key=api_key, query=quote(query))
-        data = await self._fetch_json(url)
-        results = data.get("data") if isinstance(data, dict) else None
+        now = time.time()
+        results = self.giphy.cached(query, now)
+        if results is None:
+            resting = self.giphy.rest_until(now)
+            if resting is None:
+                self.giphy.spend(now)
+                url = GIPHY_SEARCH_URL.format(key=api_key, query=quote(query))
+                status, data = await self._fetch_json_with_status(url)
+                if status == 429:
+                    resting = self.giphy.used_up(time.time())
+                    LOGGER.warning("GIPHY says the hourly search quota is used up; GIF search rests until %s", int(resting))
+                results = data.get("data") if status == 200 and isinstance(data, dict) else None
+                if isinstance(results, list) and results:
+                    self.giphy.keep(query, results, now)
+            if resting is not None:
+                await interaction.followup.send(embed=self.bot.embeds.warning_embed(
+                    "GIF Search Is Resting",
+                    f"GIF search is resting, try again at {discord.utils.format_dt(datetime.fromtimestamp(resting, timezone.utc), 't')}."))
+                return
 
         if not results:
             await interaction.followup.send(

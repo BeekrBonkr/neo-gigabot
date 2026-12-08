@@ -348,7 +348,6 @@ def test_a_gif_search_embeds_the_giphy_link_and_never_pings():
     assert sent[0]["embed"].image.url.startswith("https://media.giphy.com/") and "content" not in sent[0]
 
 
-@pytest.mark.xfail(strict=True, reason="FUN-1: every /cute and /beans spends one of the key's 100 calls an hour on the same fixed search; nothing is cached")
 def test_FUN_1_the_fixed_cute_search_is_asked_of_giphy_once_not_every_time():
     from cogs.fun import CUTE_GIF_QUERY
 
@@ -358,7 +357,6 @@ def test_FUN_1_the_fixed_cute_search_is_asked_of_giphy_once_not_every_time():
     assert len(sent) == 5 and len(calls) == 1
 
 
-@pytest.mark.xfail(strict=True, reason="FUN-1: with the hourly quota used up (HTTP 429) people are told there are no results for their search")
 def test_FUN_1_a_used_up_giphy_quota_is_not_reported_as_no_results():
     cog, interaction, calls, sent = _gif_cog(429, {"message": "API rate limit exceeded"})
     asyncio.run(cog._send_giphy_result(interaction, "cats", title="GIF: cats"))
@@ -475,3 +473,13 @@ def test_FUN_2_the_content_filter_does_not_hold_full_size_frames():
     # scaled to the largest picture the bot opens, the same frames must still fit the budget every other path keeps to
     worst = held * imaging.MAX_INPUT_PIXELS / (1600 * 1200)
     assert worst <= imaging.MAX_TOTAL_PIXELS
+
+
+def test_gif_search_rests_after_the_hourly_budget_and_says_when():
+    from cogs.fun import GIPHY_HOURLY_BUDGET
+
+    cog, interaction, calls, sent = _gif_cog(200, GIF)
+    for n in range(GIPHY_HOURLY_BUDGET + 1):
+        asyncio.run(cog._send_giphy_result(interaction, f"cats {n}", title="GIF"))
+    assert len(calls) == GIPHY_HOURLY_BUDGET
+    assert sent[-1]["embed"].title == "GIF Search Is Resting" and "try again at <t:" in sent[-1]["embed"].description
