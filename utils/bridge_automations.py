@@ -9,6 +9,7 @@ relies on the website for it.
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import discord
@@ -22,6 +23,8 @@ from utils.automations.variables import available
 from utils.modules import module_enabled
 from utils.numbers import is_digits
 from utils.settings import get_guild_settings, update_guild_settings
+
+LOGGER = logging.getLogger(__name__)
 
 
 class AutomationRoutes:
@@ -50,11 +53,16 @@ class AutomationRoutes:
         return {str(c.id): c.name for c in getattr(guild, "channels", [])} | {str(r.id): r.name for r in getattr(guild, "roles", [])}
 
     def _automation_view(self, guild: discord.Guild, entry: dict[str, Any], stats: dict[int, dict[str, Any]], names: dict[str, str]) -> dict[str, Any]:
+        try:
+            summary = model.summary(entry["rule"], names)
+        except Exception:  # noqa: BLE001 - one odd row must not take the whole list down (audit 5, F-198)
+            LOGGER.exception("Could not summarize automation %s", entry.get("id"))
+            summary = "When something happens"
         editor = guild.get_member(int(entry["updated_by"]))
         return {
             "id": entry["id"], "name": entry["name"], "enabled": entry["enabled"], "active": entry["active"], "paused_reason": entry["paused_reason"],
             "migrated": entry["limit_exempt"],  # made from /autorole roles, and skips the rate limits
-            "rule": entry["rule"], "summary": model.summary(entry["rule"], names), "trigger": entry["rule"].get("trigger", {}).get("type"),
+            "rule": entry["rule"], "summary": summary, "trigger": (entry["rule"].get("trigger") or {}).get("type"),
             "updated_by": str(entry["updated_by"]), "updated_by_name": editor.display_name if editor else None,
             "created_at": entry["created_at"], "updated_at": entry["updated_at"],
             "stats": stats.get(entry["id"], {"last": None, "today": 0, "failed": 0}),

@@ -432,6 +432,11 @@ def save_draft(storage_path: Path, guild_id: int, name: Any, rule: Any, user_id:
         raise model.RuleError("What was sent must be a JSON object.")
     check_shape(rule)
     draft = graph.ensure_v2(rule)
+    trigger = draft.get("trigger") if isinstance(draft.get("trigger"), dict) else {}
+    trigger_type = trigger.get("type")
+    if not isinstance(trigger_type, str) or trigger_type not in model.TRIGGERS:
+        # the editor always has an event; one without (or unknown here) broke every automations page (audit 5, F-198, F-255)
+        raise model.RuleError("Pick the event that starts it first (this one has no event the bot knows).", where="trigger")
     text = json.dumps(draft)
     if len(text) > MAX_DRAFT_BYTES:
         raise AutomationError("This draft is too big to keep.")

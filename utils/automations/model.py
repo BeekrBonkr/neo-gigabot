@@ -1102,10 +1102,11 @@ def summary(rule: dict[str, Any], names: dict[str, str] | None = None) -> str:
     def name(raw: str, prefix: str) -> str:
         return f"{prefix}{names.get(str(raw), raw)}"
 
-    trigger = rule.get("trigger", {})
-    text = "When " + _TRIGGER_TEXT.get(trigger.get("type"), "something happens")
-    options = trigger.get("options", {})
-    if trigger.get("type") == "schedule":
+    trigger = rule.get("trigger") if isinstance(rule.get("trigger"), dict) else {}
+    trigger_type = trigger.get("type") if isinstance(trigger.get("type"), str) else ""
+    text = "When " + _TRIGGER_TEXT.get(trigger_type, "something happens")
+    options = trigger.get("options") if isinstance(trigger.get("options"), dict) else {}
+    if trigger_type == "schedule":
         from utils.automations import schedule
 
         text = "On a schedule (" + schedule.describe(options) + ")"
@@ -1115,7 +1116,7 @@ def summary(rule: dict[str, Any], names: dict[str, str] | None = None) -> str:
         text += " in " + ", ".join(name(c, "#") for c in options["channels"][:3])
     if options.get("roles"):
         text += " (" + ", ".join(name(r, "@") for r in options["roles"][:3]) + ")"
-    if trigger.get("type", "").startswith("command_"):
+    if trigger_type.startswith("command_"):
         text += f" (/{options['command']})" if options.get("command") else " (any command)"
         if options.get("result") not in (None, "", "any"):
             text += {"worked": " and it worked", "refused": " and it was refused", "wrong_channel": " in the wrong channel",

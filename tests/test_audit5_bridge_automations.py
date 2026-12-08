@@ -315,9 +315,6 @@ def test_an_oddly_shaped_draft_never_breaks_a_route(storage, draft):
     run(storage, scenario)
 
 
-@pytest.mark.xfail(strict=True, reason="EDT-6: a draft whose event has no (known) type is stored, and then the server's whole automations list "
-                                       "answers 500 (model.summary), which the website shows as 404 on every automations page and module node editor "
-                                       "(audit 3 F-120 and audit 4 F-159 again, by another shape)")
 @pytest.mark.parametrize("draft", NO_EVENT_DRAFTS)
 def test_EDT_6_a_draft_without_an_event_does_not_break_the_automations_list(storage, draft):
     async def scenario(w, call, posted):
@@ -329,7 +326,6 @@ def test_EDT_6_a_draft_without_an_event_does_not_break_the_automations_list(stor
     run(storage, scenario)
 
 
-@pytest.mark.xfail(strict=True, reason="EDT-9: an event type that isn't text (a list) is a 500 on the draft route instead of a 400; nothing is stored")
 def test_EDT_9_an_unhashable_event_type_is_refused_cleanly(storage):
     async def scenario(w, call, posted):
         status, reply = await call("POST", AUTOMATIONS, action="draft", name="Odd", rule={"v": 2, "trigger": {"type": ["button_pressed"]}, "nodes": []})
