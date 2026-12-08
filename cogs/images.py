@@ -623,7 +623,7 @@ class Images(commands.GroupCog, group_name="image", group_description="Image man
                 data=data,
                 filename=filename,
                 title="Quote",
-                description=f"Quoted message from {message.author.mention}. Style: {style.label}.",
+                description=f"Quoted message from {message.author.mention}. Style: {style.label}." + (f"\n-# {style.credit}" if style.credit else ""),
             )
         except Exception as exc:
             await tools.send_error(interaction, "Quote Failed", tools.user_error_message(exc))

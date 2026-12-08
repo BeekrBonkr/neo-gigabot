@@ -86,6 +86,8 @@ class Style:
     description: str
     render: Callable[[Quote], tuple[bytes, str]]
     animated: bool = False
+    # A photo whose license asks for its credit wherever it is shown (CC BY): posted with every quote in the style (audit 5, F-269).
+    credit: str = ""
 
 
 # ---------- drawing helpers ----------
@@ -691,7 +693,8 @@ for _style in (
     Style("cinematic", "Cinematic", "A film still with yellow subtitles", cinematic),
     Style("polaroid", "Polaroid", "An instant photo with the quote handwritten under it", polaroid),
     Style("cake", "Cake", "The quote piped in icing on a real cake for your server's day", cake),
-    Style("plaque", "Memorial", "The quote engraved in a real stone memorial", plaque),
+    Style("plaque", "Memorial", "The quote engraved in a real stone memorial", plaque,
+          credit="Photo: \"Boynton, St Andrew's church, blank memorial\" by Jules & Jenny, CC BY 2.0, cropped"),
     Style("minimal", "Minimal (light)", "A clean white card with a highlighter", minimal_light),
     Style("minimal_dark", "Minimal (dark)", "The clean card in dark colors", minimal_dark),
 ):
