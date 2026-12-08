@@ -286,7 +286,13 @@ class TempVoice(commands.Cog):
         if old is not None:
             overwrites.pop(old, None)
         overwrites[new] = discord.PermissionOverwrite(**OWNER_PERMS)
-        await channel.edit(overwrites=overwrites, reason=f"Temporary voice channel handed to {new} ({new.id}): {reason}")
+        why = f"Temporary voice channel handed to {new} ({new.id}): {reason}"
+        try:
+            await channel.edit(overwrites=overwrites, reason=why)
+        except discord.Forbidden:
+            # as when the room was made: without the right to pass on Manage Permissions, hand it on without that one (audit 5, F-239)
+            overwrites[new].update(manage_roles=None)
+            await channel.edit(overwrites=overwrites, reason=why)
         store.set_owner(self.bot.storage_path, channel.id, new.id)
         try:
             await channel.send(f"{new.mention} this room is yours now ({reason}). The buttons on the room's message work for you.",
@@ -357,6 +363,8 @@ class TempVoice(commands.Cog):
             await interaction.response.send_message("You can't change this room.", ephemeral=True)
             return
         who = f"{interaction.user} ({interaction.user.id})"
+        if action in ("lock", "hide", "limit") or (action == "rename" and value):
+            await interaction.response.defer(ephemeral=True)  # an edit can wait out a short rate limit past the 3-second window
         try:
             if action in ("lock", "hide"):
                 key = "connect" if action == "lock" else "view_channel"
@@ -395,17 +403,24 @@ class TempVoice(commands.Cog):
             else:
                 return
         except discord.RateLimited as exc:
-            await interaction.response.send_message(f"Discord is limiting changes to this room (renames: 2 per 10 minutes). Try again {ratelimits.when_text(ratelimits.retry_after(exc))}.",
-                                                    ephemeral=True)
+            await self._answer(interaction, f"Discord is limiting changes to this room (renames: 2 per 10 minutes). Try again {ratelimits.when_text(ratelimits.retry_after(exc))}.")
             return
         except discord.Forbidden:
-            await interaction.response.send_message("I'm missing a permission to change this room (Manage Channels or Manage Permissions).", ephemeral=True)
+            await self._answer(interaction, "I'm missing a permission to change this room (Manage Channels or Manage Permissions).")
             return
         except discord.HTTPException as exc:
-            await interaction.response.send_message(f"Discord refused: {exc.text or exc}"[:300], ephemeral=True)
+            await self._answer(interaction, f"Discord refused: {exc.text or exc}"[:300])
             return
-        await interaction.response.send_message(done, ephemeral=True)
+        await self._answer(interaction, done)
         await self.refresh_info(channel)
+
+    @staticmethod
+    async def _answer(interaction: discord.Interaction, text: str) -> None:
+        """Answer once: through the follow-up when the response was already used (a defer) (audit 5, F-239)."""
+        if interaction.response.is_done():
+            await interaction.followup.send(text, ephemeral=True)
+        else:
+            await interaction.response.send_message(text, ephemeral=True)
 
     async def create_for(self, member: discord.Member, hub: discord.VoiceChannel) -> None:
         guild = member.guild

@@ -400,8 +400,10 @@ class _StrictResponse(_Response):
             raise discord.InteractionResponded(NS(type=discord.InteractionType.component))
         self.done = True
 
+    def is_done(self):
+        return self.done
 
-@pytest.mark.xfail(strict=True, reason="MUS-8: 'Give to someone' defers, then answers an error through the response it already used")
+
 def test_MUS_8_a_refused_hand_over_tells_the_owner_instead_of_raising(storage) -> None:
     cog, hub, member, state, robin, room, deleted = _room(storage)
     sam = member(6, "Sam")

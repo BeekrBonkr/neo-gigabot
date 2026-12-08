@@ -274,6 +274,9 @@ class _Response:
     async def defer(self, **kwargs):
         pass
 
+    def is_done(self):
+        return False  # lenient: answers after a defer still land in `sent`
+
 
 def test_only_the_owner_or_staff_use_the_buttons_and_lock_closes_the_room_to_everyone(storage):
     import discord
