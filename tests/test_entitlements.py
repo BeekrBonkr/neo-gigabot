@@ -110,8 +110,7 @@ def test_overlap_notices_and_status(storage):
     assert "already has **Pro**" in text and "refund" in text
     up = ent(3, ULTIMATE, 42)
     entitlements.record(storage, up)
-    text = entitlements.overlap_notice(storage, up, "Guild")
-    assert "still paying for **Pro**" in text and "Plus" not in text  # the other member's Plus isn't theirs to cancel
+    assert entitlements.overlap_notice(storage, up, "Guild") is None  # an upgrade: Discord swaps the tier, nothing to say (UX-91)
     now = 1796684424
     assert entitlements.status({"kind": 1, "starts_at": now, "ends_at": None}, now)["label"] == "Active, renews monthly"
     left = entitlements.status({"kind": 1, "starts_at": now, "ends_at": now + 9 * 86400 + 5}, now)

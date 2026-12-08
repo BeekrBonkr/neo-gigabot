@@ -234,8 +234,8 @@ def owned(storage_path: Path, guild_id: int, now: float | None = None) -> list[d
 
 def overlap_notice(storage_path: Path, ent: dict[str, Any], server_name: str, now: float | None = None) -> str | None:
     """What to tell the buyer of a new purchase when the server already has a
-    paid tier: a double buy (same or lower tier: it adds nothing) or an upgrade
-    over a lower tier the same member still pays for. None when there is no overlap."""
+    paid tier: a double buy (same or lower tier: it adds nothing). An upgrade
+    needs no notice: Discord swaps the tier (UX-91). None when there is nothing to say."""
     tier = skus().get(str(ent["sku_id"]))
     if tier is None or not ent.get("guild_id"):
         return None
@@ -248,10 +248,8 @@ def overlap_notice(storage_path: Path, ent: dict[str, Any], server_name: str, no
         return (f"Thanks for buying **{names[tier]}** for **{server_name}**! Heads-up: that server already has **{names[best]}**, "
                 f"so {names[tier]} doesn't add anything right now. If you didn't mean to buy it, cancel it in {MANAGE}, "
                 f"and ask Discord for a refund: {REFUND_URL}")
-    mine = sorted({names[r["tier"]] for r in others if r.get("user_id") and int(r["user_id"]) == int(ent.get("user_id") or 0)})
-    if mine:
-        return (f"Thanks for upgrading **{server_name}** to **{names[tier]}**! You're still paying for **{' and '.join(mine)}** "
-                f"on that server too, which {names[tier]} already covers. To stop paying for both, cancel the old one in {MANAGE}.")
+    # An upgrade: Discord swaps the tier in the same subscription (the owner's own upgrade on
+    # 2026-12-08 deleted the Plus entitlement 8 seconds after Ultimate started), so nothing to say (UX-91).
     return None
 
 

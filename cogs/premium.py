@@ -61,7 +61,7 @@ class Premium(commands.Cog):
             LOGGER.info("Could not message buyer %s: %s", user_id, exc)
 
     async def _new_purchase(self, ent: dict) -> None:
-        """Warn the buyer about a double buy or an upgrade they still pay the old tier for."""
+        """Warn the buyer about a double buy (an upgrade needs nothing: Discord swaps the tier)."""
         if not ent.get("guild_id"):
             return
         guild = self.bot.get_guild(int(ent["guild_id"]))
