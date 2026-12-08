@@ -1021,7 +1021,13 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
                 if member.voice is None or member.voice.channel != voice_client.channel:
                     return False, f"You need to be in {voice_client.channel.mention} to control playback."
         if (require_voice or adds or moves) and isinstance(member, discord.Member):
-            refusal = self.session_refusal(member, adds=adds and not require_voice)
+            # adding a song from another channel would move the bot there: only "everyone" sessions allow that (audit 5, F-235)
+            voice_client = interaction.guild.voice_client
+            elsewhere = (voice_client is not None and voice_client.channel is not None
+                         and (member.voice is None or member.voice.channel != voice_client.channel))
+            refusal = self.session_refusal(member, adds=adds and not require_voice and not elsewhere)
+            if refusal and adds and elsewhere and self.session_refusal(member, adds=True) is None:
+                refusal = f"An automation is running the music in {voice_client.channel.mention}: join that channel to add songs."
             if refusal:
                 return False, refusal
 

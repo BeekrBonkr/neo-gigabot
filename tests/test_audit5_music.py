@@ -230,7 +230,6 @@ def _session_world(storage, control):
     return cog, guild, radio, elsewhere
 
 
-@pytest.mark.xfail(strict=True, reason="MUS-4: with 'people may only add songs', /music play from another voice channel moves the idle bot there (join is refused, play isn't)")
 def test_MUS_4_adding_a_song_from_another_channel_does_not_move_a_queue_only_session(storage) -> None:
     cog, guild, radio, elsewhere = _session_world(storage, "queue")
     member = Member(5, guild, elsewhere)
