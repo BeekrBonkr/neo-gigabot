@@ -1374,7 +1374,8 @@ class DiscordExecutor:
                     return f"Gave {role.name} to {member.display_name}"
                 if role not in member.roles:
                     return f"{member.display_name} doesn't have {role.name}"
-                self._reachable(guild, member, automation)  # like the other member blocks: never from the owner or higher staff (hardening, 2026-12-08)
+                # works on anyone Discord allows, the owner and staff above the bot included (owner, 2026-12-08, audit 5 UX-104);
+                # the role itself was checked above (below the bot and whoever saved it), and the removal cap still applies
                 self._mass_cap(guild.id, "role_removed")
                 self.remember_own(guild.id, member.id, role.id, "role_removed")
                 await member.remove_roles(role, reason=reason)
@@ -1392,8 +1393,7 @@ class DiscordExecutor:
                 role = self._role(step, event)
                 why = (unescaped_text(text)(options.get("reason") or "")[:400] or reason)[:500]
                 if role in member.roles:
-                    # taking it away follows Take a role's rules: the reach check and the removal cap (audit 5, F-207)
-                    self._reachable(guild, member, automation)
+                    # taking it away follows Take a role's rules: the removal cap (audit 5, F-207; UX-104)
                     self._mass_cap(guild.id, "role_removed")
                     self.remember_own(guild.id, member.id, role.id, "role_removed")
                     await member.remove_roles(role, reason=why)

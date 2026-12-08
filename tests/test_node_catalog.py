@@ -846,11 +846,12 @@ def test_channel_blocks_in_the_events_own_channel_check_the_savers_rights_there(
     assert world.channel.calls == []
 
 
-def test_an_automation_cant_take_roles_from_higher_staff(storage):
+def test_an_automation_takes_a_role_from_higher_staff_when_discord_allows(storage):
+    """Owner, 2026-12-08 (audit 5, UX-104): the role is what's checked (below the bot and whoever saved it), not the member."""
     world = World(storage)
     world.save({"v": 2, "trigger": {"type": "message_sent", "options": {}}, "nodes": [{"id": "a", "type": "remove_role", "options": {"role": "1"}}],
                 "links": [flow("trigger", "a")]})
     world.sam.roles.append(world.top)  # Top sits above the Mods role of whoever saved it
     world.sam.roles.append(world.low)
     result = world.process(_said(world))[0]
-    assert result["status"] == "failed" and "at or above" in result["detail"]["steps"][-1]["result"] and world.low in world.sam.roles
+    assert result["status"] == "ok" and world.low not in world.sam.roles

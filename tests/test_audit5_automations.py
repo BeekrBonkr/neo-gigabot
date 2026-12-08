@@ -133,12 +133,13 @@ def test_AUT_1_toggle_role_removals_count_toward_the_role_removal_cap(storage):
     assert world.low in world.sam.roles  # the cap is used up: nothing more is taken off
 
 
-def test_AUT_1_toggle_role_cannot_take_a_role_from_higher_staff(storage):
+def test_AUT_1_toggle_role_takes_a_role_as_remove_role_does(storage):
+    """Since UX-104 (owner, 2026-12-08) Remove role and Toggle role take a role below the bot from anyone Discord allows."""
     world = World(storage)
     world.sam.roles += [world.top, world.low]  # Top sits above the publisher's Mods role
     world.save(rule_of({"id": "t", "type": "toggle_role", "options": {"role": "1"}}))
     world.process(said(world))
-    assert world.low in world.sam.roles
+    assert world.low not in world.sam.roles
 
 
 def test_AUT_1_toggle_role_asks_for_the_confirmation_tick():
@@ -436,11 +437,12 @@ def test_the_channel_check_lets_the_server_owner_and_administrators_through(stor
     assert world.process(said(world))[0]["status"] == "ok" and world.channel.calls == [("permissions", 4242, False)]
 
 
-def test_remove_role_spares_the_owner_and_higher_staff_but_not_the_publisher_or_members_below(storage):
+def test_remove_role_works_wherever_discord_allows_the_owner_included(storage):
+    """Owner, 2026-12-08 (audit 5, UX-104): Remove role takes a role below the bot from anyone, the owner and higher staff too."""
     world = World(storage)
     world.save(rule_of({"id": "a", "type": "remove_role", "options": {"role": "1"}}))
     owner = Person(77, "owner", [world.guild.default_role, world.low])
-    assert world.process(said(world, member=owner))[0]["status"] == "failed" and world.low in owner.roles
+    assert world.process(said(world, member=owner))[0]["status"] == "ok" and world.low not in owner.roles
     world.mod.roles.append(world.low)
     assert world.process(said(world, member=world.mod))[0]["status"] == "ok" and world.low not in world.mod.roles  # on themselves
     world.sam.roles.append(world.low)
