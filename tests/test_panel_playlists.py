@@ -309,3 +309,20 @@ def test_saving_from_the_player_needs_only_membership(storage):
     assert [s["title"] for s in store.get_playlist(storage, ME, "keep")["songs"]] == ["now", "later"]
     assert [s["title"] for s in store.get_playlist(storage, ME, "tonight")["songs"]] == ["now", "next", "later"]
     assert store.get_playlist(storage, ME, "nothing") is None and store.get_playlist(storage, OTHER, "keep")["songs"] == []
+
+
+def test_a_stale_playlist_page_cannot_act_on_the_wrong_song(storage):
+    """Audit 5, UX-115: remove and move carry the title the page showed; if another song is there now, nothing changes."""
+    cog = _cog(storage)
+    store.create_playlist(storage, ME, "mix")
+    store.add_songs(storage, ME, "mix", [_song(1), _song(2), _song(3)])
+
+    async def run():
+        async with TestClient(TestServer(cog.build_app())) as client:
+            stale = await _act(client, ME, action="remove_song", name="mix", position="2", expect_title="Song 3")
+            assert stale.status == 409 and "Reload" in (await stale.json())["error"]
+            assert (await _act(client, ME, action="move_song", name="mix", position="2", to="1", expect_title="Song 1")).status == 409
+            assert (await _act(client, ME, action="remove_song", name="mix", position="2", expect_title="Song 2")).status == 200
+
+    asyncio.run(run())
+    assert [s["title"] for s in store.get_playlist(storage, ME, "mix")["songs"]] == ["Song 1", "Song 3"]

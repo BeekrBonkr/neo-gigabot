@@ -2377,6 +2377,15 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
                 raise BridgeError(400, "Invalid position.")
             return int(raw)
 
+        def same_song() -> None:
+            """A page that still shows an older list can't act on whatever is at that place now (audit 5, UX-115)."""
+            if "expect_title" not in body:
+                return
+            songs = (store.get_playlist(path, user_id, name) or {}).get("songs") or []
+            at = position("position")
+            if not 1 <= at <= len(songs) or str(songs[at - 1].get("title")) != str(body["expect_title"]):
+                raise BridgeError(409, "The playlist changed since the page was loaded. Reload it and try again.")
+
         detail, result = "", None
         if action == "create":
             result = store.create_playlist(path, user_id, name)
@@ -2392,9 +2401,11 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             result = store.delete_playlist(path, user_id, name)
             detail = f"Deleted {result['display_name']}"
         elif action == "remove_song":
+            same_song()
             result, removed = store.remove_song(path, user_id, name, position("position"))
             detail = f"Removed {removed.get('title', 'the song')}"
         elif action == "move_song":
+            same_song()
             result = store.move_song(path, user_id, name, position("position"), position("to"))
             detail = "Moved"
         elif action == "shuffle":
