@@ -27,7 +27,6 @@ from utils.settings import update_guild_settings
 
 # ---------- the player loop ----------
 
-@pytest.mark.xfail(strict=True, reason="MUS-1: the skip notice for a refused track is sent unguarded; a channel the bot can't post in kills the player loop")
 def test_MUS_1_a_skip_notice_that_cant_be_posted_does_not_stop_the_queue() -> None:
     def setup(h: Harness) -> None:
         h.cog.adult_refusal = lambda track, channel: "`a` is age-restricted." if track.title == "a" else None  # type: ignore[method-assign]
@@ -41,7 +40,6 @@ def test_MUS_1_a_skip_notice_that_cant_be_posted_does_not_stop_the_queue() -> No
     assert len(h.voice.played) == 1 and h.state.current is None
 
 
-@pytest.mark.xfail(strict=True, reason="MUS-1: the 'Could not play' message is sent unguarded too (older code, same effect)")
 def test_MUS_1_a_playback_error_that_cant_be_posted_does_not_stop_the_queue() -> None:
     def setup(h: Harness) -> None:
         original = h.cog.create_source

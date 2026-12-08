@@ -1738,22 +1738,28 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
                     source = await self.create_source(track, state.volume, start_at=start_at)
                 except Exception as exc:
                     LOGGER.exception("Failed to create audio source for %s", track.webpage_url, exc_info=exc)
-                    if isinstance(text_channel, discord.abc.Messageable):
-                        await self.bot.embeds.error(
-                            text_channel,
-                            "Playback Error",
-                            f"Could not play `{track.title}`. Skipping it.",
-                        )
                     state.current = None
+                    if isinstance(text_channel, discord.abc.Messageable):
+                        try:  # best-effort, like the Now Playing post: the queue goes on either way (audit 5, F-202)
+                            await self.bot.embeds.error(
+                                text_channel,
+                                "Playback Error",
+                                f"Could not play `{track.title}`. Skipping it.",
+                            )
+                        except discord.HTTPException as error:
+                            LOGGER.info("Could not post a playback error in %s: %s", state.text_channel_id, error)
                     continue
 
                 refusal = self.adult_refusal(track, getattr(voice_client, "channel", None)) or self.live_refusal(track, guild_id)
                 if refusal:  # learned when its link was fetched just now (a saved playlist, autoplay, an automation, the web player)
                     source.cleanup()
                     state.notice = (int(time.time() * 1000), "Skipped: " + refusal.replace("`", ""), time.monotonic())
-                    if isinstance(text_channel, discord.abc.Messageable):
-                        await self.bot.embeds.warning(text_channel, "Skipped", refusal)
                     state.current = None
+                    if isinstance(text_channel, discord.abc.Messageable):
+                        try:  # best-effort: the queue goes on either way (audit 5, F-202)
+                            await self.bot.embeds.warning(text_channel, "Skipped", refusal)
+                        except discord.HTTPException as error:
+                            LOGGER.info("Could not post a skip notice in %s: %s", state.text_channel_id, error)
                     continue
 
                 finished = asyncio.Event()
