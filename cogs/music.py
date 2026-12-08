@@ -871,45 +871,70 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
         point. Skips a server where nobody is left in that channel. Returns the
         servers it picked back up."""
         resumed = []
-        for saved in sessions:
-            guild = self.bot.get_guild(saved["guild_id"])
-            if guild is None or guild.voice_client is not None or (saved["current"] is None and not saved["queue"]):
-                continue
-            channel = guild.get_channel(saved["channel_id"]) if saved["channel_id"] else None
-            if channel is None and saved["channel_name"]:
-                channel = discord.utils.get(list(guild.voice_channels) + list(guild.stage_channels), name=saved["channel_name"])
-            if not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)) or not any(not m.bot for m in channel.members):
-                continue
-            try:
-                await self.connect_to_channel(guild, channel, text_channel_id=saved["text_channel_id"])
-            except Exception as exc:  # noqa: BLE001
-                LOGGER.warning("Could not rejoin %s in guild %s after a restart: %s", channel.id, guild.id, exc)
-                continue
-            state = self.get_state(guild.id)
-            state.volume, state.loop_mode, state.autoplay = saved["volume"], saved["loop"], saved["autoplay"]
-            if saved["session"]:
-                try:
-                    state.session = AutomationSession(**saved["session"])
-                except TypeError:
-                    state.session = None
-            tracks = [self._saved_track(t) for t in ([saved["current"]] if saved["current"] else []) + saved["queue"]]
-            if saved["current"]:
-                first = tracks[0]
-                first.picked_up = True  # carries on: not announced as a new song
-                if not first.is_live and saved["position"] > 1:
-                    first.start_at = saved["position"]
-            state.queue.extend(tracks)
-            await self.start_playback_if_needed(guild)
-            resumed.append(guild.id)
-            LOGGER.info("Picked the music back up in guild %s (%s tracks) after a restart", guild.id, len(tracks))
-            text_channel = self.bot.get_channel(state.text_channel_id) if state.text_channel_id else None
-            if saved["current"] and isinstance(text_channel, discord.abc.Messageable):
-                try:
-                    await text_channel.send(f"🎶 Back after a quick restart, picking up **{discord.utils.escape_markdown(tracks[0].title)}** where it left off.",
-                                            allowed_mentions=discord.AllowedMentions.none())
-                except discord.HTTPException:
-                    pass
+        # saved sessions that stay hold their slot under the cap from the start, so a "bot comes online"
+        # automation can't take it while they are rejoined one by one (audit 5, F-233)
+        pending = {int(s["guild_id"]) for s in sessions if self._saved_stays(s)}
+        self._stay_joining().update(pending)
+        try:
+            for saved in sessions:
+                await self._resume_one(saved, pending, resumed)
+                pending.discard(int(saved["guild_id"]))
+                self._stay_joining().discard(int(saved["guild_id"]))
+        finally:
+            self._stay_joining().difference_update(pending)
         return resumed
+
+    @staticmethod
+    def _saved_stays(saved: dict[str, Any]) -> bool:
+        try:
+            return bool(saved.get("session")) and AutomationSession(**saved["session"]).stays
+        except TypeError:
+            return False
+
+    async def _resume_one(self, saved: dict[str, Any], pending: set[int], resumed: list[int]) -> None:
+        guild = self.bot.get_guild(saved["guild_id"])
+        if guild is None or guild.voice_client is not None or (saved["current"] is None and not saved["queue"]):
+            return
+        channel = guild.get_channel(saved["channel_id"]) if saved["channel_id"] else None
+        if channel is None and saved["channel_name"]:
+            channel = discord.utils.get(list(guild.voice_channels) + list(guild.stage_channels), name=saved["channel_name"])
+        if not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)) or not any(not m.bot for m in channel.members):
+            return
+        try:
+            await self.connect_to_channel(guild, channel, text_channel_id=saved["text_channel_id"])
+        except Exception as exc:  # noqa: BLE001
+            LOGGER.warning("Could not rejoin %s in guild %s after a restart: %s", channel.id, guild.id, exc)
+            return
+        state = self.get_state(guild.id)
+        state.volume, state.loop_mode, state.autoplay = saved["volume"], saved["loop"], saved["autoplay"]
+        if saved["session"]:
+            try:
+                state.session = AutomationSession(**saved["session"])
+            except TypeError:
+                state.session = None
+            if state.session is not None and state.session.stays:
+                others = self.stay_sessions(besides=guild.id) - len(pending - {guild.id})  # the ones still to come hold their own slot
+                if others >= self.stay_cap():
+                    # over the cap (taken meanwhile, or lowered while the bot was down): it leaves on its own like any session
+                    state.session.leave_when_empty = state.session.leave_when_idle = True
+                    LOGGER.info("Resumed guild %s without its stay rules: the bot-wide cap is full", guild.id)
+        tracks = [self._saved_track(t) for t in ([saved["current"]] if saved["current"] else []) + saved["queue"]]
+        if saved["current"]:
+            first = tracks[0]
+            first.picked_up = True  # carries on: not announced as a new song
+            if not first.is_live and saved["position"] > 1:
+                first.start_at = saved["position"]
+        state.queue.extend(tracks)
+        await self.start_playback_if_needed(guild)
+        resumed.append(guild.id)
+        LOGGER.info("Picked the music back up in guild %s (%s tracks) after a restart", guild.id, len(tracks))
+        text_channel = self.bot.get_channel(state.text_channel_id) if state.text_channel_id else None
+        if saved["current"] and isinstance(text_channel, discord.abc.Messageable):
+            try:
+                await text_channel.send(f"🎶 Back after a quick restart, picking up **{discord.utils.escape_markdown(tracks[0].title)}** where it left off.",
+                                        allowed_mentions=discord.AllowedMentions.none())
+            except discord.HTTPException:
+                pass
 
     # ---------- settings / state ----------
 

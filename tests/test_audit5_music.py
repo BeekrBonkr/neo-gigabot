@@ -124,7 +124,6 @@ def _saved(guild_id, **extra):
 STAYS = {"automation_id": 1, "automation_name": "Radio", "leave_when_empty": False, "leave_when_idle": False, "control": "staff"}
 
 
-@pytest.mark.xfail(strict=True, reason="MUS-2: a resumed session that stays is put back without looking at the bot-wide cap")
 def test_MUS_2_resuming_sessions_that_stay_does_not_pass_the_cap(storage) -> None:
     bot_settings.set_value(storage, "music_stay_sessions", 1)
     cog, guilds = _resume_world(storage, [1, 2])
