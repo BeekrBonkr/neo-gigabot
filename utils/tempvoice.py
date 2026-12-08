@@ -58,6 +58,13 @@ def remove(storage_path: Path, channel_id: int) -> None:
         connection.execute("DELETE FROM temp_voice_channels WHERE channel_id = ?", (int(channel_id),))
 
 
+def remove_guild(storage_path: Path, guild_id: int) -> None:
+    """Forget every room of a server the bot left (audit 5, F-238)."""
+    ensure_table(storage_path)
+    with connect(storage_path) as connection:
+        connection.execute("DELETE FROM temp_voice_channels WHERE guild_id = ?", (int(guild_id),))
+
+
 def get(storage_path: Path, channel_id: int) -> dict[str, Any] | None:
     ensure_table(storage_path)
     with connect(storage_path) as connection:

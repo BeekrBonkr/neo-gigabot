@@ -178,7 +178,9 @@ class TempVoice(commands.Cog):
         self._swept = True
         for entry in store.all_channels(self.bot.storage_path):
             guild = self.bot.get_guild(entry["guild_id"])
-            channel = guild.get_channel(entry["channel_id"]) if guild else None
+            if guild is None:
+                continue  # not delivered yet (an outage), or gone: on_guild_remove forgets a server's rooms (audit 5, F-238)
+            channel = guild.get_channel(entry["channel_id"])
             if channel is None:
                 store.remove(self.bot.storage_path, entry["channel_id"])
             elif not [m for m in channel.members if not m.bot]:  # people only, as while running (audit 5, F-237)
@@ -190,6 +192,10 @@ class TempVoice(commands.Cog):
                     self._schedule(self._handing, channel.id, self._hand_on_later(channel, int(entry["owner_id"]), grace))
                 else:
                     await self._hand_on_later(channel, int(entry["owner_id"]), 0)
+
+    @commands.Cog.listener()
+    async def on_guild_remove(self, guild: discord.Guild) -> None:
+        store.remove_guild(self.bot.storage_path, guild.id)
 
     async def _delete(self, channel: discord.abc.GuildChannel, *, announce: bool = True) -> None:
         """Delete an empty room. `announce`: run the "After a room is removed" spot

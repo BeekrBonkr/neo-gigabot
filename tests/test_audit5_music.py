@@ -375,7 +375,6 @@ def test_MUS_6_a_room_whose_owner_left_before_a_restart_is_passed_on(storage) ->
     assert room_store.get(storage, room.id)["owner_id"] == 6
 
 
-@pytest.mark.xfail(strict=True, reason="MUS-7: a server that is unavailable when the bot starts loses its room records, and those rooms are never deleted")
 def test_MUS_7_a_server_that_is_unavailable_at_startup_keeps_its_room_records(storage) -> None:
     cog, hub, member, state, robin, room, deleted = _room(storage)
     restarted = TempVoice(NS(storage_path=storage, get_guild=lambda gid: None))  # Discord hasn't sent the server yet
