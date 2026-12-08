@@ -361,3 +361,11 @@ def test_F_250_votes_banked_before_a_server_was_picked_dont_make_an_instant_stre
         votes.record(storage, "topgg", 9, voted_at=now - day * DAY, site_vote_id=f"v{day}", now=now - day * DAY)
     votes.set_vote_server(storage, 9, GUILD, now=now)
     assert votes.server_streak(storage, GUILD, now=now)["streak"] <= 8
+
+
+def test_F_251_a_purchase_is_found_by_id_and_one_with_no_server_is_not_kept(storage):
+    """Audit 5, F-251: remove_test looks the row up by ID (not among the newest 1,000), and a purchase with no server isn't recorded."""
+    entitlements.record(storage, _test_grant(7, PRO))
+    assert entitlements.get_row(storage, 7)["id"] == "7" and entitlements.get_row(storage, 8) is None
+    assert entitlements.record(storage, _real(9, PRO, guild=None)) is None
+    assert entitlements.get_row(storage, 9) is None

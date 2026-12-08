@@ -1653,7 +1653,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             by_user: dict[str, set[str]] = {}
             for r in live:
                 by_user.setdefault(r["user_id"], set()).add(r["sku_id"])
-            checked = True
+            checked = len(by_user) <= 100  # past 100 buyers the rest go unasked, so the page says the statuses weren't all checked (F-251)
             for uid, sku_ids in list(by_user.items())[:100]:
                 got = await cog.subscriptions(int(uid), sorted(sku_ids))
                 if got is None:

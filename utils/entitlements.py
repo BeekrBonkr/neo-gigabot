@@ -93,8 +93,8 @@ def record(storage_path: Path, ent: dict[str, Any], *, deleted: bool | None = No
     """Keep one entitlement. Returns its server's ID when it is for one of our
     tiers (so the caller can refresh that server's limits), else None."""
     tier = skus().get(str(ent["sku_id"]))
-    if tier is None:
-        return None
+    if tier is None or not ent.get("guild_id"):
+        return None  # not ours, or not for a server (server subscriptions always have one) (audit 5, F-251)
     ensure(storage_path)
     gone = ent["deleted"] if deleted is None else deleted
     now = time.time()
@@ -197,6 +197,15 @@ def all_rows(storage_path: Path, limit: int = 1000) -> list[dict[str, Any]]:
         rows = connection.execute("SELECT * FROM guild_entitlements ORDER BY COALESCE(starts_at, 0) DESC, id DESC LIMIT ?", (int(limit),)).fetchall()
     return [{**dict(r), "id": str(r["id"]), "guild_id": str(r["guild_id"]) if r["guild_id"] else None,
              "user_id": str(r["user_id"]) if r["user_id"] else None, "sku_id": str(r["sku_id"])} for r in rows]
+
+
+def get_row(storage_path: Path, entitlement_id: int) -> dict[str, Any] | None:
+    """One kept purchase by its ID, however many there are (audit 5, F-251)."""
+    ensure(storage_path)
+    with connect(storage_path) as connection:
+        r = connection.execute("SELECT * FROM guild_entitlements WHERE id = ?", (int(entitlement_id),)).fetchone()
+    return None if r is None else {**dict(r), "id": str(r["id"]), "guild_id": str(r["guild_id"]) if r["guild_id"] else None,
+                                   "user_id": str(r["user_id"]) if r["user_id"] else None, "sku_id": str(r["sku_id"])}
 
 
 def is_test(row: dict[str, Any]) -> bool:

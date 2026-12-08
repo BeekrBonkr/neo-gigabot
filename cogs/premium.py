@@ -196,8 +196,7 @@ class Premium(commands.Cog):
 
     async def remove_test(self, entitlement_id: int) -> None:
         """Remove a test entitlement (owner panel). Real purchases can't be removed here."""
-        rows = {r["id"]: r for r in entitlements.all_rows(self.storage)}
-        row = rows.get(str(int(entitlement_id)))
+        row = entitlements.get_row(self.storage, int(entitlement_id))  # by ID, not among the newest 1,000 (audit 5, F-251)
         if row is None or not entitlements.is_test(row):
             raise ValueError("Only test entitlements can be removed here. Real purchases are refunded through Discord.")
         status, data = await self._api("DELETE", f"/entitlements/{int(entitlement_id)}")
