@@ -421,7 +421,6 @@ def test_the_honeypot_removes_a_poster_and_spares_exempt_roles_and_people(storag
     assert _honeypot_post(storage, monkeypatch, user_id=6) == []
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-9: Discord's own system messages (a join or boost notice, 'pinned a message') in the honeypot channel count as the member posting there")
 @pytest.mark.parametrize("message_type", [discord.MessageType.new_member, discord.MessageType.premium_guild_subscription, discord.MessageType.pins_add])
 def test_MOD_9_a_system_message_in_the_honeypot_channel_bans_nobody(storage, monkeypatch, message_type):
     update_guild_settings(storage, 1, {"honeypot_channel_id": "7"})

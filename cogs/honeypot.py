@@ -61,6 +61,8 @@ class Honeypot(commands.Cog):
         raw = str(settings.get("honeypot_channel_id") or "")
         if not enabled_in(settings, "honeypot") or not is_digits(raw) or message.channel.id != int(raw):
             return False
+        if getattr(message, "type", discord.MessageType.default) not in (discord.MessageType.default, discord.MessageType.reply):
+            return False  # Discord's own notices (a join, a boost, a pin) aren't the member posting (audit 5, F-230)
         author = message.author
         if not isinstance(author, discord.Member) or is_bot(author):
             return False  # other bots are added by admins on purpose; webhooks aren't members at all
@@ -207,7 +209,9 @@ class Honeypot(commands.Cog):
             interaction, "Honeypot Set",
             f"Anyone who posts in {channel.mention} will be **{ACTIONS[chosen][0]}**. Moderators, admins and bots are exempt.\n"
             + ("I posted a warning there so real members know to stay out." if posted else "⚠️ I couldn't post the warning there. Add one yourself so real members stay out.")
-            + "\nPut the channel near the top of the list: spam bots post in the first channels they see.",
+            + "\nPut the channel near the top of the list: spam bots post in the first channels they see."
+            + ("\n\n**Note:** this is also the channel where Discord posts join and boost notices. Those never trigger it, "
+               "but members who see them may chat there. Pick a channel nobody needs." if getattr(interaction.guild, "system_channel", None) == channel else ""),
             ephemeral=True,
         )
 
