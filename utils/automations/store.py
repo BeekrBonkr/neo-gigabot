@@ -750,8 +750,9 @@ def _clean_variable(name: Any, scope: Any, kind: Any, default: Any) -> tuple[str
     from utils.automations.engine import _typed
 
     name = str(name or "").strip().lower()
-    if not model._NAME.match(name):
-        raise AutomationError("A variable name is up to 32 lowercase letters, digits, - and _.")
+    name = name.replace(" ", "_")
+    if not model.VARIABLE_NAME.match(name):
+        raise AutomationError("A variable name is up to 32 lowercase letters, digits and _.")
     if scope not in ("server", "member"):
         raise AutomationError("Choose Global (one value for the server) or Per-member.")
     if kind not in model.VARIABLE_KINDS:

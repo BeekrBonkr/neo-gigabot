@@ -38,7 +38,7 @@ SLOTS = {"text": ("text", "text2", "text3"), "number": ("number", "number2"), "m
          "role": ("role",), "yes_no": ("yes_no",)}
 # What each option gives on the tag event node's wire (graph.py tag option ports "opt:<type>:<name>").
 OPTION_WIRE = {"text": "text", "number": "number", "member": "member", "channel": "channel", "role": "role", "yes_no": "boolean"}
-OPTION_NAME = re.compile(r"^[a-z0-9_-]{1,32}$")
+OPTION_NAME = re.compile(r"^[a-z0-9_]{1,32}$")  # no hyphens: {option.x} reads letters, digits and _ (audit 5, F-223)
 MAX_OPTION_DESCRIPTION = 100
 
 
@@ -57,10 +57,10 @@ def clean_options(raw: Any) -> list[dict[str, Any]]:
     for item in raw:
         if not isinstance(item, dict):
             raise TagError("The tag's options couldn't be read.")
-        name = normalize_name(str(item.get("name", "")))
+        name = str(item.get("name", "")).strip().lower().replace(" ", "_")
         kind = str(item.get("type", "text"))
         if not OPTION_NAME.fullmatch(name):
-            raise TagError("Option names use up to 32 lowercase letters, numbers, - and _.")
+            raise TagError("Option names use up to 32 lowercase letters, numbers and _.")
         if kind not in OPTION_TYPES:
             raise TagError(f"{name}: pick one of the option types.")
         if any(o["name"] == name for o in cleaned):

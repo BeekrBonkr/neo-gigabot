@@ -679,7 +679,8 @@ EXEMPT_TRIGGERS = ("member_join",)
 # Blocks that can give a role: one with moderation permissions can't be given out by an event anyone can cause (access.elevated_problems).
 GIVES_ROLE = ("add_role", "toggle_role", "temp_role")
 FLOW_TYPES = ("if", "wait", "wait_until", "run_automation", "fire_signal", "set_variable", "change_variable", "stop", "block_command", "cooldown")
-_NAME = re.compile(r"^[a-z0-9_-]{1,32}$")
+_NAME = re.compile(r"^[a-z0-9_-]{1,32}$")  # signals; also how older names are read
+VARIABLE_NAME = re.compile(r"^[a-z0-9_]{1,32}$")  # new variable names: {var.x} reads letters, digits and _ (audit 5, F-223)
 
 # Permissions everyone needs to build automations at all (Manage Server); the
 # panel's Modules area can stand in for it (utils/automations/access.py).
@@ -760,8 +761,11 @@ def _clean_value(spec: dict[str, Any], raw: Any, where: str) -> Any:
         return value
     if kind == "name":
         text = str(raw).strip().lower().replace(" ", "_")
-        if not _NAME.match(text):
-            raise RuleError(f"{label}: use up to 32 lowercase letters, numbers, - and _.", where=where)
+        if spec["key"] == "signal":
+            if not _NAME.match(text):
+                raise RuleError(f"{label}: use up to 32 lowercase letters, numbers, - and _.", where=where)
+        elif not VARIABLE_NAME.match(text):
+            raise RuleError(f"{label}: use up to 32 lowercase letters, numbers and _.", where=where)
         return text
     if kind in ("tag", "tags"):
         from utils.tags import NAME_PATTERN, normalize_name

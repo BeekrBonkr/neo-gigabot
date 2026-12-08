@@ -178,6 +178,10 @@ class GigaBot(commands.Bot):
         from utils.automations.migrate_orphans import sweep as sweep_removed_spots
 
         sweep_removed_spots(self.storage_path)
+        # Tag option and variable names lose their hyphens, with every reference (audit 5, F-223).
+        from utils.automations.migrate_hyphens import migrate as migrate_hyphenated_names
+
+        migrate_hyphenated_names(self.storage_path)
 
         await self.sync_commands_if_changed()
 

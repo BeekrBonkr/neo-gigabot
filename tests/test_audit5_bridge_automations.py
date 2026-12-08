@@ -413,16 +413,55 @@ def test_an_admin_can_publish_form_automations(storage):
 
 # ---------- variables in text ----------
 
-@pytest.mark.xfail(strict=True, reason="EDT-10: a tag option or variable whose name has a hyphen (the Tags page allows it, and turns spaces into "
-                                       "hyphens) is never filled in: the placeholder pattern takes letters, digits and _ only")
 def test_EDT_10_a_hyphenated_option_name_is_filled_in():
+    """Owner (2026-12-08): new names have no hyphens (spaces become _), so every name is one a placeholder reads."""
     from utils import tags
     from utils.automations import variables
 
     name = tags.clean_options([{"name": "User Name", "type": "text"}])[0]["name"]
-    assert name == "user-name" and model._NAME.match("my-count")
-    assert variables.render("{option.%s}" % name, {"option.user-name": "Sam"}) == "Sam"
-    assert variables.render("{var.my-count}", {"var.my-count": "3"}) == "3"
+    assert name == "user_name" and not model.VARIABLE_NAME.match("my-count")
+    assert variables.render("{option.%s}" % name, {"option.user_name": "Sam"}) == "Sam"
+    with pytest.raises(tags.TagError):
+        tags.clean_options([{"name": "user-name", "type": "text"}])
+    with pytest.raises(model.RuleError):
+        model._clean_value({"kind": "name", "label": "Name", "key": "name"}, "my-count", "a")
+    assert model._clean_value({"kind": "name", "label": "Name", "key": "name"}, "My count", "a") == "my_count"
+    assert model._clean_value({"kind": "name", "label": "Signal", "key": "signal"}, "go-now", "a") == "go-now"  # signals aren't placeholders
+
+
+def test_EDT_10_saved_hyphenated_names_are_migrated_with_their_references(storage):
+    import json
+
+    from utils import tags
+    from utils.automations import migrate_hyphens
+    from utils.db import connect
+
+    tags.ensure_table(storage)
+    store.ensure_tables(storage)
+    with connect(storage) as connection:
+        connection.execute("INSERT INTO tags (guild_id, name, content, created_by, options) VALUES (?, ?, ?, ?, ?)",
+                           (GUILD, "greet", "Hi {option.user-name}, count {var.my-count} {math:var.my-count - 1}", 1,
+                            json.dumps([{"name": "user-name", "type": "text", "required": False, "description": ""}])))
+        connection.execute("INSERT INTO automation_vars (guild_id, member_id, name, value) VALUES (?, 0, 'my-count', '3')", (GUILD,))
+        connection.execute("INSERT INTO automation_var_defs (guild_id, name) VALUES (?, 'my-count')", (GUILD,))
+    rule = {"v": 2, "trigger": {"type": "message_sent", "options": {}},
+            "nodes": [{"id": "a", "type": "set_variable", "options": {"name": "my-count", "scope": "server", "value": "{member.var.best-score:0}"}}],
+            "wires": [{"from": "opt:text:user-name", "to": "a"}]}
+    with connect(storage) as connection:
+        connection.execute("INSERT INTO automations (guild_id, name, rule, created_by, updated_by) VALUES (?, 'x', ?, 1, 1)", (GUILD, json.dumps(rule)))
+    counts = migrate_hyphens.migrate(storage)
+    assert counts == {"automations": 1, "tags": 1, "variables": 2}
+    with connect(storage) as connection:
+        tag = connection.execute("SELECT content, options FROM tags").fetchone()
+        saved = json.loads(connection.execute("SELECT rule FROM automations").fetchone()[0])
+        names = {row[0] for row in connection.execute("SELECT name FROM automation_vars UNION SELECT name FROM automation_var_defs")}
+        kept = connection.execute("SELECT COUNT(*) FROM automation_migrations WHERE key LIKE 'hyphens:%'").fetchone()[0]
+    assert tag[0] == "Hi {option.user_name}, count {var.my_count} {math:var.my_count - 1}"
+    assert json.loads(tag[1])[0]["name"] == "user_name"
+    assert saved["nodes"][0]["options"] == {"name": "my_count", "scope": "server", "value": "{member.var.best_score:0}"}
+    assert saved["wires"][0]["from"] == "opt:text:user_name"
+    assert names == {"my_count"} and kept == 2
+    assert migrate_hyphens.migrate(storage) == {"automations": 0, "tags": 0, "variables": 0}
 
 
 def test_an_underscore_option_name_is_filled_in():
