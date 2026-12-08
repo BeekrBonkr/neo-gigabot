@@ -475,7 +475,6 @@ def test_the_same_block_with_the_channel_typed_in_is_refused_on_saving(storage):
     assert any("Send Messages in #general" in p for p in access.editor_problems(world.guild, builder, rule))
 
 
-@pytest.mark.xfail(strict=True, reason="AUT-10: after a Wait the rest runs for an event in a channel the (new) publisher can't see")
 def test_AUT_10_a_resumed_wait_skips_an_event_in_a_channel_the_publisher_cannot_see(storage):
     world = World(storage)
     builder = builder_in(world, discord.Permissions(manage_guild=True))

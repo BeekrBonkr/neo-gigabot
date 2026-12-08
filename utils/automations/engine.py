@@ -665,6 +665,10 @@ class Engine:
         if problem:
             await self._pause(automation, problem)
             return self._log(automation, event, "paused", {"error": problem})
+        # the "publisher can see the channel" check of a fresh run, again after the wait (audit 5, F-220)
+        unseen = self.executor.event_unseen(automation, event) if hasattr(self.executor, "event_unseen") else None
+        if unseen:
+            return self._log(automation, event, "skipped", {"error": f"The blocks after the wait weren't run: {unseen}"})
         if isinstance(saved, dict) and saved.get("v") == graph.VERSION:
             rule = graph.ensure_v2(automation["rule"])
             at, stack = saved.get("at"), [s for s in saved.get("stack") or [] if isinstance(s, str) or s is None]
