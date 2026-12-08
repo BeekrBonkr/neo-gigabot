@@ -123,7 +123,6 @@ def test_a_wait_does_not_get_around_a_mass_cap(storage):
     assert result["status"] == "paused" and world.low in world.sam.roles
 
 
-@pytest.mark.xfail(strict=True, reason="AUT-1: Toggle role takes roles away without counting toward the role-removal cap")
 def test_AUT_1_toggle_role_removals_count_toward_the_role_removal_cap(storage):
     world = World(storage)
     world.sam.roles.append(world.low)
@@ -133,7 +132,6 @@ def test_AUT_1_toggle_role_removals_count_toward_the_role_removal_cap(storage):
     assert world.low in world.sam.roles  # the cap is used up: nothing more is taken off
 
 
-@pytest.mark.xfail(strict=True, reason="AUT-1: Toggle role takes a role from staff above whoever published it")
 def test_AUT_1_toggle_role_cannot_take_a_role_from_higher_staff(storage):
     world = World(storage)
     world.sam.roles += [world.top, world.low]  # Top sits above the publisher's Mods role
@@ -142,7 +140,6 @@ def test_AUT_1_toggle_role_cannot_take_a_role_from_higher_staff(storage):
     assert world.low in world.sam.roles
 
 
-@pytest.mark.xfail(strict=True, reason="AUT-1: Toggle role takes roles away but asks for no confirmation tick")
 def test_AUT_1_toggle_role_asks_for_the_confirmation_tick():
     assert model.dangers(rule_of({"id": "r", "type": "remove_role", "options": {"role": "1"}}))  # the sibling block does
     assert model.dangers(rule_of({"id": "t", "type": "toggle_role", "options": {"role": "1"}}))

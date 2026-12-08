@@ -375,7 +375,7 @@ STEPS: dict[str, dict[str, Any]] = {
                                    help="A member who already had the role without a time limit keeps it: the bot never takes back a role it didn't give for a while."),
                              field("reason", "Reason (optional)", "template", max=500)]},
     "toggle_role": {"label": "Give or take a role (toggle)", "group": "Members", "needs": "member", "bot": ["manage_roles"],
-                    "editor": ["manage_roles"], "fields": [field("role", "Role", "role", required=True),
+                    "editor": ["manage_roles"], "danger": "This takes a role from members automatically (when they already have it).", "fields": [field("role", "Role", "role", required=True),
                                                            field("reason", "Reason (optional)", "template", max=500)],
                     "branches": [{"port": "added", "label": "Added"}, {"port": "removed", "label": "Removed"}]},
     "set_nickname": {"label": "Set the member's nickname", "group": "Members", "needs": "member", "bot": ["manage_nicknames"],

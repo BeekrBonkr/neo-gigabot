@@ -1319,6 +1319,9 @@ class DiscordExecutor:
                 role = self._role(step, event)
                 why = (unescaped_text(text)(options.get("reason") or "")[:400] or reason)[:500]
                 if role in member.roles:
+                    # taking it away follows Take a role's rules: the reach check and the removal cap (audit 5, F-207)
+                    self._reachable(guild, member, automation)
+                    self._mass_cap(guild.id, "role_removed")
                     self.remember_own(guild.id, member.id, role.id, "role_removed")
                     await member.remove_roles(role, reason=why)
                     event.objects["branch"] = "removed"

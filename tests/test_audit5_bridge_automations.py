@@ -163,7 +163,6 @@ def test_ticks_are_asked_by_the_bot_for_every_risky_block(storage):
     run(storage, scenario)
 
 
-@pytest.mark.xfail(strict=True, reason="EDT-5: Toggle role takes a role away like Take a role does, but asks for no tick and posts no notice")
 def test_EDT_5_toggle_role_asks_for_the_tick_like_remove_role(storage):
     rule = model.validate_rule({"trigger": {"type": "message_sent"}, "steps": [{"type": "toggle_role", "options": {"role": "2"}}]})
     assert model.STEPS["remove_role"]["danger"]
