@@ -698,6 +698,7 @@ def catalog() -> dict[str, Any]:
     triggers.update(module_graph.triggers())  # shown only: never valid in a saved rule
     return {
         "version": SCHEMA_VERSION, "limits": dict(LIMITS), "cooldown_scopes": list(COOLDOWN_SCOPES),
+        "ping_danger": PING_DANGER,  # the editor offers the tick for a block that pings (audit 5, UX-93)
         "triggers": triggers,
         "conditions": CONDITIONS, "steps": STEPS, "operators": graph.OPERATORS, "variables": variables.CATALOG,
         "nodes": nodes, "socket_types": list(graph.TYPES),
