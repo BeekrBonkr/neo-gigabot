@@ -353,3 +353,68 @@ def test_the_buying_switch_wins_over_the_env(storage, monkeypatch):
         tier_rules.reset(storage, "selling.mode")
         tier_rules._storage = None
     assert tiers.SELLING is None
+
+
+# ---------- item 8, step 4: one member from the owner panel ----------
+
+MEMBER = 555555555555555555
+
+
+def test_a_member_playlist_grant_and_a_vote_block(storage):
+    from utils import owner_tiers, votes
+    tiers.load(storage)
+    try:
+        assert tiers.member_standing(MEMBER)["tier"] == "free"
+        owner_tiers.grant_member(storage, MEMBER, "ultimate")
+        assert tiers.member_standing(MEMBER) == {"tier": "ultimate", "source": "grant", "guild_id": None}
+        assert tiers.member_limit("playlists", MEMBER) == tiers.MEMBER_TIERS["ultimate"]["playlists"]
+        owner_tiers.revoke_member(storage, MEMBER)
+        assert tiers.member_standing(MEMBER)["tier"] == "free"
+    finally:
+        tiers._storage = None
+    assert votes.record(storage, "topgg", MEMBER, site_vote_id="a")["recorded"]
+    owner_tiers.block_votes(storage, MEMBER, True, "bot farm")
+    assert votes.record(storage, "topgg", MEMBER, site_vote_id="b") == {"recorded": False, "reason": "blocked"}
+    owner_tiers.block_votes(storage, MEMBER, False)
+    assert votes.record(storage, "topgg", MEMBER, site_vote_id="c")["recorded"]
+    mine = votes.member_votes(storage, MEMBER)
+    assert len(mine) == 2
+    assert votes.remove_votes(storage, [mine[0]["id"]], user_id=MEMBER + 1)["removed"] == 0  # only that member's
+    assert votes.remove_votes(storage, [mine[0]["id"]], user_id=MEMBER)["removed"] == 1
+
+
+def test_the_bridge_member_lookup(storage):
+    import asyncio
+    from types import SimpleNamespace
+
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from cogs.panel_bridge import PanelBridge
+    from utils import votes
+
+    bot = SimpleNamespace(storage_path=storage, guilds=[], voice_clients=[], get_guild=lambda _id: None, get_cog=lambda name: None,
+                          get_user=lambda _id: SimpleNamespace(name="voter", display_name="Voter"), user=None)
+    cog = PanelBridge(bot)
+    cog._token = "t" * 40
+    auth = {"Authorization": "Bearer " + "t" * 40}
+    vote_id = votes.record(storage, "dbl", MEMBER, site_vote_id="x")["id"]
+    tiers.load(storage)
+
+    async def run():
+        async with TestClient(TestServer(cog.build_app())) as client:
+            path = f"/v1/owner/members/{MEMBER}"
+            first = await (await client.get(path, headers=auth)).json()
+            granted = await (await client.post(path, json={"action": "grant", "tier": "pro"}, headers=auth)).json()
+            removed = await (await client.post(path, json={"action": "votes_remove", "ids": [vote_id]}, headers=auth)).json()
+            blocked = await (await client.post(path, json={"action": "block", "reason": "farm"}, headers=auth)).json()
+            bad = await client.get("/v1/owner/members/abc", headers=auth)
+            return first, granted, removed, blocked, bad.status
+
+    try:
+        first, granted, removed, blocked, bad = asyncio.run(run())
+    finally:
+        tiers._storage = None
+    assert first["name"] == "voter" and len(first["votes"]) == 1 and first["standing"]["tier"] == "free" and first["blocked"] is None
+    assert granted["standing"]["source"] == "grant" and granted["done"] == "Granted Pro playlists with no end date"
+    assert removed["votes"] == [] and removed["done"] == "Removed 1 vote"
+    assert blocked["blocked"]["reason"] == "farm" and bad == 400

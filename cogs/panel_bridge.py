@@ -388,6 +388,8 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         r.add_get("/v1/tier-rules", self.h_tier_rules)
         r.add_post("/v1/tier-rules", self.h_tier_rules_set)
         r.add_get("/v1/tier-rules/public", self.h_tier_rules_public)
+        r.add_get("/v1/owner/members/{user_id}", self.h_owner_member_get)
+        r.add_post("/v1/owner/members/{user_id}", self.h_owner_member_post)
         r.add_get("/v1/guilds/{guild_id}/owner-tier", self.h_owner_tier_get)
         r.add_post("/v1/guilds/{guild_id}/owner-tier", self.h_owner_tier_post)
         r.add_get("/v1/subscriptions", self.h_subscriptions)
@@ -1663,6 +1665,68 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
 
     async def h_tier_rules_public(self, request: web.Request) -> web.Response:
         return web.json_response(tier_rules.public())
+
+    # ---------- owner panel: one member (owner's tier controls, step 4, 2026-12-08) ----------
+
+    def _owner_member_view(self, user_id: int) -> dict[str, Any]:
+        user = self.bot.get_user(user_id) if hasattr(self.bot, "get_user") else None
+        standing = tiers.member_standing(user_id)
+        status = votes.member_status(self.storage, user_id)
+        names = {}
+        rows = votes.member_votes(self.storage, user_id)
+        for gid in {r["guild_id"] for r in rows if r["guild_id"]} | ({status["vote_server"]} if status["vote_server"] else set()) | (
+                {str(standing["guild_id"])} if standing["guild_id"] else set()):
+            guild = self.bot.get_guild(int(gid))
+            names[gid] = guild.name if guild else None
+        subs = [{**row, "tier_name": tiers.TIER_NAMES.get(row["tier"], row["tier"]), "status": entitlements.status(row)}
+                for row in entitlements.by_user(self.storage, user_id)]
+        return {
+            "user_id": str(user_id), "name": getattr(user, "name", None), "display_name": getattr(user, "display_name", None),
+            "standing": {**standing, "guild_id": str(standing["guild_id"]) if standing["guild_id"] else None,
+                         "tier_name": tiers.TIER_NAMES[standing["tier"]]},
+            "limits": dict(tiers.MEMBER_TIERS[standing["tier"]]),
+            "own_tier": votes.member_tier(self.storage, user_id), "vote_days": votes.member_vote_days(self.storage, user_id),
+            "status": status, "votes": rows, "guild_names": names, "subscriptions": subs,
+            "grant": owner_tiers.member_granted(self.storage, user_id), "blocked": owner_tiers.votes_blocked(self.storage, user_id),
+            "tiers": {k: tiers.TIER_NAMES[k] for k in owner_tiers.MEMBER_TIERS},
+            "rules": {"plus_vote_days": votes.MEMBER_PLUS_VOTE_DAYS, "pro_streak": votes.MEMBER_PRO_STREAK},
+        }
+
+    async def h_owner_member_get(self, request: web.Request) -> web.Response:
+        return web.json_response(self._owner_member_view(self._user_id(request)))
+
+    async def h_owner_member_post(self, request: web.Request) -> web.Response:
+        """The owner's actions on one member: grant or revoke a playlist tier, remove votes, block or unblock their
+        votes. {"action": grant | revoke | votes_remove | block | unblock, ...}. Returns the view and "done"."""
+        user_id = self._user_id(request)
+        body = await self._json(request)
+        action = str(body.get("action") or "")
+        try:
+            if action == "grant":
+                given = owner_tiers.grant_member(self.storage, user_id, str(body.get("tier") or ""), body.get("until"), str(body.get("note") or ""))
+                done = f"Granted {tiers.TIER_NAMES[given['tier']]} playlists " + (f"until {_day(given['until'])}" if given["until"] else "with no end date")
+            elif action == "revoke":
+                if not owner_tiers.revoke_member(self.storage, user_id):
+                    raise BridgeError(400, "That member has no playlist tier from you.")
+                done = "Revoked the playlist tier you granted"
+            elif action == "votes_remove":
+                result = votes.remove_votes(self.storage, list(body.get("ids") or []), user_id=user_id)
+                if not result["removed"]:
+                    raise BridgeError(400, "Pick the votes to remove.")
+                for gid in result["guilds"]:
+                    tiers.forget(gid)
+                done = f"Removed {result['removed']} vote{'s' if result['removed'] != 1 else ''}"
+            elif action == "block":
+                owner_tiers.block_votes(self.storage, user_id, True, str(body.get("reason") or ""))
+                done = "Blocked their votes (new votes are refused)"
+            elif action == "unblock":
+                owner_tiers.block_votes(self.storage, user_id, False)
+                done = "Let their votes count again"
+            else:
+                raise BridgeError(400, "Unknown action.")
+        except owner_tiers.GrantError as exc:
+            raise BridgeError(400, str(exc)) from exc
+        return web.json_response({**self._owner_member_view(user_id), "done": done})
 
     # ---------- owner panel: one server's tier (owner's tier controls, step 2, 2026-12-08) ----------
 

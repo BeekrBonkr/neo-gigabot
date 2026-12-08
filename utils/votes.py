@@ -84,6 +84,9 @@ def record(storage_path: Path, site: str, user_id: Any, *, voted_at: Any = None,
     if when < current - OLDEST_SECONDS:
         raise VoteError("The vote is more than 30 days old.")
     vote_id = str(site_vote_id or "").strip()[:100] or f"{user}:{when}"
+    from utils import owner_tiers
+    if owner_tiers.votes_blocked(storage_path, user):  # the owner blocked this user's votes (owner panel, step 4)
+        return {"recorded": False, "reason": "blocked"}
     ensure_table(storage_path)
     with connect(storage_path) as connection:
         same = connection.execute("SELECT id FROM votes WHERE site = ? AND site_vote_id = ?", (site, vote_id)).fetchone()
@@ -527,6 +530,16 @@ def add_owner_votes(storage_path: Path, guild_id: int, site: str, count: Any, no
                 "VALUES (?, ?, ?, ?, ?, ?, 'owner', ?, 1, 1)",
                 (site, f"owner:{int(guild_id)}:{current}:{n}:{time.monotonic_ns()}", OWNER_VOTE_USER, current - n, int(guild_id), current - n, current))
     return number
+
+
+def member_votes(storage_path: Path, user_id: int, limit: int = 100) -> list[dict[str, Any]]:
+    """A member's newest votes, wherever they were credited, for the owner panel's member lookup."""
+    with connect(storage_path) as connection:
+        _ensure_2b(connection)
+        rows = connection.execute("SELECT id, site, voted_at, guild_id, source FROM votes WHERE user_id = ? ORDER BY voted_at DESC, id DESC LIMIT ?",
+                                  (int(user_id), int(limit))).fetchall()
+    return [{"id": int(r["id"]), "site": r["site"], "site_name": SITES.get(r["site"], r["site"]), "voted_at": int(r["voted_at"]),
+             "guild_id": str(r["guild_id"]) if r["guild_id"] else None, "source": r["source"]} for r in rows]
 
 
 def credited_votes(storage_path: Path, guild_id: int, limit: int = 50) -> list[dict[str, Any]]:

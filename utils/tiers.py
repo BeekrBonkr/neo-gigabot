@@ -232,17 +232,23 @@ def tier_label(guild_id: int | None) -> str:
 def member_standing(user_id: int | None) -> dict[str, Any]:
     """Where a member's playlist limits come from: their own votes, or the best
     tier of a server they share with the bot, whichever is higher.
-    {"tier", "source": "free" | "votes" | "server", "guild_id"}"""
+    {"tier", "source": "free" | "votes" | "grant" | "server", "guild_id"}"""
     best: dict[str, Any] = {"tier": "free", "source": "free", "guild_id": None}
     if user_id is None or _storage is None:
         return best
-    from utils import votes
+    from utils import owner_tiers, votes
     try:
         own = votes.member_tier(_storage, int(user_id))
     except Exception:  # noqa: BLE001
         own = "free"
     if own != "free":
         best = {"tier": own, "source": "votes", "guild_id": None}
+    try:  # a playlist tier the owner granted from the owner panel (step 4)
+        given = owner_tiers.member_granted(_storage, int(user_id))
+    except Exception:  # noqa: BLE001
+        given = None
+    if given and TIER_ORDER.index(given["tier"]) > TIER_ORDER.index(best["tier"]):
+        best = {"tier": given["tier"], "source": "grant", "guild_id": None}
     try:
         guild_ids = list(member_guilds(int(user_id))) if member_guilds else []
     except Exception:  # noqa: BLE001 - votes still count
