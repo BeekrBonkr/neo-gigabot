@@ -368,7 +368,15 @@ class Limits:
         actions = self._count(self.guild_steps, guild_id, 60)
         if len(actions) >= model.LIMITS["actions_per_minute_guild"]:
             return False
+        # Bot-wide (hardening, 2026-12-08): every server's actions share Discord's limits on the
+        # bot. Near the ceiling, a server already doing a large share waits first, so a few busy
+        # servers can't crowd out the rest; at the ceiling everything waits.
+        everyone = self._count(self.guild_steps, "*", 60)
+        ceiling = model.LIMITS["actions_per_minute_bot"]
+        if len(everyone) >= ceiling or (len(everyone) >= ceiling * 3 // 4 and len(actions) >= ceiling // 20):
+            return False
         actions.append(self.clock())
+        everyone.append(self.clock())
         return True
 
     def _minute(self, table: dict, key: Any) -> list[float]:

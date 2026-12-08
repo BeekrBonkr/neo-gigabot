@@ -40,6 +40,7 @@ LIMITS: dict[str, int] = {
     "evaluations_per_run": 300,     # blocks run and values worked out in one run; going over pauses the automation
     "actions_per_run": 25,          # blocks that act on Discord in one run; going over pauses the automation
     "channels_created_per_10_minutes_guild": 10,
+    "actions_per_minute_bot": 1200,  # every server together (20 a second, well under Discord's 50 requests a second for the bot)
     "dms_per_minute_guild": 20,     # DMs to members (the DM block and warn notices); going over pauses the automation
     "dms_per_minute_bot": 120,      # every server together, so no one server gets the bot flagged for DM spam; going over skips the DM
     # Mass moderation, all automations of one server together; going over pauses the automation (hardening, 2026-12-08)

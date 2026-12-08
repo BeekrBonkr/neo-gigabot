@@ -200,3 +200,25 @@ def test_only_migrated_join_automations_skip_the_rate_limits(storage):
     assert unlimited(exempt, Event(guild_id=1, type="member_join", facts={}, values={}, objects={}))
     assert not unlimited(exempt, Event(guild_id=1, type="member_join", facts={}, values={}, objects={}, depth=1))
     assert not unlimited(exempt, Event(guild_id=1, type="message_sent", facts={}, values={}, objects={}))
+
+
+def test_a_bot_wide_ceiling_slows_the_busiest_servers_first():
+    """Hardening, 2026-12-08: every server's actions share one bot-wide budget."""
+    from utils.automations.engine import Limits
+
+    limits = Limits(clock=lambda: 1000.0)
+    ceiling, share = model.LIMITS["actions_per_minute_bot"], model.LIMITS["actions_per_minute_bot"] // 20
+    guild = 0
+    while len(limits.guild_steps.get("*", ())) < ceiling * 3 // 4:  # many servers, each doing a little
+        guild += 1
+        for _ in range(10):
+            assert limits.action_allowed(guild)
+    busy = 10_000
+    for _ in range(share):  # near the ceiling, a server can still do its share...
+        if not limits.action_allowed(busy):
+            break
+    assert not limits.action_allowed(busy)  # ...then waits, while a quiet one goes on
+    assert limits.action_allowed(guild + 1)
+    while limits.action_allowed(guild := guild + 2):
+        pass
+    assert len(limits.guild_steps["*"]) == ceiling and not limits.action_allowed(guild + 1)
