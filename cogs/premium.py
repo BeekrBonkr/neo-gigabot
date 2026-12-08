@@ -10,7 +10,7 @@ import time
 import discord
 from discord.ext import commands, tasks
 
-from utils import entitlements, tiers
+from utils import buyer_dms, entitlements, tiers
 
 LOGGER = logging.getLogger(__name__)
 API = "https://discord.com/api/v10"
@@ -49,25 +49,39 @@ class Premium(commands.Cog):
 
     # ---------- the gateway: only the app that sells the SKUs gets these ----------
 
-    async def _dm(self, user_id: int | None, text: str) -> None:
+    async def _dm(self, user_id: int | None, text: str, *, kind: str = "", guild_id: int | None = None) -> None:
         """A note to a buyer. Only the selling app sends them (Beta reads the
-        same purchases and must not message real buyers)."""
-        if not user_id or not self.selling_app_is_us():
+        same purchases and must not message real buyers). Every attempt is in
+        the owner panel's buyer message log; the owner can turn them all off."""
+        if not user_id or not text:
+            return
+        where = {"user_id": user_id, "guild_id": guild_id, "kind": kind or "other", "text": text}
+        if not buyer_dms.settings(self.storage)["enabled"]:
+            buyer_dms.log(self.storage, outcome="off", detail="Buyer messages are turned off", **where)
+            return
+        if not self.selling_app_is_us():
+            buyer_dms.log(self.storage, outcome="skipped", detail="This bot doesn't sell the tiers, so it never messages buyers", **where)
             return
         try:
             user = self.bot.get_user(int(user_id)) or await self.bot.fetch_user(int(user_id))
             await user.send(text)
         except (discord.HTTPException, discord.NotFound) as exc:
             LOGGER.info("Could not message buyer %s: %s", user_id, exc)
+            buyer_dms.log(self.storage, outcome="failed", detail=str(exc), **where)
+            return
+        buyer_dms.log(self.storage, outcome="sent", **where)
 
     async def _new_purchase(self, ent: dict) -> None:
-        """Warn the buyer about a double buy (an upgrade needs nothing: Discord swaps the tier)."""
+        """Warn the buyer about a double buy; an upgrade gets a message only if the owner wrote one (Discord swaps the tier)."""
         if not ent.get("guild_id"):
             return
+        found = entitlements.overlap(self.storage, ent)
+        if found is None:
+            return
+        kind, values = found
         guild = self.bot.get_guild(int(ent["guild_id"]))
-        text = entitlements.overlap_notice(self.storage, ent, guild.name if guild else "that server")
-        if text:
-            await self._dm(ent.get("user_id"), text)
+        text = buyer_dms.render(self.storage, kind, server=guild.name if guild else "that server", **values)
+        await self._dm(ent.get("user_id"), text, kind=kind, guild_id=int(ent["guild_id"]))
 
     @commands.Cog.listener()
     async def on_entitlement_create(self, entitlement: discord.Entitlement) -> None:
@@ -83,7 +97,8 @@ class Premium(commands.Cog):
         """The bot left or was removed from a server someone still pays for: tell them, once per purchase."""
         for row in entitlements.owned(self.storage, guild.id):
             if not (row.get("ends_at")) and int(row.get("kind") or 0) != entitlements.TEST_KIND:
-                await self._dm(row.get("user_id"), entitlements.left_notice(guild.name, row["tier"]))
+                text = buyer_dms.render(self.storage, "bot_removed", server=guild.name, tier=tiers.TIER_NAMES.get(row["tier"], row["tier"]))
+                await self._dm(row.get("user_id"), text, kind="bot_removed", guild_id=guild.id)
 
     @commands.Cog.listener()
     async def on_entitlement_update(self, entitlement: discord.Entitlement) -> None:

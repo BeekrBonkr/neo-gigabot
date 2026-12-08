@@ -40,6 +40,7 @@ from discord.ext import commands
 
 from utils import bans as bot_bans
 from utils import busy
+from utils import buyer_dms
 from utils import owner_tiers
 from utils import tier_rules
 from utils import ratelimits
@@ -385,6 +386,8 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         r.add_post("/v1/guilds/{guild_id}/invite", self.h_guild_invite)
         r.add_get("/v1/guilds/{guild_id}/limits", self.h_limits_get)
         r.add_put("/v1/guilds/{guild_id}/limits", self.h_limits_put)
+        r.add_get("/v1/buyer-dms", self.h_buyer_dms)
+        r.add_post("/v1/buyer-dms", self.h_buyer_dms_set)
         r.add_get("/v1/tier-rules", self.h_tier_rules)
         r.add_post("/v1/tier-rules", self.h_tier_rules_set)
         r.add_get("/v1/tier-rules/public", self.h_tier_rules_public)
@@ -1646,6 +1649,26 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         except tiers.BoostError as exc:
             raise BridgeError(400, str(exc)) from exc
         return web.json_response(view)
+
+    # ---------- owner panel: messages to buyers (owner's tier controls, step 5, 2026-12-08) ----------
+
+    async def h_buyer_dms(self, request: web.Request) -> web.Response:
+        return web.json_response(buyer_dms.view(self.storage))
+
+    async def h_buyer_dms_set(self, request: web.Request) -> web.Response:
+        """{"enabled": bool}, {"kind", "text"} or {"kind", "reset": true}. Returns the view and "done" for the audit log."""
+        body = await self._json(request)
+        try:
+            if "enabled" in body:
+                buyer_dms.set_enabled(self.storage, bool(body["enabled"]))
+                done = "Turned buyer messages " + ("on" if body["enabled"] else "off")
+            else:
+                kind = str(body.get("kind") or "")
+                buyer_dms.set_text(self.storage, kind, None if body.get("reset") else str(body.get("text") or ""))
+                done = f"{'Reset' if body.get('reset') else 'Changed'} the buyer message for {buyer_dms.KINDS[kind].lower()}"
+        except buyer_dms.DMError as exc:
+            raise BridgeError(400, str(exc)) from exc
+        return web.json_response({**buyer_dms.view(self.storage), "done": done})
 
     # ---------- owner panel: tier rules (owner's tier controls, step 3, 2026-12-08) ----------
 

@@ -418,3 +418,52 @@ def test_the_bridge_member_lookup(storage):
     assert granted["standing"]["source"] == "grant" and granted["done"] == "Granted Pro playlists with no end date"
     assert removed["votes"] == [] and removed["done"] == "Removed 1 vote"
     assert blocked["blocked"]["reason"] == "farm" and bad == 400
+
+
+# ---------- item 8, step 5: messages to buyers ----------
+
+def test_buyer_messages_use_the_owners_text_and_can_be_turned_off(storage):
+    import pytest
+    from utils import buyer_dms
+    assert "already has **Pro**" in buyer_dms.render(storage, "double_buy", tier="Pro", had="Pro", server="Guild")
+    assert buyer_dms.render(storage, "upgrade", tier="Ultimate", had="Plus") == ""  # nothing by default (UX-91)
+    buyer_dms.set_text(storage, "upgrade", "Thanks for moving {server} up to {tier}!")
+    assert buyer_dms.render(storage, "upgrade", tier="Ultimate", had="Plus", server="Guild") == "Thanks for moving Guild up to Ultimate!"
+    with pytest.raises(buyer_dms.DMError):
+        buyer_dms.set_text(storage, "upgrade", "Hi {name}")
+    with pytest.raises(buyer_dms.DMError):
+        buyer_dms.set_text(storage, "upgrade", "Hi {server")
+    buyer_dms.set_text(storage, "upgrade", None)
+    assert buyer_dms.settings(storage)["texts"]["upgrade"] == ""
+    buyer_dms.set_enabled(storage, False)
+    assert not buyer_dms.settings(storage)["enabled"]
+    buyer_dms.set_enabled(storage, True)
+    assert buyer_dms.settings(storage)["enabled"]
+
+
+def test_each_buyer_message_is_logged_with_what_happened(storage, monkeypatch):
+    import asyncio
+
+    from test_audit5_money import BUYER, PRO, _Bot, _real
+    from cogs.premium import Premium
+    from utils import buyer_dms, entitlements
+
+    monkeypatch.delenv("ENTITLEMENT_APP_ID", raising=False)
+    live = _Bot(storage, application_id=111)
+    seller = Premium(live)
+    entitlements.record(storage, _real(1, PRO))
+    entitlements.record(storage, _real(2, PRO, user=BUYER + 1))
+    asyncio.run(seller._new_purchase(_real(2, PRO, user=BUYER + 1)))
+    buyer_dms.set_enabled(storage, False)
+    asyncio.run(seller._new_purchase(_real(2, PRO, user=BUYER + 1)))
+    assert [who for who, _ in live.sent] == [BUYER + 1]  # the second was not sent
+    logged = buyer_dms.recent(storage)
+    assert [(r["kind"], r["outcome"]) for r in logged] == [("double_buy", "off"), ("double_buy", "sent")]
+    assert logged[1]["user_id"] == str(BUYER + 1) and "already has" in logged[1]["text"]
+
+    monkeypatch.setenv("ENTITLEMENT_APP_ID", "1048763611687948421")  # Beta: logged as skipped, never sent
+    monkeypatch.setenv("ENTITLEMENT_BOT_TOKEN", "x")
+    buyer_dms.set_enabled(storage, True)
+    beta = _Bot(storage, application_id=222)
+    asyncio.run(Premium(beta)._new_purchase(_real(2, PRO, user=BUYER + 1)))
+    assert beta.sent == [] and buyer_dms.recent(storage)[0]["outcome"] == "skipped"

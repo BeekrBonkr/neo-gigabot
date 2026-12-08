@@ -277,6 +277,21 @@ def overlap_notice(storage_path: Path, ent: dict[str, Any], server_name: str, no
     return None
 
 
+def overlap(storage_path: Path, ent: dict[str, Any], now: float | None = None) -> tuple[str, dict[str, str]] | None:
+    """Which buyer message a new purchase calls for, with what fills it (utils/buyer_dms.py): ("double_buy", ...)
+    when the server already has the same or a higher paid tier, ("upgrade", ...) when it had a lower one, else None."""
+    tier = skus().get(str(ent["sku_id"]))
+    if tier is None or not ent.get("guild_id"):
+        return None
+    names = {"plus": "Plus", "pro": "Pro", "ultimate": "Ultimate"}
+    others = [r for r in owned(storage_path, ent["guild_id"], now) if int(r["id"]) != int(ent["id"])]
+    if not others:
+        return None
+    best = others[0]["tier"]
+    kind = "double_buy" if ORDER.index(best) >= ORDER.index(tier) else "upgrade"
+    return kind, {"tier": names[tier], "had": names.get(best, best)}
+
+
 def left_notice(server_name: str, tier: str) -> str:
     names = {"plus": "Plus", "pro": "Pro", "ultimate": "Ultimate"}
     return (f"Neo-GigaBot was removed from **{server_name}**, but your **{names.get(tier, tier)}** subscription for it is still active "
