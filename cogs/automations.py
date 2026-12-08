@@ -25,7 +25,7 @@ from utils import tiers
 from utils.automations import builtins, access, model, store, templates
 from utils.automations import commands as command_catalog
 from utils.automations import hooks
-from utils.automations.engine import Engine, Event, StepError, link_facts
+from utils.automations.engine import Budget, Engine, Event, StepError, link_facts
 from utils.automations.variables import ago, render
 from utils.modules import module_enabled
 from utils.settings import get_guild_settings, get_logging_channel_id, get_mod_log_channel_id, update_guild_settings
@@ -293,16 +293,33 @@ class DiscordExecutor:
         self._own: dict[tuple, float] = {}
         self._made: dict[tuple[int, str], deque] = {}  # (server, "created" or "deleted") -> when, for the per-server caps
 
-    def _under_cap(self, guild_id: int, what: str, limit: int, window: float = 600) -> bool:
-        """Count one more channel made or deleted by this server's automations; False when the cap is reached."""
+    def _under_cap(self, guild_id: int, what: str, limit: int, window: float = 600, weight: int = 1) -> bool:
+        """Count `weight` more of something this server's automations did (a channel made, a member
+        kicked, messages purged); False, counting nothing, when that would go over the cap."""
         now = time.monotonic()
         stamps = self._made.setdefault((guild_id, what), deque())
         while stamps and stamps[0] <= now - window:
             stamps.popleft()
-        if len(stamps) >= limit:
+        if len(stamps) + weight > limit:
             return False
-        stamps.append(now)
+        stamps.extend([now] * weight)
         return True
+
+    MASS = {"kicked": ("kicks_per_10_minutes_guild", "kicked {n} members"),
+            "timed_out": ("timeouts_per_10_minutes_guild", "timed out {n} members"),
+            "role_removed": ("roles_removed_per_10_minutes_guild", "took a role from members {n} times"),
+            "purged": ("messages_purged_per_10_minutes_guild", "cleared {n} messages")}
+
+    MASS_COMMANDS = {"kick": "kicked", "mute": "timed_out"}
+
+    def _mass_cap(self, guild_id: int, what: str, weight: int = 1) -> None:
+        """Mass moderation caps (hardening, 2026-12-08): going over pauses the automation, which
+        tells the log channel, so a compromised or careless automation can't empty a server."""
+        key, said = self.MASS[what]
+        limit = model.LIMITS[key]
+        if not self._under_cap(guild_id, what, limit, weight=weight):
+            raise Budget(f"Paused: this server's automations {said.format(n=limit)} in 10 minutes, which is the most. "
+                         "Check it isn't misfiring, then turn it back on.")
 
     def remember_own(self, *key: Any) -> None:
         now = time.monotonic()
@@ -717,6 +734,8 @@ class DiscordExecutor:
         editor = guild.get_member(int(automation["updated_by"]))
         if editor is None:
             raise StepError("The person who last saved it is no longer in the server.")
+        if name in self.MASS_COMMANDS:  # /kick and /mute count toward the same caps as the blocks
+            self._mass_cap(guild.id, self.MASS_COMMANDS[name])
         channel = self._channel({"options": {"channel": options.get("channel")}}, event)
         values = {}
         args_text = unescaped_text(text, mentions=False)  # a name typed into an argument has to match as written (audit UX-49)
@@ -780,6 +799,7 @@ class DiscordExecutor:
 
             seconds = int(options["seconds"])
             delta = min(timedelta(seconds=seconds), MAX_TIMEOUT)
+            self._mass_cap(guild.id, "timed_out")
             await member.timeout(delta, reason=reason)
             if moderation is not None:
                 if options.get("notify", True):
@@ -787,6 +807,7 @@ class DiscordExecutor:
                 await moderation._log_mod_action(guild, event="mute", title=f"🔇 {source} Timeout", color=embeds.warning_color,
                                                  target=member, moderator=moderator, reason=reason, duration=ago(seconds))
             return f"Timed out {member.display_name} for {ago(seconds)}"
+        self._mass_cap(guild.id, "kicked")
         notified = False
         if moderation is not None and options.get("notify", True):
             notified = await moderation._try_dm(member, embeds.warning_embed("You Were Kicked", f"You were kicked from **{guild.name}**.\nReason: {reason}"), guild_id=guild.id)
@@ -1212,6 +1233,7 @@ class DiscordExecutor:
                     return f"Gave {role.name} to {member.display_name}"
                 if role not in member.roles:
                     return f"{member.display_name} doesn't have {role.name}"
+                self._mass_cap(guild.id, "role_removed")
                 self.remember_own(guild.id, member.id, role.id, "role_removed")
                 await member.remove_roles(role, reason=reason)
                 return f"Took {role.name} from {member.display_name}"
@@ -1272,6 +1294,7 @@ class DiscordExecutor:
                 return f"Set slowmode in #{channel.name} to {options['seconds']}s"
             if kind == "purge":
                 channel = self._channel(step, event)
+                self._mass_cap(guild.id, "purged", int(options["count"]))  # counted up front: the most it may clear
                 removed = await channel.purge(limit=int(options["count"]), check=lambda m: not m.pinned, reason=reason)
                 return f"Cleared {len(removed)} messages in #{channel.name}"
             if kind in model.MUSIC_STEPS:

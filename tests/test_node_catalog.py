@@ -754,3 +754,33 @@ def test_delete_channel_dry_run_deletes_nothing(storage):
     automation = _deleter(world, {"channel": "90"})
     result = asyncio.run(world.cog.engine.run(automation, _said(world), dry=True))
     assert result["detail"]["steps"][0]["result"] == "Would delete #log (can't be undone)" and world.log.calls == []
+
+
+# ---------- mass moderation caps (hardening, 2026-12-08) ----------
+
+@pytest.mark.parametrize("step_type,options,what,key", [
+    ("kick_member", {"reason": "Bye"}, "kicked", "kicks_per_10_minutes_guild"),
+    ("timeout_member", {"seconds": 600}, "timed_out", "timeouts_per_10_minutes_guild"),
+    ("remove_role", {"role": "1"}, "role_removed", "roles_removed_per_10_minutes_guild"),
+    ("purge", {"count": 5}, "purged", "messages_purged_per_10_minutes_guild"),
+])
+def test_mass_moderation_is_capped_per_server_and_pauses_the_automation(storage, step_type, options, what, key):
+    import time
+
+    world = World(storage)
+    limit = model.LIMITS[key]
+    world.save({"v": 2, "trigger": {"type": "message_sent", "options": {}}, "nodes": [{"id": "a", "type": step_type, "options": options}],
+                "links": [flow("trigger", "a")]})
+    if step_type == "remove_role":
+        ACTION_CASES["remove_role"][1](world)
+    world.cog.executor._made[(world.guild.id, what)] = deque([time.monotonic()] * (limit - 1))  # one short of the cap
+    first = world.process(_said(world))[0]
+    if step_type == "purge":  # five more would go over
+        assert first["status"] == "paused" and world.channel.calls == []
+    else:
+        assert first["status"] == "ok", first
+        if step_type == "remove_role":
+            ACTION_CASES["remove_role"][1](world)
+        result = world.process(_said(world))[0]
+        assert result["status"] == "paused" and "in 10 minutes, which is the most" in result["detail"]["steps"][-1]["result"], result
+    assert not store.find(storage, world.guild.id, "Test")["active"]
