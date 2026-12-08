@@ -314,6 +314,7 @@ def test_limit_messages_say_what_voting_unlocks_on_free_only(storage, monkeypatc
     from utils import tags, tiers
 
     monkeypatch.delenv("WEBSITE_URL", raising=False)  # no website: no "Compare the tiers" link on the end
+    monkeypatch.delenv("PREMIUM_PURCHASE", raising=False)  # not on sale: buying isn't mentioned (a .env loaded by another test may set it)
     tiers.load(storage)
     assert tiers.vote_hint("tags", int(SERVER)) == " Servers that vote get Plus for free, with 50 tags: see `/vote`."
     assert tiers.vote_hint("activity_rows", 5) != "" and tiers.vote_hint("nope", 5) == ""
