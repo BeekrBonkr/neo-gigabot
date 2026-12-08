@@ -585,6 +585,7 @@ class MusicRemoteView(discord.ui.View):
         if voice_client is not None:
             voice_client.stop()
         self.cog.queue_cleared(interaction.guild, interaction.user)
+        await self.cog.schedule_idle_disconnect(self.guild_id)  # the 3-minute idle rule, as when a queue runs out (audit 5, F-260)
         await self._refresh(interaction)
 
     @discord.ui.button(label="Shuffle", emoji="🔀", style=discord.ButtonStyle.secondary, row=0)
@@ -2704,6 +2705,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
         if guild.voice_client is not None:
             guild.voice_client.stop()
         self.queue_cleared(guild, interaction.user)
+        await self.schedule_idle_disconnect(guild.id)  # leaves after 3 idle minutes, as when a queue runs out (audit 5, F-260)
 
         await self.bot.embeds.success_interaction(interaction, "Stopped", "Playback stopped and queue cleared.")
 

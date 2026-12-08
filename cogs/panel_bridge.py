@@ -1379,6 +1379,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             music.stop_playback_task(guild.id)
             voice_client.stop()
             music.queue_cleared(guild, member)
+            await music.schedule_idle_disconnect(guild.id)  # the idle rule, as for /music stop (audit 5, F-260)
             detail = "Stopped playback and cleared the queue"
         elif action == "shuffle":
             items = list(state.queue)
