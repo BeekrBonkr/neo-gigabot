@@ -784,3 +784,25 @@ def test_mass_moderation_is_capped_per_server_and_pauses_the_automation(storage,
         result = world.process(_said(world))[0]
         assert result["status"] == "paused" and "in 10 minutes, which is the most" in result["detail"]["steps"][-1]["result"], result
     assert not store.find(storage, world.guild.id, "Test")["active"]
+
+
+def test_dms_are_capped_per_server_and_bot_wide(storage):
+    import time
+    from cogs.automations import DiscordExecutor
+
+    world = World(storage)
+    DiscordExecutor._bot_dms.clear()
+    world.save({"v": 2, "trigger": {"type": "message_sent", "options": {}}, "nodes": [{"id": "a", "type": "dm_member", "options": {"content": "Hi"}}],
+                "links": [flow("trigger", "a")]})
+    limit = model.LIMITS["dms_per_minute_guild"]
+    world.cog.executor._made[(world.guild.id, "dm")] = deque([time.monotonic()] * (limit - 1))
+    assert world.process(_said(world))[0]["status"] == "ok" and world.sam.dms == ["Hi"]
+    result = world.process(_said(world))[0]
+    assert result["status"] == "paused" and "DMs in a minute" in result["detail"]["steps"][-1]["result"] and world.sam.dms == ["Hi"]
+    # Bot-wide: skipped, not paused, since it isn't this server's doing.
+    world.cog.executor._made.clear()
+    DiscordExecutor._bot_dms.extend([time.monotonic()] * model.LIMITS["dms_per_minute_bot"])
+    try:
+        assert world.cog.executor._dm_budget(world.guild.id) == "bot"
+    finally:
+        DiscordExecutor._bot_dms.clear()

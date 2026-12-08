@@ -311,6 +311,29 @@ class DiscordExecutor:
             "purged": ("messages_purged_per_10_minutes_guild", "cleared {n} messages")}
 
     MASS_COMMANDS = {"kick": "kicked", "mute": "timed_out"}
+    _bot_dms: deque = deque()  # every server's automation DMs, for the bot-wide cap
+
+    def _dm_budget(self, guild_id: int) -> str | None:
+        """Count one DM from this server's automations: None when it may go out, "server" or "bot"
+        for the cap that stops it (hardening, 2026-12-08). Discord flags bots that send many
+        unsolicited DMs, which would hurt the bot in every server."""
+        now, bot_dms = time.monotonic(), DiscordExecutor._bot_dms
+        while bot_dms and bot_dms[0] <= now - 60:
+            bot_dms.popleft()
+        if len(bot_dms) >= model.LIMITS["dms_per_minute_bot"]:
+            return "bot"
+        if not self._under_cap(guild_id, "dm", model.LIMITS["dms_per_minute_guild"], window=60):
+            return "server"
+        bot_dms.append(now)
+        return None
+
+    def _dm_or_stop(self, guild_id: int) -> None:
+        over = self._dm_budget(guild_id)
+        if over == "server":
+            raise Budget(f"Paused: this server's automations sent {model.LIMITS['dms_per_minute_guild']} DMs in a minute, which is the most. "
+                         "Check it isn't misfiring, then turn it back on.")
+        if over == "bot":
+            raise StepError("Skipped: the bot is sending a lot of DMs right now. Try again in a minute.")
 
     def _mass_cap(self, guild_id: int, what: str, weight: int = 1) -> None:
         """Mass moderation caps (hardening, 2026-12-08): going over pauses the automation, which
@@ -788,7 +811,7 @@ class DiscordExecutor:
             add_warning(self.bot.storage_path, guild.id, member.id, moderator.id, reason)
             total = count_warnings(self.bot.storage_path, guild.id, member.id)
             if moderation is not None:
-                if options.get("notify", True):
+                if options.get("notify", True) and self._dm_budget(guild.id) is None:  # over a DM cap: warned without the notice
                     await moderation._try_dm(member, embeds.warning_embed("You Were Warned", f"You were warned in **{guild.name}**.\nReason: {reason}"), guild_id=guild.id)
                 await moderation._log_mod_action(guild, event="warn", title=f"⚠️ {source} Warning", color=embeds.warning_color,
                                                  target=member, moderator=moderator, reason=reason)
@@ -1122,6 +1145,7 @@ class DiscordExecutor:
                     raise StepError("There is no member to DM.")
                 parts = self._message_parts(step, text)
                 self._no_adult_links(member, parts["content"], parts["embed"])
+                self._dm_or_stop(guild.id)
                 event.objects["sent"] = await member.send(**parts, allowed_mentions=discord.AllowedMentions.none())
                 return f"Sent a DM to {member.display_name}"
             if kind == "react":

@@ -31,6 +31,8 @@ def storage(tmp_path: Path) -> Path:
     tiers._storage = None
     tiers.member_guilds = None
     tiers.forget()
+    if "cogs.automations" in sys.modules:  # the bot-wide DM cap is shared by every executor
+        sys.modules["cogs.automations"].DiscordExecutor._bot_dms.clear()
     yield storage_path
     tiers._storage = None
     tiers.member_guilds = None
