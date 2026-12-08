@@ -88,7 +88,6 @@ def test_MNY_1_frozen_days_do_not_earn_the_gift_again(storage):
     assert vote_perks.give_gifts(storage, GUILD, 365 + 116, now=(today + 120) * DAY) == []
 
 
-@pytest.mark.xfail(strict=True, reason="MNY-2: a purchase that reached its end is marked deleted by the next poll, so the owner page calls it 'Refunded or removed' and the totals skip it")
 def test_MNY_2_an_ended_purchase_is_not_marked_removed_by_the_poll(storage):
     now = int(time.time())
     entitlements.record(storage, _real(1, PRO, starts=now - 31 * DAY, ends=now - 3600))  # canceled, ran to the end of its month

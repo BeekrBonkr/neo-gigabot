@@ -118,8 +118,11 @@ def sync(storage_path: Path, current: list[dict[str, Any]]) -> set[int]:
             seen.add(ent["id"])
             changed.add(guild)
     with connect(storage_path) as connection:
-        rows = connection.execute("SELECT id, guild_id FROM guild_entitlements WHERE deleted = 0").fetchall()
+        rows = connection.execute("SELECT id, guild_id, ends_at FROM guild_entitlements WHERE deleted = 0").fetchall()
+        now = int(time.time())
         for row in rows:
+            if row["ends_at"] and int(row["ends_at"]) <= now:
+                continue  # it ran to its end (the list leaves ended ones out): ended, not refunded (audit 5, F-210)
             if int(row["id"]) not in seen:
                 connection.execute("UPDATE guild_entitlements SET deleted = 1, updated_at = ? WHERE id = ?", (int(time.time()), int(row["id"])))
                 if row["guild_id"]:
