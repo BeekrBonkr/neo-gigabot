@@ -286,7 +286,7 @@ def test_saving_from_the_player_needs_only_membership(storage):
     track = lambda title: SimpleNamespace(title=title, to_storage_dict=lambda: _song(1) | {"title": title})  # noqa: E731
     state = SimpleNamespace(current=track("now"), queue=deque([track("next"), track("later")]))
     cog.bot.get_cog("Music").guild_states = {77: state}
-    guild = SimpleNamespace(id=77, get_member=lambda uid: object() if uid == ME else None)
+    guild = SimpleNamespace(id=77, get_member=lambda uid: object() if uid == ME else None, voice_client=None)  # not in voice: nothing hidden (F-236)
     cog.bot.get_guild = lambda gid: guild if gid == 77 else None
     store.create_playlist(storage, ME, "keep")
     store.create_playlist(storage, OTHER, "keep")
