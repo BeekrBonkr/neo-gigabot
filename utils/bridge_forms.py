@@ -151,6 +151,7 @@ class FormsRoutes:
             return web.json_response({"form": {**self._summary_line(form), "items": form["items"], "options": form["options"]},
                                       "pages": [[item["id"] for item in page] for page in forms.discord_pages(form["items"])],
                                       "data": service.DATA,
+                                      "limits": {"questions": tiers.limit("questions", guild.id), "responses": tiers.limit("responses", guild.id)},
                                       "can_manage": self._staff(guild, user_id, "manage"), "responses": forms.count_responses(self.storage, form["id"]),
                                       "kinds": list(forms.QUESTION_KINDS), "action_moments": list(forms.ACTION_MOMENTS), "action_kinds": list(forms.ACTION_KINDS)})
         preview = request.query.get("preview") == "1"
