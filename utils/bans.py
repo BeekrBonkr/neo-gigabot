@@ -91,7 +91,10 @@ def ban(storage_path: Path, kind: str, target_id: Any, *, reason: str = "", name
     with connect(storage_path) as connection:
         connection.execute(
             "INSERT INTO bot_bans (kind, target_id, name, reason, source, created_by, created_at) VALUES (:kind, :target_id, :name, :reason, :source, :created_by, :created_at) "
-            "ON CONFLICT(kind, target_id) DO UPDATE SET reason = excluded.reason, name = CASE WHEN excluded.name != '' THEN excluded.name ELSE bot_bans.name END",
+            "ON CONFLICT(kind, target_id) DO UPDATE SET reason = excluded.reason, name = CASE WHEN excluded.name != '' THEN excluded.name ELSE bot_bans.name END, "
+            # the owner banning again makes it the owner's ban (audit 5, F-229)
+            "source = CASE WHEN excluded.source = 'owner' THEN 'owner' ELSE bot_bans.source END, "
+            "created_by = CASE WHEN excluded.source = 'owner' THEN excluded.created_by ELSE bot_bans.created_by END",
             row,
         )
         stored = dict(connection.execute("SELECT * FROM bot_bans WHERE kind = ? AND target_id = ?", (kind, target)).fetchone())

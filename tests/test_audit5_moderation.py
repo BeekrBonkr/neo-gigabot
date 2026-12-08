@@ -238,7 +238,6 @@ def test_a_server_whose_ownership_moves_to_a_banned_person_is_left(storage):
     assert left == [True] and "Spam" in dms[0]
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-8: banning again keeps the first ban's source, so an owner ban over a content filter ban still reads as automatic")
 def test_MOD_8_the_owner_banning_someone_the_filter_banned_makes_it_an_owner_ban(storage):
     bans.ban(storage, "user", BAD, reason="Automatic: the content filter was very sure", source="content_filter")
     again = bans.ban(storage, "user", BAD, reason="Reviewed: stays banned for raiding", created_by=OWNER)
