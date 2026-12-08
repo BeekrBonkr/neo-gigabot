@@ -469,3 +469,14 @@ def test_help_is_titled_with_the_bots_own_name():
     cog = Help.__new__(Help)
     cog.bot = NS(tree=NS(get_command=lambda name: None), embeds=make_bot(None).embeds, config=None, user=NS(name="Neo-GigabotBeta"))
     assert cog.build_home_embed().title == "📖 Neo-GigabotBeta Help"
+
+
+def test_a_poll_with_a_banned_word_is_refused(server):
+    """Audit 5, F-257: the bot posts the poll and automod skips the bot's messages, so /poll asks the banned-word rule itself."""
+    from utils.settings import update_guild_settings
+
+    update_guild_settings(server.cog.bot.storage_path, server.guild.id, {"automod_enabled": True, "automod_words_action": "delete",
+                                                             "automod_banned_words": "badword"})
+    interaction = make_interaction(server.guild, server.plain)
+    asyncio.run(server.cog.poll.callback(server.cog, interaction, "Is b͏adword ok?"))
+    assert not any("poll" in kwargs for _, kwargs in interaction.response.sent)

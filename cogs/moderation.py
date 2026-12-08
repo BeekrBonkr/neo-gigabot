@@ -1000,6 +1000,28 @@ class Moderation(commands.Cog):
         message = f'My nickname is now "{nickname}".' if nickname else "My nickname has been reset."
         await self.bot.embeds.success_interaction(interaction, "Nickname Updated", message, ephemeral=True)
 
+    def _poll_has_banned_word(self, interaction: discord.Interaction, texts: list[str]) -> bool:
+        """The bot posts the poll, and automod skips the bot's messages: its banned-word rule is asked
+        here instead, with the same exemptions as for a message (audit 5, F-257)."""
+        from utils import automod as rules
+
+        settings = get_guild_settings(self.bot.storage_path, interaction.guild.id)
+        member = interaction.user
+        if not enabled_in(settings, "automod") or not hasattr(member, "roles"):
+            return False
+        exempt_roles = {int(r) for r in settings.get("automod_exempt_roles") or [] if str(r).isdigit()}
+        exempt_channels = {int(c) for c in settings.get("automod_exempt_channels") or [] if str(c).isdigit()}
+        channel = interaction.channel
+        if any(role.id in exempt_roles for role in member.roles) or getattr(channel, "id", None) in exempt_channels \
+                or getattr(channel, "parent_id", None) in exempt_channels:
+            return False
+        if member.guild_permissions.manage_messages or member.id == interaction.guild.owner_id:
+            settings = rules.for_staff(settings)
+        if rules.rule_action(settings, "words") == "off":
+            return False
+        pattern = rules.word_pattern(rules.banned_words(str(settings.get("automod_banned_words", ""))))
+        return pattern is not None and any(pattern.search(rules.fold(text)) for text in texts)
+
     @app_commands.command(name="poll", description="Create a poll: yes/no by default, or up to 5 options. Discord counts the votes.")
     @app_commands.describe(
         prompt="The poll question.",
@@ -1028,6 +1050,11 @@ class Moderation(commands.Cog):
         if len(custom) == 1:
             await self.bot.embeds.error_interaction(
                 interaction, "Not Enough Options", "Give at least two options, or none for a yes/no poll.", ephemeral=True
+            )
+            return
+        if self._poll_has_banned_word(interaction, [prompt, *custom]):
+            await self.bot.embeds.error_interaction(
+                interaction, "Not Allowed", "The poll has a word this server's automod doesn't allow.", ephemeral=True
             )
             return
         hours = poll_hours(duration)
