@@ -245,7 +245,6 @@ def test_MOD_8_the_owner_banning_someone_the_filter_banned_makes_it_an_owner_ban
     assert again["reason"].startswith("Reviewed") and again["source"] == "owner" and again["created_by"] == OWNER
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-7: a server that removed the bot over 30 days ago and was banned later loses its data within the hour when the ban is lifted")
 def test_MOD_7_lifting_a_ban_gives_a_server_that_left_earlier_a_fresh_grace_period(storage):
     update_guild_settings(storage, SERVER, {"honeypot_enabled": True})
     departures.bot_left(storage, SERVER)

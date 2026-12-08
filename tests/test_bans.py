@@ -262,7 +262,9 @@ def test_a_banned_servers_forms_are_kept(storage):
     _backdate(storage, "form_departures")
     assert forms.delete_departed(storage, present=set()) == []
     assert forms.get_form(storage, SERVER, form["id"]) is not None
-    bans.lift(storage, "server", SERVER)  # lifted while the bot is still out: the note left counts down again
+    bans.lift(storage, "server", SERVER)  # lifted while the bot is still out: the usual 30 days start from the lift (audit 5, F-228)
+    assert forms.delete_departed(storage, present=set()) == []
+    _backdate(storage, "form_departures")
     assert forms.delete_departed(storage, present=set()) == [SERVER]
 
 

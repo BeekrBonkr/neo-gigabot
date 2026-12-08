@@ -114,6 +114,16 @@ def ban_lifted(storage_path: Path, kind: str, target_id: int) -> list[int]:
         with connect(storage_path) as connection:
             connection.execute("DELETE FROM guild_departures_held WHERE guild_id = ?", (guild_id,))
         started.append(guild_id)
+    if kind == "server" and int(target_id) not in started and not bans.server_ban(storage_path, int(target_id), None):
+        # a server the bot had left before it was banned: its old departure note starts over, so its data
+        # gets the usual 30 days from the lift, not deleted by the next sweep (audit 5, F-228)
+        with connect(storage_path) as connection:
+            renewed = connection.execute("UPDATE guild_departures SET left_at = CURRENT_TIMESTAMP WHERE guild_id = ?", (int(target_id),)).rowcount
+        forms.ensure_tables(storage_path)
+        with connect(storage_path) as connection:
+            connection.execute("UPDATE form_departures SET left_at = CURRENT_TIMESTAMP WHERE guild_id = ?", (int(target_id),))
+        if renewed:
+            started.append(int(target_id))
     return started
 
 
