@@ -480,3 +480,18 @@ def test_startup_makes_every_table_a_tier_check_reads(storage):
                 "buyer_dm_settings", "buyer_dm_log", "votes"} <= names
     finally:
         tiers._storage = None
+
+
+def test_tier_load_makes_every_table_a_tier_check_reads(storage):
+    """A table made on first use inside a tier check waits on any open write (the first live start after F-193 froze
+    for minutes on vote_gift_runs), so tiers.load makes them all at startup."""
+    import sqlite3
+
+    from utils import tiers
+    from utils.db import db_path
+
+    tiers.load(storage)
+    with sqlite3.connect(db_path(storage)) as connection:
+        names = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    for table in ("vote_gift_runs", "vote_gifts", "owner_tier_grants", "streak_sets"):
+        assert table in names, table
