@@ -457,7 +457,7 @@ class QueueView(discord.ui.View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.author_id:
             await interaction.response.send_message(
-                "Only the person who ran `/queue` can page through it.", ephemeral=True
+                "Only the person who ran `/music queue` can page through it.", ephemeral=True
             )
             return False
         return True
@@ -1325,7 +1325,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
         if len(query) > MAX_QUERY_LENGTH:
             raise RuntimeError("That query is too long.")
         if is_probably_url(query):
-            raise RuntimeError("Use `/play` for direct links. `/search` is for text queries.")
+            raise RuntimeError("Use `/music play` for direct links. `/music search` is for text queries.")
 
         loop = asyncio.get_running_loop()
 
@@ -2548,7 +2548,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
 
         messages = {
             "off": "Looping is now off.",
-            "track": "Now looping the current track. `/skip` still moves to the next one.",
+            "track": "Now looping the current track. `/music skip` still moves to the next one.",
             "queue": "Now looping the queue - finished tracks go to the back of the line.",
         }
         await self.bot.embeds.success_interaction(interaction, "Loop Mode", messages[mode.value])
