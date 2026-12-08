@@ -438,6 +438,12 @@ class AutomationRoutes:
         entry = store.get(self.storage, guild.id, automation_id)
         if entry is None:
             raise self.Error(404, "That automation no longer exists.")
+        if entry.get("builtin"):
+            # a module's nodes follow the Modules area, as in the module editor (audit 5, F-221; audit 4 F-150, F-182)
+            if not access.modules_access(self.storage, guild, member)["manage"]:
+                raise self.Error(403, "Changing a module's nodes needs the permission this server chose for changing modules on the website.")
+            if action in ("toggle", "post_button"):
+                raise self.Error(400, "A module's nodes are changed in that module's editor, not here.")
         if action == "discard_draft":
             try:
                 version = body.get("version") or body.get("updated_at")

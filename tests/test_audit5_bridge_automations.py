@@ -194,8 +194,6 @@ def test_a_draft_cant_be_switched_on_without_publishing(storage):
 
 # ---------- a module's customization through the automation routes ----------
 
-@pytest.mark.xfail(strict=True, reason="EDT-4: delete, toggle and discard_draft on the automations route take a module customization's id, "
-                                       "so Manage Server alone removes or switches off a module's nodes (audit 4 F-150 closed only the module route)")
 def test_EDT_4_automation_actions_refuse_a_module_customization(storage):
     async def scenario(w, call, posted):
         status, reply = await call("POST", f"/v1/guilds/{GUILD}/module-nodes/automod", user=ADMIN, action="publish", spots={"gate": {"rule": gate("automod")}})

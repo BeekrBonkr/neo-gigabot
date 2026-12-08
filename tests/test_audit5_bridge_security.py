@@ -116,8 +116,6 @@ def test_an_automation_of_another_server_is_not_found(storage):
 
 # ---------- findings ----------
 
-@pytest.mark.xfail(strict=True, reason="SEC-2: delete, toggle and discard_draft on /automations accept a module customization's id, "
-                                       "so Manage Server alone can clear or switch a module's spot (the rest of audit 4 F-150/F-182)")
 def test_SEC_2_manage_server_alone_cannot_remove_or_switch_a_modules_customization(storage):
     async def scenario(w, call, client):
         status, reply = await call("POST", f"/v1/guilds/{GUILD}/module-nodes/automod", user=ADMIN, action="publish", spots={"gate": {"rule": gate("automod")}})
