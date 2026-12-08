@@ -174,6 +174,47 @@ REFUND_URL = "https://support.discord.com/hc/en-us/requests/new"
 DAY = 86400
 
 
+def all_rows(storage_path: Path, limit: int = 1000) -> list[dict[str, Any]]:
+    """Every purchase kept, newest first, ended and removed ones included (the
+    owner panel's Subscriptions page, owner 2026-12-08)."""
+    ensure(storage_path)
+    with connect(storage_path) as connection:
+        rows = connection.execute("SELECT * FROM guild_entitlements ORDER BY COALESCE(starts_at, 0) DESC, id DESC LIMIT ?", (int(limit),)).fetchall()
+    return [{**dict(r), "id": str(r["id"]), "guild_id": str(r["guild_id"]) if r["guild_id"] else None,
+             "user_id": str(r["user_id"]) if r["user_id"] else None, "sku_id": str(r["sku_id"])} for r in rows]
+
+
+def is_test(row: dict[str, Any]) -> bool:
+    return int(row.get("kind") or 0) == TEST_KIND or (row.get("starts_at") is None and row.get("ends_at") is None)
+
+
+def summary(rows: list[dict[str, Any]], now: float | None = None) -> dict[str, Any]:
+    """Totals for the owner: paying subscriptions per tier (real purchases that
+    still renew), and new and canceled in the last 7 and 30 days. Each row needs
+    its "status" (status()) and, when known, "canceled_at"."""
+    current = int(now if now is not None else time.time())
+    paying = {t: 0 for t in ORDER[1:]}
+    ending = {t: 0 for t in ORDER[1:]}
+    new = {7: 0, 30: 0}
+    canceled = {7: 0, 30: 0}
+    for row in rows:
+        if is_test(row) or row.get("deleted"):
+            continue
+        state = (row.get("status") or {}).get("state")
+        live = not row.get("ends_at") or int(row["ends_at"]) > current
+        if live and state == "active" and row["tier"] in paying:
+            paying[row["tier"]] += 1
+        elif live and state == "canceled" and row["tier"] in ending:
+            ending[row["tier"]] += 1
+        for days in (7, 30):
+            if row.get("starts_at") and current - int(row["starts_at"]) <= days * DAY:
+                new[days] += 1
+            gone = row.get("canceled_at") or (row.get("ends_at") if row.get("ends_at") and int(row["ends_at"]) <= current else None)
+            if gone and current - int(gone) <= days * DAY:
+                canceled[days] += 1
+    return {"paying": paying, "ending": ending, "new": new, "canceled": canceled}
+
+
 def known_ids(storage_path: Path) -> set[int]:
     ensure(storage_path)
     with connect(storage_path) as connection:

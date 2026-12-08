@@ -160,6 +160,51 @@ class Premium(commands.Cog):
                 return found
             after = page[-1]["id"]
 
+    async def sync_now(self) -> dict:
+        """The owner panel's "Sync with Discord": read every active purchase now."""
+        current = await self.fetch_active()
+        if current is None:
+            raise RuntimeError("The bot can't ask Discord right now (no token or no connection).")
+        changed = entitlements.sync(self.storage, current)
+        self._changed(changed)
+        self.forget_subscriptions()
+        return {"active": len(current), "changed": len([g for g in changed if g])}
+
+    async def _api(self, method: str, path: str, body: dict | None = None) -> tuple[int, object]:
+        app, token = self._app_and_token()
+        session = getattr(self.bot, "http_session", None)
+        if not app or not token or session is None or session.closed:
+            raise RuntimeError("The bot can't ask Discord right now.")
+        async with session.request(method, f"{API}/applications/{app}{path}", json=body, headers={"Authorization": f"Bot {token}"}) as response:
+            data = await response.json() if response.content_type == "application/json" else None
+            return response.status, data
+
+    async def give_test(self, guild_id: int, tier: str) -> dict:
+        """A Discord test entitlement for a server (owner panel). Nothing is charged; it
+        has no end until it is removed."""
+        sku = entitlements.sku_for(tier)
+        if not sku:
+            raise ValueError("Pick Plus, Pro or Ultimate.")
+        status, data = await self._api("POST", "/entitlements", {"sku_id": sku, "owner_id": str(int(guild_id)), "owner_type": 1})
+        if status not in (200, 201) or not isinstance(data, dict):
+            raise RuntimeError(f"Discord refused the test entitlement ({status}): {data}")
+        ent = entitlements.from_api(data)
+        self._changed([entitlements.record(self.storage, ent)])
+        return ent
+
+    async def remove_test(self, entitlement_id: int) -> None:
+        """Remove a test entitlement (owner panel). Real purchases can't be removed here."""
+        rows = {r["id"]: r for r in entitlements.all_rows(self.storage)}
+        row = rows.get(str(int(entitlement_id)))
+        if row is None or not entitlements.is_test(row):
+            raise ValueError("Only test entitlements can be removed here. Real purchases are refunded through Discord.")
+        status, data = await self._api("DELETE", f"/entitlements/{int(entitlement_id)}")
+        if status not in (200, 204, 404):
+            raise RuntimeError(f"Discord refused ({status}): {data}")
+        ent = {**row, "id": int(row["id"]), "guild_id": int(row["guild_id"]) if row["guild_id"] else None,
+               "user_id": int(row["user_id"]) if row["user_id"] else None, "sku_id": int(row["sku_id"])}
+        self._changed([entitlements.record(self.storage, ent, deleted=True)])
+
     @tasks.loop(minutes=POLL_MINUTES)
     async def poll(self) -> None:
         try:

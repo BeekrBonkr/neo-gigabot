@@ -381,6 +381,10 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         r.add_post("/v1/guilds/{guild_id}/invite", self.h_guild_invite)
         r.add_get("/v1/guilds/{guild_id}/limits", self.h_limits_get)
         r.add_put("/v1/guilds/{guild_id}/limits", self.h_limits_put)
+        r.add_get("/v1/subscriptions", self.h_subscriptions)
+        r.add_post("/v1/subscriptions/sync", self.h_subscriptions_sync)
+        r.add_post("/v1/subscriptions/test", self.h_subscriptions_test)
+        r.add_post("/v1/subscriptions/test/remove", self.h_subscriptions_test_remove)
         r.add_get("/v1/votes", self.h_votes_get)
         r.add_post("/v1/votes", self.h_votes_post)
         r.add_get("/v1/users/{user_id}/votes", self.h_user_votes)
@@ -1626,6 +1630,85 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         except tiers.BoostError as exc:
             raise BridgeError(400, str(exc)) from exc
         return web.json_response(view)
+
+    # ---------- owner panel: every purchase (owner, 2026-12-08) ----------
+
+    def _premium(self):
+        cog = self.bot.get_cog("Premium")
+        if cog is None:
+            raise BridgeError(503, "The paid tiers aren't loaded on this bot.")
+        return cog
+
+    async def h_subscriptions(self, request: web.Request) -> web.Response:
+        """Every purchase kept, with Discord's subscription status, for the owner panel."""
+        rows = entitlements.all_rows(self.storage)
+        cog = self.bot.get_cog("Premium")
+        now = int(time.time())
+        live = [r for r in rows if not r["deleted"] and not entitlements.is_test(r) and r["user_id"] and (not r["ends_at"] or r["ends_at"] > now - 31 * 86400)]
+        found: dict[str, dict] = {}
+        checked = False
+        if cog is not None and live:
+            by_user: dict[str, set[str]] = {}
+            for r in live:
+                by_user.setdefault(r["user_id"], set()).add(r["sku_id"])
+            checked = True
+            for uid, sku_ids in list(by_user.items())[:100]:
+                got = await cog.subscriptions(int(uid), sorted(sku_ids))
+                if got is None:
+                    checked = False
+                    break
+                found.update(got)
+        out = []
+        for r in rows:
+            info = found.get(r["id"])
+            guild = self.bot.get_guild(int(r["guild_id"])) if r["guild_id"] else None
+            user = self.bot.get_user(int(r["user_id"])) if r["user_id"] else None
+            row = {**r, **({k: v for k, v in info.items() if k != "entitlement_ids"} if info else {}),
+                   "test": entitlements.is_test(r), "status": entitlements.status(r, now, info),
+                   "tier_name": tiers.TIER_NAMES.get(r["tier"], r["tier"].title()),
+                   "guild_name": guild.name if guild else None, "bot_in_guild": guild is not None,
+                   "user_name": (user.display_name if user else None)}
+            if r["deleted"]:
+                row["status"] = {"state": "removed", "label": "Refunded or removed", "days_left": None}
+            elif r["ends_at"] and r["ends_at"] <= now:
+                row["status"] = {"state": "ended", "label": "Ended", "days_left": None}
+            out.append(row)
+        return web.json_response({"rows": out, "totals": entitlements.summary(out, now), "checked": checked,
+                                  "app_id": cog._app_and_token()[0] if cog else None,
+                                  "selling_app_is_us": bool(cog and cog.selling_app_is_us()),
+                                  "poll_ok": getattr(cog, "poll_ok", None)})
+
+    async def h_subscriptions_sync(self, request: web.Request) -> web.Response:
+        try:
+            return web.json_response(await self._premium().sync_now())
+        except RuntimeError as exc:
+            raise BridgeError(502, str(exc)) from exc
+
+    async def h_subscriptions_test(self, request: web.Request) -> web.Response:
+        body = await self._json(request)
+        guild_id = str(body.get("guild_id") or "")
+        if not is_digits(guild_id):
+            raise BridgeError(400, "A server ID is a long number.")
+        try:
+            ent = await self._premium().give_test(int(guild_id), str(body.get("tier") or ""))
+        except ValueError as exc:
+            raise BridgeError(400, str(exc)) from exc
+        except RuntimeError as exc:
+            raise BridgeError(502, str(exc)) from exc
+        return web.json_response({"ok": True, "id": str(ent["id"])})
+
+    async def h_subscriptions_test_remove(self, request: web.Request) -> web.Response:
+        body = await self._json(request)
+        ent_id = str(body.get("entitlement_id") or "")
+        if not is_digits(ent_id):
+            raise BridgeError(400, "Pick a test entitlement.")
+        try:
+            await self._premium().remove_test(int(ent_id))
+        except ValueError as exc:
+            raise BridgeError(400, str(exc)) from exc
+        except RuntimeError as exc:
+            raise BridgeError(502, str(exc)) from exc
+        return web.json_response({"ok": True})
 
     async def h_votes_get(self, request: web.Request) -> web.Response:
         """The owner panel's Votes page (premium plan phase 2a, 2026-12-07)."""

@@ -182,3 +182,20 @@ def test_a_members_playlists_follow_the_best_server_they_are_in(storage):
     assert tiers.member_limit("playlists", 42) == 100 and tiers.member_limit("songs", 42) == 1000
     tiers.member_guilds = lambda user_id: []  # left those servers: back to their own votes
     assert tiers.member_limit("playlists", 42) == 10
+
+
+def test_the_owner_totals_count_paying_ending_new_and_canceled(storage):
+    now = int(time.time())
+    for id_, sku, kind, start, end in ((1, PLUS, 1, now - 3 * 86400, None), (2, PRO, 1, now - 40 * 86400, None),
+                                       (3, ULTIMATE, 1, now - 86400, now + 20 * 86400), (4, PRO, 4, now, None),
+                                       (5, PLUS, 1, now - 60 * 86400, now - 86400)):
+        entitlements.record(storage, entitlements.from_api({"id": str(id_), "sku_id": sku, "guild_id": "5", "user_id": "42", "type": kind,
+                                                            "starts_at": start, "ends_at": end}))
+    rows = entitlements.all_rows(storage)
+    assert [r["id"] for r in rows][0] in {"4", "1", "3"} and len(rows) == 5
+    for r in rows:
+        r["status"] = entitlements.status(r, now)
+    t = entitlements.summary(rows, now)
+    assert t["paying"] == {"plus": 1, "pro": 1, "ultimate": 0} and t["ending"]["ultimate"] == 1
+    assert t["new"] == {7: 2, 30: 2} and t["canceled"] == {7: 1, 30: 1}
+    assert entitlements.is_test(next(r for r in rows if r["id"] == "4"))
