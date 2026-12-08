@@ -664,6 +664,18 @@ class DiscordExecutor:
                     raise StepError(f"Not done: whoever {_saved_this(automation)} is missing {', '.join(lacking)} in #{getattr(channel, 'name', channel.id)}.")
         return channel
 
+    def _may_in_message_channel(self, message: Any, event: Event, automation: dict[str, Any], needs: tuple[str, ...]) -> None:
+        """The message blocks act in the message's own channel: whoever published the automation
+        must be able to do it there, channel settings included (audit 5, F-216)."""
+        guild = event.objects["guild"]
+        channel = getattr(message, "channel", None) or event.objects.get("channel")
+        editor = guild.get_member(int(automation.get("updated_by") or 0)) if automation else None
+        if channel is None or editor is None or editor.id == guild.owner_id:
+            return
+        lacking = access.missing_in_channel(channel, editor, needs)
+        if lacking:
+            raise StepError(f"Not done: whoever {_saved_this(automation)} is missing {', '.join(lacking)} in #{getattr(channel, 'name', channel.id)}.")
+
     async def _message(self, event: Event) -> Any:
         message = event.objects.get("message")
         if message is not None:
@@ -846,7 +858,9 @@ class DiscordExecutor:
             raise StepError("The person who last saved it is no longer in the server.")
         if name in self.MASS_COMMANDS:  # /kick and /mute count toward the same caps as the blocks
             self._mass_cap(guild.id, self.MASS_COMMANDS[name])
-        channel = self._channel({"options": {"channel": options.get("channel")}}, event)
+        # the publisher must be able to post where the answer goes "here" (audit 5, F-216)
+        channel = self._channel({"type": "run_command" if options.get("reply", "here") == "here" else "", "options": {"channel": options.get("channel")}},
+                                event, automation)
         values = {}
         args_text = unescaped_text(text, mentions=False)  # a name typed into an argument has to match as written (audit UX-49)
         for option in spec["options"]:
@@ -1142,7 +1156,8 @@ class DiscordExecutor:
         return {"sent": bool(mine), "count": float(len(mine)), "last_status": last["status"] if last else "",
                 "last_number": float(last.get("number") or 0) if last else 0.0}
 
-    async def _form_step(self, kind: str, options: dict[str, Any], step: dict[str, Any], event: Event, guild: Any, member: Any, text: Any) -> str:
+    async def _form_step(self, kind: str, options: dict[str, Any], step: dict[str, Any], event: Event, guild: Any, member: Any, text: Any,
+                         automation: dict[str, Any] | None = None) -> str:
         from utils import forms as form_store
         from utils.forms_service import FormError, FormsService
 
@@ -1175,7 +1190,7 @@ class DiscordExecutor:
                     raise StepError(f"{member.display_name} doesn't accept DMs from the bot.") from None
                 event.objects["sent"] = sent
                 return f"Sent {member.display_name} their answers"
-            channel = self._channel(step, event)
+            channel = self._channel(step, event, automation)
             sent = await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
             event.objects["sent"] = sent
             return f"Posted the answers in #{getattr(channel, 'name', channel.id)}"
@@ -1194,7 +1209,7 @@ class DiscordExecutor:
             raise StepError(f"The form {form['title']} is closed: open it before posting its button.")
         from cogs.forms import form_message
 
-        channel = self._channel(step, event)
+        channel = self._channel(step, event, automation)
         content, embed, view = form_message(self.bot, form)
         sent = await channel.send(content, embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
         event.objects["sent"] = sent
@@ -1209,7 +1224,7 @@ class DiscordExecutor:
             if kind == "run_tag":
                 from utils import tags as tag_store
 
-                channel = self._channel(step, event)
+                channel = self._channel(step, event, automation)
                 tag = tag_store.get_tag(self.bot.storage_path, guild.id, options["tag"], count_use=True)
                 if tag is None:
                     raise StepError(f"This server has no tag called {options['tag']} any more.")
@@ -1221,9 +1236,9 @@ class DiscordExecutor:
                 hooks.tag_used(self.bot, guild, member, channel, tag, sent)
                 return f"Ran the tag {tag['name']}" + (f" in #{getattr(channel, 'name', channel.id)}" if sent is not None else " (it has no reply)")
             if kind in FORM_STEPS:
-                return await self._form_step(kind, options, step, event, guild, member, text)
+                return await self._form_step(kind, options, step, event, guild, member, text, automation)
             if kind == "send_message":
-                channel = self._channel(step, event)
+                channel = self._channel(step, event, automation)
                 parts = self._message_parts(step, text)
                 self._member_links_out(step, parts)
                 self._no_adult_links(channel, parts["content"], parts["embed"])
@@ -1252,11 +1267,13 @@ class DiscordExecutor:
                 return f"Reacted with {options['emoji']}"
             if kind == "delete_message":
                 message = await self._message(event)
+                self._may_in_message_channel(message, event, automation, ("manage_messages",))
                 self.remember_own(guild.id, message.id, "deleted")  # so "A message is deleted" knows the bot did it (audit F-84)
                 await message.delete()
                 return "Deleted the message"
             if kind == "create_thread":
                 message = await self._message(event)
+                self._may_in_message_channel(message, event, automation, ("create_public_threads",))
                 name = unescaped_text(text)(options["name"])[:100] or "Thread"
                 await message.create_thread(name=name, reason=reason)
                 return f"Started the thread {name}"
@@ -1266,6 +1283,7 @@ class DiscordExecutor:
                 return "Published the message"
             if kind == "pin_message":
                 message = await self._message(event)
+                self._may_in_message_channel(message, event, automation, ("manage_messages",))
                 await message.pin(reason=reason)
                 return "Pinned the message"
             if kind == "unpin_message":
@@ -1319,6 +1337,7 @@ class DiscordExecutor:
                 channel = self._channel(step, event)
                 if not hasattr(channel, "bitrate"):
                     raise StepError("That isn't a voice channel.")
+                self._channel(step, event, automation)  # then the publisher's rights there (audit 5, F-216)
                 await member.move_to(channel, reason=reason)
                 return f"Moved {member.display_name} to {channel.name}"
             if kind == "set_topic":

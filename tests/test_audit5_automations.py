@@ -456,7 +456,6 @@ def test_a_run_pauses_instead_of_acting_when_the_publisher_left_also_after_a_wai
     assert not store.find(storage, world.guild.id, "Test")["active"]
 
 
-@pytest.mark.xfail(strict=True, reason="AUT-5: Send message 'in the channel it happened in' posts where the publisher can read but not write")
 def test_AUT_5_send_message_checks_the_publishers_send_messages_in_the_events_channel(storage):
     world = World(storage)
     builder = builder_in(world, discord.Permissions(manage_guild=True))
