@@ -501,13 +501,17 @@ def test_a_timed_role_comes_off_after_a_restart_and_only_once(storage):
     assert asyncio.run(restarted.cog.take_back_roles(later)) == 0
 
 
-@pytest.mark.xfail(strict=True, reason="AUT-6: the timer outlives the role, so a role given by hand later is taken back by the old timer")
 def test_AUT_6_a_role_given_by_hand_after_the_timed_one_was_removed_is_kept(storage):
     world = World(storage)
     world.save(rule_of({"id": "t", "type": "temp_role", "options": {"role": "1", "seconds": 3600}}))
     world.process(said(world))
     assert world.low in world.sam.roles
-    world.sam.roles.remove(world.low)   # staff take it off early...
+    import copy
+
+    before = copy.copy(world.sam)
+    before.roles = list(world.sam.roles)
+    world.sam.roles.remove(world.low)   # staff take it off early (Discord tells the bot: a member update)...
+    asyncio.run(world.cog.on_member_update(before, world.sam))
     world.sam.roles.append(world.low)   # ...and later give it for good, by hand
     asyncio.run(world.cog.take_back_roles(datetime.now(timezone.utc) + timedelta(hours=2)))
     assert world.low in world.sam.roles

@@ -1378,6 +1378,7 @@ class DiscordExecutor:
                 self._mass_cap(guild.id, "role_removed")
                 self.remember_own(guild.id, member.id, role.id, "role_removed")
                 await member.remove_roles(role, reason=reason)
+                store.drop_timed_role(self.bot.storage_path, guild.id, member.id, role.id)  # its timer goes with it (audit 5, F-217)
                 return f"Took {role.name} from {member.display_name}"
             if kind == "create_channel":
                 return await self._create_channel(step, event, text, reason)
@@ -1396,6 +1397,7 @@ class DiscordExecutor:
                     self._mass_cap(guild.id, "role_removed")
                     self.remember_own(guild.id, member.id, role.id, "role_removed")
                     await member.remove_roles(role, reason=why)
+                    store.drop_timed_role(self.bot.storage_path, guild.id, member.id, role.id)  # its timer goes with it (audit 5, F-217)
                     event.objects["branch"] = "removed"
                     return f"Took {role.name} from {member.display_name}"
                 self.remember_own(guild.id, member.id, role.id, "role_added")
@@ -1859,7 +1861,18 @@ class Automations(commands.Cog):
     @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
         guild = after.guild
-        if guild is None or guild.id not in store.index(self.bot.storage_path):
+        if guild is None:
+            return
+        if before.roles != after.roles:
+            # a timed role that came off early (by hand, a block, a role menu) loses its timer, so
+            # the role given again later, for good, isn't taken back by the old one (audit 5, F-217)
+            for role in before.roles:
+                if role not in after.roles:
+                    try:
+                        store.drop_timed_role(self.bot.storage_path, guild.id, after.id, role.id)
+                    except Exception:  # noqa: BLE001 - a database hiccup must not stop the event
+                        LOGGER.exception("Could not drop the timer of role %s for %s", role.id, after.id)
+        if guild.id not in store.index(self.bot.storage_path):
             return
         if before.roles != after.roles:
             gained = [r for r in after.roles if r not in before.roles]
