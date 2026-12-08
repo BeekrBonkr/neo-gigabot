@@ -83,8 +83,8 @@ def test_help_lists_every_top_level_command():
 
     listed = {name for *_, names in CATEGORY_DEFS for name in names}
     tops = {(c.root_parent or c).name for c in _slash()}
-    # /help itself, the owner's DM-only tools and the /autorole signpost are deliberately left out
-    assert tops - listed <= {"help", "owner", "autorole"}
+    # /help itself, the owner's DM-only tools and the /autorole and /schedule signposts are deliberately left out (UX-109)
+    assert tops - listed <= {"help", "owner", "autorole", "schedule"}
     assert listed <= tops, f"help names commands that are gone: {sorted(listed - tops)}"
 
 

@@ -68,7 +68,7 @@ def test_the_schedule_commands_point_to_automations(storage):
     add(storage, content="moved at start")
     asyncio.run(cog.cog_load())
     assert old.list_for_guild(storage, 1) == [] and len(store.list_for_guild(storage, 1)) == 1
-    asyncio.run(Schedules.add.callback(cog, NS(guild=NS(id=1))))
+    asyncio.run(Schedules.schedule.callback(cog, NS(guild=NS(id=1))))  # one /schedule pointer since UX-109
     title, text = told[0]
     assert title == "Moved to Automations" and "When the schedule fires" in text and "/app/1/automations" in text
 

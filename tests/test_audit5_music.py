@@ -134,7 +134,10 @@ def test_MUS_2_resuming_sessions_that_stay_does_not_pass_the_cap(storage) -> Non
     assert cog.stay_sessions() <= cog.stay_cap()
 
 
-def test_resume_keeps_the_sessions_rules_and_skips_a_server_already_in_voice(storage) -> None:
+def test_resume_keeps_the_sessions_rules_and_skips_a_server_already_in_voice(storage, monkeypatch) -> None:
+    from utils import music_resume
+
+    monkeypatch.setattr(music_resume, "unloaded_at", None)  # a restart, not a reload: other tests may have unloaded the music cog (F-261)
     cog, guilds = _resume_world(storage, [1, 2])
     guilds[2].voice_client = NS(channel=guilds[2].voice_channels[0], is_connected=lambda: True, source=None)  # an automation got there first
     done = asyncio.run(cog.resume_sessions([_saved(1, session=STAYS), _saved(2, session=STAYS), _saved(3)]))
