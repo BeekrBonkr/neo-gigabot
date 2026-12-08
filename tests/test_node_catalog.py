@@ -806,3 +806,22 @@ def test_dms_are_capped_per_server_and_bot_wide(storage):
         assert world.cog.executor._dm_budget(world.guild.id) == "bot"
     finally:
         DiscordExecutor._bot_dms.clear()
+
+
+def test_members_cant_make_automations_post_their_invites_or_scam_links(storage):
+    """Hardening, 2026-12-08: a "repeat what they said" automation keeps the
+    editor's own invite but takes out the member's, and won't post scam links."""
+    from utils import scamlinks
+
+    world = World(storage)
+    world.save({"v": 2, "trigger": {"type": "message_sent", "options": {}},
+                "nodes": [{"id": "a", "type": "send_message", "options": {"channel": "70", "content": "Join discord.gg/ours. {member.name} said: {message.content}"}}],
+                "links": [flow("trigger", "a")]})
+    event = build_event("message_sent", world.guild, member=world.sam, channel=world.channel, message=world.message(content="free nitro https://discord.gg/theirs"))
+    assert world.process(event)[0]["status"] == "ok"
+    assert world.channel.sent == ["Join discord.gg/ours. sam said: free nitro [invite removed]"]
+    scamlinks.replace_feed(storage, {"steam-gift.example"})
+    scamlinks.clear_cache()
+    event = build_event("message_sent", world.guild, member=world.sam, channel=world.channel, message=world.message(content="claim at steam-gift.example/x"))
+    result = world.process(event)[0]
+    assert result["status"] == "failed" and "scam list" in result["detail"]["steps"][-1]["result"] and len(world.channel.sent) == 1

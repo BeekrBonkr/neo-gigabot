@@ -577,6 +577,31 @@ class DiscordExecutor:
             if value and content_filter.adult_domain(str(value)):
                 raise StepError("The message links to an adult site, which the bot only posts in age-restricted channels.")
 
+    def _member_links_out(self, step: dict[str, Any], parts: dict[str, Any]) -> None:
+        """What members wrote can't make the bot post their links (hardening, 2026-12-08):
+        a Discord invite that isn't typed into the block itself is taken out, and a message
+        with a link on the bot's scam list isn't sent at all, whoever wrote it."""
+        from utils import scamlinks
+        from utils.automod import INVITE_PATTERN
+
+        typed = " ".join(str(step["options"].get(key) or "") for key in ("content", "embed_title", "embed_description")).lower()
+        invite = re.compile(r"(?:<?https?://)?(?:www\.)?" + INVITE_PATTERN.pattern + ">?", re.IGNORECASE)
+
+        def clean(value: str | None) -> str | None:
+            if not value:
+                return value
+            return invite.sub(lambda m: m.group(0) if m.group(0).lower() in typed else "[invite removed]", value)
+
+        parts["content"] = clean(parts.get("content"))
+        embed = parts.get("embed")
+        if embed is not None:
+            embed.title, embed.description = clean(embed.title), clean(embed.description)
+        storage = getattr(getattr(self, "bot", None), "storage_path", None)
+        scams = scamlinks.load(storage) if storage is not None else scamlinks.ScamList()
+        for value in (parts.get("content"), embed and embed.title, embed and embed.description):
+            if value and scams.match(str(value)):
+                raise StepError("The message links to a site on the bot's scam list, so it wasn't sent.")
+
     def _channel(self, step: dict[str, Any], event: Event) -> Any:
         guild = event.objects["guild"]
         raw = step["options"].get("channel")
@@ -1135,6 +1160,7 @@ class DiscordExecutor:
             if kind == "send_message":
                 channel = self._channel(step, event)
                 parts = self._message_parts(step, text)
+                self._member_links_out(step, parts)
                 self._no_adult_links(channel, parts["content"], parts["embed"])
                 sent = await channel.send(**parts, allowed_mentions=self._mentions(step, event))
                 event.objects["sent"] = sent
@@ -1142,6 +1168,7 @@ class DiscordExecutor:
             if kind == "reply":
                 message = await self._message(event)
                 parts = self._message_parts(step, text)
+                self._member_links_out(step, parts)
                 self._no_adult_links(getattr(message, "channel", None) or event.objects.get("channel"), parts["content"], parts["embed"])
                 event.objects["sent"] = await message.reply(**parts, allowed_mentions=self._mentions(step, event))
                 return "Replied" + (" without its pings: this server's automations already pinged @everyone or roles twice in 10 minutes" if event.objects.pop("pings_dropped", False) else "")
@@ -1149,6 +1176,7 @@ class DiscordExecutor:
                 if member is None or getattr(member, "bot", False):
                     raise StepError("There is no member to DM.")
                 parts = self._message_parts(step, text)
+                self._member_links_out(step, parts)
                 self._no_adult_links(member, parts["content"], parts["embed"])
                 self._dm_or_stop(guild.id)
                 event.objects["sent"] = await member.send(**parts, allowed_mentions=discord.AllowedMentions.none())
