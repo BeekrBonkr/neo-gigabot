@@ -327,7 +327,6 @@ def test_EDT_9_an_unhashable_event_type_is_refused_cleanly(storage):
     run(storage, scenario)
 
 
-@pytest.mark.xfail(strict=True, reason="EDT-8: post_button posts the button of a never-published draft, which sits in the channel and can't run")
 def test_EDT_8_a_button_of_a_draft_is_not_posted(storage):
     rule = {"trigger": {"type": "button_pressed", "options": {"label": "Go"}}, "steps": [{"type": "send_message", "options": {"channel": "10", "content": "hi"}}]}
 

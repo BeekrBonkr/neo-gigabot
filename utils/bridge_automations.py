@@ -464,6 +464,8 @@ class AutomationRoutes:
                 raise self.Error(409, str(exc)) from None
             return web.json_response({"ok": True, "detail": f"Switched {entry['name']} {'on' if turn_on else 'off'}"})
         if action == "post_button":
+            if not entry.get("published", True):  # a draft's button would do nothing when pressed (audit 5, F-254)
+                raise self.Error(400, "Publish this automation first: its button only works once it is published.")
             if entry["rule"]["trigger"]["type"] != "button_pressed":
                 raise self.Error(400, "That automation doesn't start with a button.")
             channel_raw = str(body.get("channel_id", ""))
