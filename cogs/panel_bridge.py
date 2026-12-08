@@ -1706,6 +1706,8 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         state["sites"] = votes.SITES
         state["links"] = votes.vote_links(guild.id)
         state["tier"] = tiers.tier(guild.id)
+        # The server's current limits, so the site can show raised caps (owner, 2026-12-08).
+        state["limits"] = {key: tiers.limit(key, guild.id) for key in tiers.PLUS if key not in ("playlists", "songs")}
         state["tier_name"] = tiers.TIER_NAMES[state["tier"]]
         return web.json_response(state)
 
