@@ -55,7 +55,6 @@ def test_the_free_limits_in_messages_are_the_ones_the_site_prints(storage):
                                   "pro": {"playlists": 50, "songs": 500}, "ultimate": {"playlists": 100, "songs": 1000}}
 
 
-@pytest.mark.xfail(strict=True, reason="UXR-14: a full playlist tells the member to \"see `/premium`\", written like a slash command; there is no such command (it is a page of the website)")
 def test_UXR_14_a_playlist_limit_message_points_at_something_that_exists():
     known = _commands()
     for most in (tiers.MEMBER_TIERS["free"]["playlists"], tiers.MEMBER_TIERS["plus"]["playlists"], tiers.MEMBER_TIERS["pro"]["playlists"]):
