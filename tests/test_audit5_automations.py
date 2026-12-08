@@ -390,7 +390,6 @@ def test_AUT_2_mute_and_lockchannel_run_as_commands_ask_for_the_tick():
         assert model.dangers(rule), command
 
 
-@pytest.mark.xfail(strict=True, reason="AUT-8: /automation new publishes a template with risky blocks without telling the log channel")
 def test_AUT_8_a_risky_template_made_with_the_slash_command_tells_the_log_channel(storage):
     from modfakes import make_interaction
     from utils.automations import templates

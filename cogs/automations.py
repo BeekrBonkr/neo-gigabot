@@ -2212,6 +2212,7 @@ class Automations(commands.Cog):
             return
         if first and not get_guild_settings(self.bot.storage_path, guild.id).get("automations_enabled"):
             update_guild_settings(self.bot.storage_path, guild.id, {"automations_enabled": True})
+        await access.tell_risky_publish(guild, member, saved, rule, None)  # like the website's publish (audit 5, F-218)
         names = {str(c.id): c.name for c in guild.channels} | {str(r.id): r.name for r in guild.roles}
         lines = [f"**{_plain(saved['name'])}** is on.", f"> {model.summary(rule, names)[:300]}"]
         if not module_enabled(self.bot.storage_path, guild.id, MODULE):  # switched off on the website (audit UX-52)

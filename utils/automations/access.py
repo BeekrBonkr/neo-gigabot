@@ -323,3 +323,29 @@ def runtime_problem(storage_path, guild: Any, automation: dict[str, Any]) -> str
     if problems:
         return f"{editor.display_name}, who last saved it, can't do this any more: {problems[0]}"
     return None
+
+
+async def tell_risky_publish(guild: Any, member: Any, saved: dict[str, Any], rule: dict[str, Any], before: dict[str, Any] | None) -> None:
+    """Post in the log channel when an automation (or a module's spot) with risky blocks (the
+    ones that ask for a confirmation tick) is published, or its risks or its saver change, so
+    staff see it even if someone else built it (hardening, 2026-12-08). Every publish path
+    calls it: the website, /automation new and the module node editor (audit 5, F-218)."""
+    risks = model.dangers(rule)
+    if not risks:
+        return
+    # a row that was never published (saved as a draft first, the editor's usual order) counts as new (audit 5, F-209)
+    if before is not None and not before.get("published"):
+        before = None
+    if before is not None and model.dangers(before.get("rule") or {}) == risks and int(before.get("updated_by") or 0) == member.id:
+        return
+    channel = _log_channel(guild)
+    if channel is None:
+        return
+    embed = discord.Embed(title="Automation with risky blocks published", color=discord.Color.orange(),
+                          description=f"**{discord.utils.escape_markdown(saved['name'])}**, published by {member.mention}. It runs with their permissions.\n"
+                                      + "\n".join(f"• {risk}" for risk in risks))
+    try:
+        await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+    except (discord.HTTPException, AttributeError):
+        pass  # the log channel is gone or closed to the bot: the save still stands
+

@@ -98,10 +98,12 @@ def test_EDT_2_risky_notice_is_posted_when_a_draft_is_published(storage):
     run(storage, scenario)
 
 
-@pytest.mark.xfail(strict=True, reason="EDT-3: a module spot published with a risky block (the tick is asked) posts no risky-publish notice")
 def test_EDT_3_risky_notice_is_posted_for_a_module_spot(storage):
     async def scenario(w, call, posted):
-        rule = after("welcome", "after", [{"type": "purge", "options": {"channel": "10", "count": 50}}])
+        from utils.automations import graph
+
+        # the module editor sends node graphs (v2); a steps list counts as an empty spot
+        rule = graph.ensure_v2(after("welcome", "after", [{"type": "purge", "options": {"channel": "10", "count": 50}}]))
         status, reply = await call("POST", f"/v1/guilds/{GUILD}/module-nodes/welcome", action="publish", spots={"after": {"rule": rule}})
         assert status == 409 and reply["field"] == "confirm", reply  # the tick is asked for a spot too
         status, reply = await call("POST", f"/v1/guilds/{GUILD}/module-nodes/welcome", action="publish", spots={"after": {"rule": rule}}, confirmed=True)

@@ -227,6 +227,8 @@ class AutomationRoutes:
                 raise self.Error(400, f"{socket['label']}: {exc}", field=f"{spot}|{exc.where or ''}") from None
             except store.AutomationError as exc:
                 raise self.Error(400, f"{socket['label']}: {exc}") from None
+            if action == "publish":  # a module's spot with risky blocks tells the log channel too (audit 5, F-218)
+                await access.tell_risky_publish(guild, member, {**saved, "name": f"{spec['name']} module: {socket['label']}"}, rule, existing)
             current = saved["draft"] or saved["rule"]
             out[spot] = {"version": saved["version"], "problems": graph.check(current)[1] + access.bot_problems(guild, current)}
             done.append(socket["label"].lower())
@@ -354,27 +356,7 @@ class AutomationRoutes:
 
     @staticmethod
     async def _tell_risky_save(guild: Any, member: Any, saved: dict[str, Any], rule: dict[str, Any], before: dict[str, Any] | None) -> None:
-        """Post in the log channel when an automation with risky blocks (the ones that ask for a
-        confirmation tick) is published, or its risks or its saver change, so staff see it even
-        if someone else built it (hardening, 2026-12-08)."""
-        risks = model.dangers(rule)
-        if not risks:
-            return
-        # a row that was never published (saved as a draft first, the editor's usual order) counts as new (audit 5, F-209)
-        if before is not None and not before.get("published"):
-            before = None
-        if before is not None and model.dangers(before.get("rule") or {}) == risks and int(before.get("updated_by") or 0) == member.id:
-            return
-        channel = access._log_channel(guild)
-        if channel is None:
-            return
-        embed = discord.Embed(title="Automation with risky blocks published", color=discord.Color.orange(),
-                              description=f"**{discord.utils.escape_markdown(saved['name'])}**, published by {member.mention}. It runs with their permissions.\n"
-                                          + "\n".join(f"• {risk}" for risk in risks))
-        try:
-            await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
-        except (discord.HTTPException, AttributeError):
-            pass  # the log channel is gone or closed to the bot: the save still stands
+        await access.tell_risky_publish(guild, member, saved, rule, before)
 
     async def h_automations_action(self, request: web.Request) -> web.Response:
         guild = self._guild(request)
