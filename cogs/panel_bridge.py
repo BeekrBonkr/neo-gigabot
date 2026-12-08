@@ -1167,6 +1167,11 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
                     "join_channel": getattr(self._join_target(guild, user_id)[0], "name", None),
                 }
             )
+            try:  # the tier badge and streak on the site's server cards (owner, 2026-12-08)
+                summary["tier"] = tiers.tier(guild.id)
+                summary["streak"] = int(votes.server_streak(self.storage, guild.id).get("streak") or 0)
+            except Exception:  # noqa: BLE001 - the card works without them
+                log.exception("Tier or streak for guild %s", guild.id)
             guilds.append(summary)
         guilds.sort(key=lambda g: (not g["voice_active"], g["name"].lower()))
         return web.json_response({"guilds": guilds})
