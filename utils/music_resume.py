@@ -45,8 +45,13 @@ def track_data(track: Any) -> dict[str, Any]:
 
 
 def save(storage_path: Path, sessions: list[dict[str, Any]], now: float | None = None) -> None:
-    """Write the sessions at once (a half-written file is never read)."""
+    """Write the sessions at once (a half-written file is never read). With
+    no sessions there is nothing to keep: the file is removed, not rewritten
+    every few seconds (audit 5, F-262)."""
     target = path(storage_path)
+    if not sessions:
+        target.unlink(missing_ok=True)
+        return
     target.parent.mkdir(parents=True, exist_ok=True)
     temp = target.with_suffix(".tmp")
     temp.write_text(json.dumps({"saved_at": now if now is not None else time.time(), "sessions": sessions}), encoding="utf-8")
@@ -66,9 +71,22 @@ def take(storage_path: Path, now: float | None = None) -> list[dict[str, Any]]:
     except OSError:
         pass
     current = now if now is not None else time.time()
-    if not isinstance(data, dict) or current - float(data.get("saved_at") or 0) > MAX_AGE_SECONDS:
+    try:
+        age = current - float(data.get("saved_at") or 0) if isinstance(data, dict) else None
+    except (TypeError, ValueError):
+        age = None
+    # a save "from the future" (the clock was stepped back) can't be told fresh either (audit 5, F-262)
+    if age is None or age > MAX_AGE_SECONDS or age < -60:
         return []
-    return [normalize(s) for s in data.get("sessions") or [] if isinstance(s, dict)]
+    sessions = []
+    for session in data.get("sessions") or []:
+        if not isinstance(session, dict):
+            continue
+        try:
+            sessions.append(normalize(session))
+        except (KeyError, TypeError, ValueError):  # one broken entry is skipped, not every session in the file (F-262)
+            continue
+    return sessions
 
 
 def normalize(session: dict[str, Any]) -> dict[str, Any]:
@@ -92,4 +110,5 @@ def normalize(session: dict[str, Any]) -> dict[str, Any]:
         "current": current if isinstance(current, dict) and current.get("url") else None,
         "queue": [t for t in session.get("queue") or [] if isinstance(t, dict) and t.get("url")][:MAX_SAVED_TRACKS],
         "session": session.get("session") if isinstance(session.get("session"), dict) else None,
+        "paused": session.get("paused") is True,  # comes back paused, as it was (audit 5, F-262)
     }

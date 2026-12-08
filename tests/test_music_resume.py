@@ -61,7 +61,7 @@ def _make(tmp_path, members, *, in_voice=False):
 def test_a_session_is_saved_and_picked_up_after_a_restart(tmp_path):
     before, guild, _ = _make(tmp_path, [SimpleNamespace(bot=False)])
     voice = guild.get_channel(VOICE_ID)
-    guild.voice_client = SimpleNamespace(channel=voice, is_connected=lambda: True, source=SimpleNamespace(position=83.4))
+    guild.voice_client = SimpleNamespace(channel=voice, is_connected=lambda: True, is_paused=lambda: False, source=SimpleNamespace(position=83.4))
     state = GuildMusicState(guild_id=GUILD_ID, volume=0.7, text_channel_id=TEXT_ID, loop_mode="queue")
     state.current = Track(title="Song *A*", webpage_url="https://youtu.be/a", duration=200, requested_by_id=5, requested_by_name="Beek")
     state.queue.extend([Track(title="B", webpage_url="https://youtu.be/b"), Track(title="C", webpage_url="https://youtu.be/c", adult=True)])
@@ -101,3 +101,18 @@ def test_the_bridge_shape_is_taken_too(tmp_path):
     state = cog.guild_states[GUILD_ID]
     assert state.volume == 0.4 and state.autoplay is None
     assert state.queue[0].is_live and state.queue[0].start_at == 0 and state.queue[0].picked_up  # a livestream just carries on
+
+
+def test_F_262_smaller_resume_gaps(tmp_path):
+    """Audit 5, F-262: a broken entry drops only itself, a save from the future is stale, paused is kept,
+    and with no sessions there is no file to rewrite."""
+    now = time.time()
+    good = {"guild_id": GUILD_ID, "channel_id": VOICE_ID, "current": {"title": "A", "url": "https://youtu.be/a"}, "queue": [], "paused": True}
+    music_resume.save(tmp_path, [{"channel_id": VOICE_ID}, good], now=now)
+    taken = music_resume.take(tmp_path, now=now)
+    assert [s["guild_id"] for s in taken] == [GUILD_ID] and taken[0]["paused"] is True
+    music_resume.save(tmp_path, [good], now=now + 3600)
+    assert music_resume.take(tmp_path, now=now) == []
+    music_resume.save(tmp_path, [good], now=now)
+    music_resume.save(tmp_path, [], now=now)
+    assert not music_resume.path(tmp_path).exists()

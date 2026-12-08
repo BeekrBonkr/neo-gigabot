@@ -75,7 +75,7 @@ def test_a_damaged_or_half_written_resume_file_is_ignored(tmp_path) -> None:
     music_resume.path(tmp_path).write_text("[]", encoding="utf-8")
     assert music_resume.take(tmp_path) == []
     # the save itself goes through a temp file and a rename, and leaves no temp file behind
-    music_resume.save(tmp_path, [])
+    music_resume.save(tmp_path, [{"guild_id": 1, "channel_id": 2, "current": None, "queue": []}])
     assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("music_resume")) == ["music_resume.json", "music_resume.used"]
 
 

@@ -356,6 +356,8 @@ class GuildMusicState:
     # "off", "track" (replay the current track), or "queue" (recycle finished
     # tracks to the back of the queue).
     loop_mode: str = "off"
+    # A session picked up after a restart that was paused: the player pauses the first track it starts (F-262).
+    start_paused: bool = False
     # Set by /skip so track-loop mode advances past a skipped track instead of
     # replaying it forever.
     skip_requested: bool = False
@@ -832,7 +834,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
             sessions.append({
                 "guild_id": guild_id, "channel_id": channel.id, "channel_name": channel.name, "text_channel_id": state.text_channel_id,
                 "volume": state.volume, "loop": state.loop_mode, "autoplay": state.autoplay,
-                "position": self.playback_position(guild) or 0.0,
+                "position": self.playback_position(guild) or 0.0, "paused": bool(voice_client.is_paused()),
                 "current": music_resume.track_data(state.current) if state.current is not None else None,
                 "queue": [music_resume.track_data(t) for t in list(state.queue)[:music_resume.MAX_SAVED_TRACKS]],
                 "session": {"automation_id": automation.automation_id, "automation_name": automation.automation_name,
@@ -908,7 +910,9 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
                 return
             reattach = True
         channel = guild.get_channel(saved["channel_id"]) if saved["channel_id"] else None
-        if channel is None and saved["channel_name"]:
+        # by name only for the one-time carry-over shape, which has no channel id: a deleted channel isn't swapped
+        # for another one that happens to share its name (audit 5, F-262)
+        if channel is None and not saved["channel_id"] and saved["channel_name"]:
             channel = discord.utils.get(list(guild.voice_channels) + list(guild.stage_channels), name=saved["channel_name"])
         if not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)) or not any(not m.bot for m in channel.members):
             return
@@ -942,6 +946,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
             if not first.is_live and saved["position"] > 1:
                 first.start_at = saved["position"]
         state.queue.extend(tracks)
+        state.start_paused = bool(saved.get("paused")) and bool(saved["current"])
         await self.start_playback_if_needed(guild)
         resumed.append(guild.id)
         LOGGER.info("Picked the music back up in guild %s (%s tracks) after a restart", guild.id, len(tracks))
@@ -1821,6 +1826,9 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
 
                 try:
                     self._start_playing(voice_client, source, _after)
+                    if state.start_paused:  # a session saved while paused comes back paused (audit 5, F-262)
+                        state.start_paused = False
+                        voice_client.pause()
                 except discord.ClientException as exc:
                     LOGGER.warning("Could not start playback for %s: %s", track.webpage_url, exc)
                     source.cleanup()
