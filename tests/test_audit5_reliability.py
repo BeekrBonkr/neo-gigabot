@@ -460,8 +460,6 @@ def test_the_content_filter_samples_at_most_eight_frames_spread_over_an_animatio
     assert len(frames) == content_filter.MAX_FRAMES == 8 and all(frame.mode == "RGB" for frame in frames)
 
 
-@pytest.mark.xfail(strict=True, reason="FUN-2: the frames the models look at (224 and 300 pixels square) are kept at full size, so a 40 megapixel "
-                                       "GIF of a few hundred kilobytes holds about 1 GB while it is checked, outside MAX_TOTAL_PIXELS")
 def test_FUN_2_the_content_filter_does_not_hold_full_size_frames():
     from utils import imaging
 

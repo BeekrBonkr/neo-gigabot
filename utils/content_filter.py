@@ -255,6 +255,9 @@ def faces(image: Image.Image) -> list[Face]:
     return ages
 
 
+SAMPLE_SIDE = 640  # the longest side of a sampled frame: enough for the 224 and 300 pixel models and face crops
+
+
 def sample_frames(data: bytes) -> list[Image.Image]:
     """The picture, or up to MAX_FRAMES frames spread evenly over an animation."""
     with Image.open(io.BytesIO(data)) as image:
@@ -264,7 +267,11 @@ def sample_frames(data: bytes) -> list[Image.Image]:
         frames = []
         for index, frame in enumerate(ImageSequence.Iterator(image)):
             if index in wanted:
-                frames.append(frame.convert("RGB"))
+                # shrunk as it is read: the models look at 224 and 300 pixels, and 8
+                # full-size frames of a big GIF held about 1 GB (audit 5, F-206)
+                picture = frame.convert("RGB")
+                picture.thumbnail((SAMPLE_SIDE, SAMPLE_SIDE))
+                frames.append(picture)
             if index >= wanted[-1]:
                 break
         return frames
