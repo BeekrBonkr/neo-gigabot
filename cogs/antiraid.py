@@ -136,14 +136,22 @@ class AntiRaid(commands.Cog):
             pass
 
     async def _turn_away(self, member: discord.Member, why: str, dm: str) -> bool:
+        told = False
         try:
             await member.send(embed=self.bot.embeds.warning_embed(f"You were removed from {member.guild.name}", dm))
+            told = True
         except discord.HTTPException:
             pass
         try:
             await member.kick(reason=why)
         except discord.HTTPException as exc:
             LOGGER.warning("Anti-raid could not kick %s in guild %s: %s", member.id, member.guild.id, exc)
+            if told:  # as the moderation commands do (audit F-16): they aren't left believing they were removed (audit 5, F-232)
+                try:
+                    await member.send(embed=self.bot.embeds.info_embed(
+                        "Correction", f"You were **not** removed from **{member.guild.name}** after all. Please ignore the previous message."))
+                except discord.HTTPException:
+                    pass
             return False
         add_case(self.bot.storage_path, member.guild.id, member.id, self.bot.user.id, "Anti-Raid Kick", why)
         return True

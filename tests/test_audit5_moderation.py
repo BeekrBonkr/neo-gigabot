@@ -426,7 +426,6 @@ def test_MOD_9_a_system_message_in_the_honeypot_channel_bans_nobody(storage, mon
     assert _honeypot_post(storage, monkeypatch, message_type=message_type) == []
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-11: anti-raid DMs 'You were removed' before the kick and never corrects it when the kick fails (the moderation commands do, audit F-16)")
 def test_MOD_11_a_joiner_anti_raid_could_not_kick_is_not_left_told_they_were_removed(storage):
     member = Member(5, "new", [EVERYONE], guild=NS(id=1, name="Server"))
 
