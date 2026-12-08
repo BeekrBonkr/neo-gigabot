@@ -132,3 +132,18 @@ def test_no_buy_plus_button_on_a_server_that_already_pays(storage, monkeypatch):
     assert premium_buttons(voting.link_view(GUILD, remind=False))
     entitlements.record(storage, _ent(1, PRO))
     assert not premium_buttons(voting.link_view(GUILD, remind=False))
+
+
+def test_pro_and_ultimate_unlock_the_bots_look_without_a_streak(storage):
+    from utils import votes
+
+    votes.ensure_table(storage)
+    assert not votes.has_perk(storage, GUILD, "profile")  # no streak, Free
+    entitlements.record(storage, _ent(1, PLUS))
+    assert not votes.has_perk(storage, GUILD, "profile")  # paid Plus still needs the 30-day streak
+    entitlements.record(storage, _ent(2, PRO))
+    assert votes.look_by_tier(storage, GUILD) and votes.has_perk(storage, GUILD, "profile")
+    assert not votes.has_perk(storage, GUILD, "early_access")  # only the look comes with the tier
+    entitlements.record(storage, _ent(2, PRO), deleted=True)
+    entitlements.record(storage, _ent(3, ULTIMATE))
+    assert votes.has_perk(storage, GUILD, "profile")

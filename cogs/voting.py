@@ -322,7 +322,7 @@ class Voting(commands.Cog):
                 await self.apply_profile(guild)
             elif not earned and state["applied"]:
                 try:
-                    await guild.me.edit(avatar=None, banner=None, reason="Custom look: the voting streak ended")
+                    await guild.me.edit(avatar=None, banner=None, reason="Custom look: the voting streak ended and the server has no Pro or Ultimate")
                     vote_perks.mark_applied(storage, guild_id, False)
                 except discord.HTTPException as exc:
                     LOGGER.info("Could not reset the bot's look in %s: %s", guild_id, exc)
@@ -332,7 +332,7 @@ class Voting(commands.Cog):
         storage = self.bot.storage_path
         try:
             await guild.me.edit(avatar=vote_perks.image(storage, guild.id, "avatar"), banner=vote_perks.image(storage, guild.id, "banner"),
-                                reason="Custom look: 30-day voting streak")
+                                reason="Custom look: a 30-day voting streak, Pro or Ultimate")
         except discord.HTTPException as exc:
             LOGGER.info("Could not set the bot's look in %s: %s", guild.id, exc)
             raise

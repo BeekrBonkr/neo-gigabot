@@ -1724,6 +1724,8 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             "tier": tiers.tier(guild.id), "tier_name": tiers.TIER_NAMES[tiers.tier(guild.id)], "bonus": tiers.bonus(guild.id),
             "plus": plus, "streak": streak, "voters": voters, "usage": tiers.usage(guild.id), "sites": votes.SITES,
             "links": votes.vote_links(guild.id), "profile": vote_perks.profile(self.storage, guild.id),
+            "look_unlocked": votes.has_perk(self.storage, guild.id, "profile"),
+            "look_by_tier": votes.look_by_tier(self.storage, guild.id),
             "options": {k: v for k, v in vote_perks.options(self.storage, guild.id).items() if k != "announced"},
             "gifts": vote_perks.gifts(self.storage, guild.id), "gift_until": vote_perks.gift_until(self.storage, guild.id),
             "bought": entitlements.guild_tier(self.storage, guild.id),

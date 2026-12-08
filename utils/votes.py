@@ -457,7 +457,22 @@ def streak_bonus(streak: int) -> float:
 
 def has_perk(storage_path: Path, guild_id: int, key: str, now: float | None = None) -> bool:
     days = next(d for d, k, _ in PERKS if k == key)
+    if key == "profile" and look_by_tier(storage_path, guild_id, now):
+        return True
     return server_streak(storage_path, guild_id, now=now)["streak"] >= days
+
+
+def look_by_tier(storage_path: Path, guild_id: int, now: float | None = None) -> bool:
+    """Pro and Ultimate (bought, or the gift month) give the bot's own look
+    without a streak; Plus still needs the 30-day streak (owner, 2026-12-08)."""
+    from utils import entitlements, vote_perks
+
+    try:
+        if entitlements.guild_tier(storage_path, guild_id, now) in ("pro", "ultimate"):
+            return True
+        return vote_perks.gift_until(storage_path, guild_id, now) is not None
+    except Exception:  # noqa: BLE001 - a missing table means nothing bought
+        return False
 
 
 # ---------- member perks: playlists (owner, 2026-12-07) ----------
