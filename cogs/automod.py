@@ -114,13 +114,18 @@ class Automod(commands.Cog):
         scam_list = scamlinks.load(self.bot.storage_path) if rules.rule_action(settings, "scam") != "off" else None
         # the whole message: a forwarded message's text counts like typed text
         rule = rules.content_violation(self._whole(message)[0], mention_count, settings, scam_list)
-        if rule is None and rules.rule_action(settings, "scampost") != "off" and await self._known_scam_post(message):
-            rule = "scampost"
+        scam_post_id = None
+        if rule is None and rules.rule_action(settings, "scampost") != "off":
+            scam_post_id = await self._known_scam_post(message)
+            if scam_post_id is not None:
+                rule = "scampost"
         if rule in ("scam", "scampost"):
             # The server's "Let it through if" is asked first: a message it lets
             # through is not learned, flagged to other servers or removed.
             if not await self._let_through_asked(message, rule, rules.rule_action(settings, rule)):
                 return None
+            if scam_post_id is not None:  # counted only once the server's "Let it through if" said no (audit 5, F-258)
+                scamposts.record_hit(self.bot.storage_path, scam_post_id, message.guild.id)
             if rule == "scam":
                 await self.learn_scam_post(message, "scam", settings)
             await self.flag_scam_account(message, rule)
@@ -192,8 +197,9 @@ class Automod(commands.Cog):
         found = await asyncio.gather(*(self._image_fingerprint(image) for image in images))
         return [(image.filename, fingerprint) for image, fingerprint in zip(images, found) if fingerprint is not None]
 
-    async def _known_scam_post(self, message: discord.Message) -> bool:
-        """True when the message's text or one of its pictures matches a scam the shared list knows."""
+    async def _known_scam_post(self, message: discord.Message) -> int | None:
+        """The shared list's scam this message's text or one of its pictures matches, or None.
+        The caller records the hit once the server's own conditions let it count (F-258)."""
         content, attachments = self._whole(message)
         known = scamposts.load(self.bot.storage_path)
         post_id = known.match("text", scamposts.text_fingerprint(content))
@@ -202,10 +208,7 @@ class Automod(commands.Cog):
                 post_id = known.match("image", fingerprint, scamposts.IMAGE_DISTANCE)
                 if post_id is not None:
                     break
-        if post_id is None:
-            return False
-        scamposts.record_hit(self.bot.storage_path, post_id, message.guild.id)
-        return True
+        return post_id
 
     async def learn_scam_post(self, message: discord.Message, source: str, settings: dict | None = None) -> None:
         """Add a message another rule just caught to the shared list, if this
