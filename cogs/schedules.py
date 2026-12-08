@@ -19,11 +19,6 @@ LOGGER = logging.getLogger(__name__)
 class Schedules(commands.Cog):
     """Points /schedule at Automations, and moves anything still scheduled there."""
 
-    schedule = app_commands.Group(
-        name="schedule", description="Scheduled actions are now automations with the \"When the schedule fires\" event.", guild_only=True,
-        default_permissions=discord.Permissions(manage_guild=True),
-    )
-
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
 
@@ -48,21 +43,13 @@ class Schedules(commands.Cog):
     async def _tell(self, interaction: discord.Interaction) -> None:
         await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed("Moved to Automations", self.moved(interaction.guild.id)), ephemeral=True)
 
-    @schedule.command(name="add", description="Scheduled actions are now automations with the \"When the schedule fires\" event.")
+    # One pointer, not a group of three identical stubs (audit 5, UX-109): typing /schedule finds it.
+    @app_commands.command(name="schedule", description="Scheduled actions are now automations with the \"When the schedule fires\" event.")
+    @app_commands.default_permissions(manage_guild=True)
+    @app_commands.guild_only()
     @app_commands.checks.has_permissions(manage_guild=True)
-    async def add(self, interaction: discord.Interaction) -> None:
+    async def schedule(self, interaction: discord.Interaction) -> None:
         await self._tell(interaction)
-
-    @schedule.command(name="list", description="Scheduled actions are now automations with the \"When the schedule fires\" event.")
-    @app_commands.checks.has_permissions(manage_guild=True)
-    async def list_schedules(self, interaction: discord.Interaction) -> None:
-        await self._tell(interaction)
-
-    @schedule.command(name="remove", description="Scheduled actions are now automations with the \"When the schedule fires\" event.")
-    @app_commands.checks.has_permissions(manage_guild=True)
-    async def remove(self, interaction: discord.Interaction) -> None:
-        await self._tell(interaction)
-
 
 async def setup(bot: commands.Bot) -> None:
     await bot.add_cog(Schedules(bot))

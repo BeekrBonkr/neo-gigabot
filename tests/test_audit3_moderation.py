@@ -168,9 +168,8 @@ def test_schedule_commands_only_point_at_automations(storage):
     bot = make_bot(storage)
     bot.embeds.respond = respond
     cog = Schedules(bot)
-    for command in (Schedules.add, Schedules.list_schedules, Schedules.remove):
-        asyncio.run(command.callback(cog, make_interaction(guild, admin)))
-    assert told == [("Moved to Automations", True)] * 3
+    asyncio.run(Schedules.schedule.callback(cog, make_interaction(guild, admin)))  # one pointer since audit 5 UX-109
+    assert told == [("Moved to Automations", True)]
 
 
 def test_the_old_website_schedules_route_changes_nothing(storage, monkeypatch):

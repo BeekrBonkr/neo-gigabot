@@ -93,19 +93,19 @@ def test_every_public_command_sits_in_a_help_category():
     block = source.split("CATEGORY_DEFS", 1)[1].split("\n]\n", 1)[0]
     listed = set(re.findall(r'"([a-z0-9]+)"', block))
     roots = {name.split()[0] for name in _commands()}
-    assert roots - listed == {"help", "autorole"}  # /help is the menu itself; the retired /autorole stub is left out (and /schedule is not: UXR-15)
+    # /help is the menu itself; the retired /autorole and /schedule pointers are both left out, one treatment for both (UX-109)
+    assert roots - listed == {"help", "autorole", "schedule"}
     assert {"vote", "automation", "sticky", "playlist", "lockchannel", "unlockchannel", "marry", "divorce"} <= listed
-    assert not {"lock", "unlock", "stick", "getstickies", "autorole"} & listed  # renamed or retired names are gone from help
+    assert not {"lock", "unlock", "stick", "getstickies", "autorole", "schedule"} & listed  # renamed or retired names are gone from help
 
 
 def test_retired_commands_keep_an_example_that_takes_no_options():
     examples = json.loads((ROOT / "utils" / "command_examples.json").read_text(encoding="utf-8"))
-    assert examples["autorole"] == "/autorole" and examples["schedule add"] == "/schedule add"
+    assert examples["autorole"] == "/autorole" and examples["schedule"] == "/schedule"
     old = {"lock", "unlock", "stick", "stickembed", "stickslow", "stickstop", "stickstart", "stickremove", "getstickies"}
     assert not any(name.startswith(("music playlist", "music resetq")) or name in old for name in examples)
 
 
-@pytest.mark.xfail(strict=True, reason="UXR-15: three /schedule stubs with one identical description are still listed as commands; one pointer would do")
 def test_UXR_15_the_retired_schedule_group_is_one_pointer_not_three():
     assert sum(name.startswith("schedule ") for name in _commands()) <= 1
 

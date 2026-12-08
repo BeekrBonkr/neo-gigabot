@@ -58,7 +58,7 @@ CATEGORY_DEFS: Final[list[tuple[str, str, str, list[str]]]] = [
             "nick", "poll", "say", "modhistory", "note", "softban", "slowmode", "lockdown", "verification", "honeypot",
         ],
     ),
-    ("community", "💬", "Community", ["suggest", "suggestion", "tag", "tags", "form", "schedule", "automation", "sticky"]),
+    ("community", "💬", "Community", ["suggest", "suggestion", "tag", "tags", "form", "automation", "sticky"]),
     ("reactionroles", "🎭", "Reaction Roles & Role Menus", ["reactionrole", "rolemenu"]),
     ("settings", "⚙️", "Server Settings", ["settings"]),
     ("info", "ℹ️", "Info & Support", ["about", "whatsnew", "userinfo", "feedback", "vote"]),
