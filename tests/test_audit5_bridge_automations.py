@@ -167,8 +167,6 @@ def test_EDT_5_toggle_role_asks_for_the_tick_like_remove_role(storage):
     assert model.dangers(rule)
 
 
-@pytest.mark.xfail(strict=True, reason="EDT-5: Run a command with /mute times members out like the Timeout block does, but asks for no tick "
-                                       "(only commands that need Kick Members do)")
 def test_EDT_5_run_command_mute_asks_for_the_tick_like_the_timeout_block():
     from command_tree import bind_real_tree
     from utils.automations import commands

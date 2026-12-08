@@ -165,8 +165,20 @@ def describe(command: Any) -> dict[str, Any]:
     }
     spec["unattended"] = not_runnable_reason(spec)
     spec["private_reply"] = name in PRIVATE_REPLIES or name in PRIVATE_RESULTS
-    spec["danger"] = "This removes members from the server automatically." if "kick_members" in permissions and spec["unattended"] is None else None
+    spec["danger"] = _danger(name, permissions) if spec["unattended"] is None else None
     return spec
+
+
+def _danger(name: str, permissions: list[str]) -> str | None:
+    """The tick a command asks for, worded like the block that does the same
+    (Kick, Timeout, Lock: audit 5, F-213)."""
+    if "kick_members" in permissions:
+        return "This removes members from the server automatically."
+    if name == "mute":
+        return "This times members out automatically."
+    if name == "lockchannel":
+        return "This stops everyone from talking in a channel automatically."
+    return None
 
 
 def _walk(tree: Any) -> list[Any]:

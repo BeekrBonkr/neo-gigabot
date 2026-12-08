@@ -382,7 +382,6 @@ def test_the_risky_notice_names_no_one_twice_pings_no_one_and_never_fails_the_sa
     asyncio.run(tell(world.guild, world.mod, saved, risky, None))  # the log channel is gone: no error
 
 
-@pytest.mark.xfail(strict=True, reason="AUT-2: /mute and /lockchannel run as commands need no tick, though the Timeout and Lock blocks do")
 def test_AUT_2_mute_and_lockchannel_run_as_commands_ask_for_the_tick():
     from command_tree import bind_real_tree
 
