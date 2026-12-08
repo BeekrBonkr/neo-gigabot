@@ -58,8 +58,6 @@ def test_applying_the_patch_twice_wraps_acquire_once():
     assert http.Ratelimit.acquire is first
 
 
-@pytest.mark.xfail(strict=True, reason="REL-2: once a long-window bucket is used up, discord.py forgets it, so every further "
-                                       "request is a real 429 at Discord (counted toward the invalid-request limit)")
 def test_REL_2_a_used_up_long_bucket_is_refused_without_asking_discord_again():
     async def run():
         discord_patches.apply()
