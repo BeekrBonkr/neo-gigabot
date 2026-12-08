@@ -25,6 +25,8 @@ from utils.automations import builtins, flow, graph, hooks, model, patterns, sen
 from utils.automations.variables import render
 
 LOGGER = logging.getLogger(__name__)
+# Actions a minute every server keeps even at the bot-wide ceiling (audit 5, F-219).
+BOT_CEILING_RESERVE = 5
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 _LINK = re.compile(r"https?://\S+", re.IGNORECASE)
 # How long "A command is about to run" automations get to decide. Discord
@@ -303,6 +305,7 @@ class Limits:
 
     def __init__(self, clock=time.monotonic) -> None:
         self.clock = clock
+        self.ceiling_told = -1e9  # when the owner was last told the bot-wide ceiling was hit
         self.cooldowns: dict[tuple, float] = {}
         self.runs: dict[int, deque] = {}
         self.guild_steps: dict[int, deque] = {}
@@ -365,19 +368,30 @@ class Limits:
         return None
 
     def action_allowed(self, guild_id: int) -> bool:
+        return self.action_refusal(guild_id) is None
+
+    def action_refusal(self, guild_id: int) -> str | None:
+        """Count one action of this server's automations: None when it may go ahead, else
+        "server" (this server's own limit) or "bot" (the bot-wide ceiling)."""
         actions = self._count(self.guild_steps, guild_id, 60)
         if len(actions) >= model.LIMITS["actions_per_minute_guild"]:
-            return False
+            return "server"
         # Bot-wide (hardening, 2026-12-08): every server's actions share Discord's limits on the
         # bot. Near the ceiling, a server already doing a large share waits first, so a few busy
-        # servers can't crowd out the rest; at the ceiling everything waits.
+        # servers can't crowd out the rest. At the ceiling every server still gets its first few
+        # actions a minute, so a handful of servers can't stop everyone's (audit 5, F-219).
         everyone = self._count(self.guild_steps, "*", 60)
         ceiling = model.LIMITS["actions_per_minute_bot"]
-        if len(everyone) >= ceiling or (len(everyone) >= ceiling * 3 // 4 and len(actions) >= ceiling // 20):
-            return False
+        reserved = len(actions) < BOT_CEILING_RESERVE
+        if not reserved and (len(everyone) >= ceiling or (len(everyone) >= ceiling * 3 // 4 and len(actions) >= ceiling // 20)):
+            if len(everyone) >= ceiling and self.clock() - self.ceiling_told >= 600:
+                self.ceiling_told = self.clock()
+                LOGGER.error("Automations hit the bot-wide ceiling of %s actions a minute; servers past their first %s actions wait",
+                             ceiling, BOT_CEILING_RESERVE)
+            return "bot"
         actions.append(self.clock())
         everyone.append(self.clock())
-        return True
+        return None
 
     def _minute(self, table: dict, key: Any) -> list[float]:
         """[start, amount] for this key's current minute."""
@@ -845,8 +859,11 @@ class Engine:
         # The /autorole exemption covers giving roles only: anything else added to such an automation
         # later (a DM, a kick) counts toward the limits like any other run (hardening, 2026-12-08).
         exempt = unlimited(run.automation, run.event) and node_type in model.GIVES_ROLE
-        if not run.dry and not exempt and not self.limits.action_allowed(run.event.guild_id):
+        refusal = None if run.dry or exempt else self.limits.action_refusal(run.event.guild_id)
+        if refusal == "server":
             self._tripped(run, f"Not done: {_whose(run.automation).lower()} did too much on Discord this minute.", StepError)
+        if refusal == "bot":  # not this server's doing (audit 5, F-219)
+            self._tripped(run, "Not done: the bot is very busy across all its servers right now. Try again in a minute.", StepError)
 
     async def _pause(self, automation: dict[str, Any], reason: str) -> None:
         store.pause(self.storage_path, automation["id"], reason)

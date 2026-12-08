@@ -18,6 +18,7 @@ from cogs.automations import build_event
 from modfakes import Role
 from nodeworld import Person, World
 from utils.automations import access, model, store
+from utils.automations import engine
 from utils.automations.engine import StepError
 
 
@@ -217,8 +218,10 @@ def test_near_the_bot_wide_ceiling_busy_servers_stop_first_and_quiet_ones_go_on(
     limits.guild_steps[1] = deque([now] * (ceiling // 20))
     assert not limits.action_allowed(1) and limits.action_allowed(2)
     limits.guild_steps["*"] = deque([now] * ceiling)
+    limits.guild_steps[2] = deque([now] * engine.BOT_CEILING_RESERVE)
     assert not limits.action_allowed(2)
     assert len(limits.guild_steps["*"]) == ceiling  # refused actions aren't stored
+    assert limits.action_allowed(3)  # at the ceiling a quiet server still gets its first few a minute (F-219)
 
 
 def test_one_server_alone_cannot_reach_the_bot_wide_ceiling(storage):
@@ -227,7 +230,6 @@ def test_one_server_alone_cannot_reach_the_bot_wide_ceiling(storage):
     assert done == model.LIMITS["actions_per_minute_guild"] and limits.action_allowed(2)
 
 
-@pytest.mark.xfail(strict=True, reason="AUT-9: at the bot-wide ceiling a quiet server's block fails for good, with a message blaming that server")
 def test_AUT_9_a_server_stopped_by_the_bot_wide_ceiling_is_not_told_it_did_too_much(storage):
     world = World(storage)
     limits = world.cog.engine.limits

@@ -219,6 +219,12 @@ def test_a_bot_wide_ceiling_slows_the_busiest_servers_first():
             break
     assert not limits.action_allowed(busy)  # ...then waits, while a quiet one goes on
     assert limits.action_allowed(guild + 1)
-    while limits.action_allowed(guild := guild + 2):
-        pass
-    assert len(limits.guild_steps["*"]) == ceiling and not limits.action_allowed(guild + 1)
+    from utils.automations.engine import BOT_CEILING_RESERVE
+
+    everyone = limits.guild_steps["*"]
+    everyone.extend([1000.0] * (ceiling - len(everyone)))  # at the ceiling
+    assert not limits.action_allowed(guild)  # a server past its first few a minute waits
+    quiet = guild + 99
+    for _ in range(BOT_CEILING_RESERVE):  # every server keeps its first few a minute (audit 5, F-219)
+        assert limits.action_allowed(quiet)
+    assert not limits.action_allowed(quiet)
