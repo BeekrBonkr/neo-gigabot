@@ -358,7 +358,6 @@ def _room(storage, grace=0):
     return cog, hub, member, state, robin, robin.channel, deleted
 
 
-@pytest.mark.xfail(strict=True, reason="MUS-6: the startup sweep counts bots as people, so a room left with only a bot in it is kept forever")
 def test_MUS_6_a_room_with_only_a_bot_in_it_is_removed_at_startup(storage) -> None:
     cog, hub, member, state, robin, room, deleted = _room(storage, grace=60)
     room.members[:] = [member(50, "Jukebox", bot=True)]  # the grace timer was running when the bot restarted
@@ -367,7 +366,6 @@ def test_MUS_6_a_room_with_only_a_bot_in_it_is_removed_at_startup(storage) -> No
     assert deleted == [room.id]
 
 
-@pytest.mark.xfail(strict=True, reason="MUS-6: the hand-on timer is only in memory; after a restart a room whose owner left is never passed on")
 def test_MUS_6_a_room_whose_owner_left_before_a_restart_is_passed_on(storage) -> None:
     cog, hub, member, state, robin, room, deleted = _room(storage, grace=0)
     sam = member(6, "Sam")

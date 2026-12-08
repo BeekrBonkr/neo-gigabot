@@ -181,8 +181,15 @@ class TempVoice(commands.Cog):
             channel = guild.get_channel(entry["channel_id"]) if guild else None
             if channel is None:
                 store.remove(self.bot.storage_path, entry["channel_id"])
-            elif not channel.members:
+            elif not [m for m in channel.members if not m.bot]:  # people only, as while running (audit 5, F-237)
                 await self._delete(channel)
+            elif not any(m.id == int(entry["owner_id"]) for m in channel.members):
+                # the owner left before the restart: the hand-on timer was only in memory, so start it again
+                grace = grace_seconds(get_guild_settings(self.bot.storage_path, guild.id))
+                if grace:
+                    self._schedule(self._handing, channel.id, self._hand_on_later(channel, int(entry["owner_id"]), grace))
+                else:
+                    await self._hand_on_later(channel, int(entry["owner_id"]), 0)
 
     async def _delete(self, channel: discord.abc.GuildChannel, *, announce: bool = True) -> None:
         """Delete an empty room. `announce`: run the "After a room is removed" spot
