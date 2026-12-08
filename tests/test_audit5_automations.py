@@ -18,7 +18,7 @@ from cogs.automations import build_event
 from modfakes import Role
 from nodeworld import Person, World
 from utils.automations import access, model, store
-from utils.automations.engine import Budget, StepError
+from utils.automations.engine import StepError
 
 
 class _Executor:
@@ -89,14 +89,14 @@ def test_the_mass_caps_are_shared_by_every_automation_of_the_server_and_kept_sma
     limit = model.LIMITS["kicks_per_10_minutes_guild"]
     for _ in range(limit):
         executor._mass_cap(world.guild.id, "kicked")
-    with pytest.raises(Budget):
+    with pytest.raises(StepError):
         executor._mass_cap(world.guild.id, "kicked")
-    with pytest.raises(Budget):  # refused calls count nothing and store nothing
+    with pytest.raises(StepError):  # refused calls count nothing and store nothing
         executor._mass_cap(world.guild.id, "kicked")
     assert len(executor._made[(world.guild.id, "kicked")]) == limit
     executor._mass_cap(world.guild.id + 1, "kicked")  # another server has its own count
     # a purge bigger than what is left is refused whole, and one bigger than the cap never runs
-    with pytest.raises(Budget):
+    with pytest.raises(StepError):
         executor._mass_cap(world.guild.id, "purged", model.LIMITS["messages_purged_per_10_minutes_guild"] + 1)
     assert len(executor._made[(world.guild.id, "purged")]) == 0
 
@@ -110,7 +110,7 @@ def test_kick_and_mute_run_as_commands_count_toward_the_same_caps(storage):
         fill(world, what, model.LIMITS[key])
         step = {"type": "run_command", "options": {"command": command, "reply": "none"}, "args": {"user": "{member}"}}
         automation = {"id": 1, "name": "T", "guild_id": world.guild.id, "updated_by": world.mod.id, "rule": {}}
-        with pytest.raises(Budget):
+        with pytest.raises(StepError):
             asyncio.run(world.cog.executor._run_command(step, said(world), automation, lambda text: text))
 
 
@@ -120,7 +120,7 @@ def test_a_wait_does_not_get_around_a_mass_cap(storage):
     saved = world.save(rule_of({"id": "a", "type": "remove_role", "options": {"role": "1"}}))
     fill(world, "role_removed", model.LIMITS["roles_removed_per_10_minutes_guild"])
     result = asyncio.run(world.cog.engine.resume(saved, said(world), {"v": 2, "at": "a", "stack": []}))
-    assert result["status"] == "paused" and world.low in world.sam.roles
+    assert result["status"] == "failed" and world.low in world.sam.roles  # skipped, the automation stays on (F-208)
 
 
 def test_AUT_1_toggle_role_removals_count_toward_the_role_removal_cap(storage):
@@ -145,7 +145,6 @@ def test_AUT_1_toggle_role_asks_for_the_confirmation_tick():
     assert model.dangers(rule_of({"id": "t", "type": "toggle_role", "options": {"role": "1"}}))
 
 
-@pytest.mark.xfail(strict=True, reason="AUT-7: 21 raiders get the timeout automation paused for good, so the rest go free")
 def test_AUT_7_members_cannot_switch_off_a_moderation_automation_by_tripping_its_cap(storage):
     world = World(storage)
     world.save(rule_of({"id": "a", "type": "timeout_member", "options": {"seconds": 600, "notify": False}}))

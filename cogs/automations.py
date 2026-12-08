@@ -25,7 +25,7 @@ from utils import tiers
 from utils.automations import builtins, access, model, store, templates
 from utils.automations import commands as command_catalog
 from utils.automations import hooks
-from utils.automations.engine import Budget, Engine, Event, StepError, link_facts
+from utils.automations.engine import Engine, Event, StepError, link_facts
 from utils.automations.variables import ago, render
 from utils.modules import module_enabled
 from utils.settings import get_guild_settings, get_logging_channel_id, get_mod_log_channel_id, update_guild_settings
@@ -292,6 +292,7 @@ class DiscordExecutor:
         self._told_missing: dict[int, float] = {}  # automation id -> when the log channel last heard it lacks a permission
         self._own: dict[tuple, float] = {}
         self._made: dict[tuple[int, str], deque] = {}  # (server, "created" or "deleted") -> when, for the per-server caps
+        self._cap_told: dict[tuple[int, str], float] = {}  # (server, cap) -> when the log channel last heard it was reached
 
     def _under_cap(self, guild_id: int, what: str, limit: int, window: float = 600, weight: int = 1) -> bool:
         """Count `weight` more of something this server's automations did (a channel made, a member
@@ -330,19 +331,47 @@ class DiscordExecutor:
     def _dm_or_stop(self, guild_id: int) -> None:
         over = self._dm_budget(guild_id)
         if over == "server":
-            raise Budget(f"Paused: this server's automations sent {model.LIMITS['dms_per_minute_guild']} DMs in a minute, which is the most. "
-                         "Check it isn't misfiring, then turn it back on.")
+            self._over_cap(guild_id, "dm", f"sent {model.LIMITS['dms_per_minute_guild']} DMs in a minute", "minute", 60)
         if over == "bot":
             raise StepError("Skipped: the bot is sending a lot of DMs right now. Try again in a minute.")
 
     def _mass_cap(self, guild_id: int, what: str, weight: int = 1) -> None:
-        """Mass moderation caps (hardening, 2026-12-08): going over pauses the automation, which
-        tells the log channel, so a compromised or careless automation can't empty a server."""
+        """Mass moderation caps (hardening, 2026-12-08), so a compromised or careless automation
+        can't empty a server. Over a cap the block is skipped, the log channel hears of it once,
+        and blocks act again when the window frees up: the automation stays on (owner, audit 5 F-208)."""
         key, said = self.MASS[what]
         limit = model.LIMITS[key]
         if not self._under_cap(guild_id, what, limit, weight=weight):
-            raise Budget(f"Paused: this server's automations {said.format(n=limit)} in 10 minutes, which is the most. "
-                         "Check it isn't misfiring, then turn it back on.")
+            self._over_cap(guild_id, what, said.format(n=limit), "10 minutes", 600)
+
+    def _over_cap(self, guild_id: int, what: str, said: str, window_name: str, window: float) -> None:
+        """Skip the block (StepError), telling the log channel once per window."""
+        now = time.monotonic()
+        key = (guild_id, what)
+        if now - self._cap_told.get(key, -1e9) >= window:
+            self._cap_told[key] = now
+            text = (f"This server's automations {said}, which is the most for {window_name}. Until that frees up, blocks that would go "
+                    "over it are skipped (each skip is in the automation's run log); the automations stay on. "
+                    "If that many was not expected, check none of them is misfiring.")
+            try:
+                asyncio.get_running_loop().create_task(self._tell_log_channel(guild_id, "Automation Limit Reached", text))
+            except RuntimeError:  # no event loop (a tool or a test without one)
+                pass
+        raise StepError(f"Skipped: this server's automations {said} in the last {window_name}, which is the most. "
+                        "It acts again when that frees up.")
+
+    async def _tell_log_channel(self, guild_id: int, title: str, text: str) -> None:
+        guild = self.bot.get_guild(guild_id) if hasattr(self.bot, "get_guild") else None
+        if guild is None:
+            return
+        channel_id = get_mod_log_channel_id(self.bot.storage_path, guild.id) or get_logging_channel_id(self.bot.storage_path, guild.id)
+        channel = guild.get_channel(channel_id) if channel_id else None
+        if channel is None:
+            return
+        try:
+            await channel.send(embed=self.bot.embeds.warning_embed(title, text))
+        except Exception:  # noqa: BLE001 - a notice that can't be posted changes nothing
+            LOGGER.info("Could not tell the log channel of %s: %s", guild_id, title)
 
     def remember_own(self, *key: Any) -> None:
         now = time.monotonic()

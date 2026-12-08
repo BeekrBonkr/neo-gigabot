@@ -764,7 +764,8 @@ def test_delete_channel_dry_run_deletes_nothing(storage):
     ("remove_role", {"role": "1"}, "role_removed", "roles_removed_per_10_minutes_guild"),
     ("purge", {"count": 5}, "purged", "messages_purged_per_10_minutes_guild"),
 ])
-def test_mass_moderation_is_capped_per_server_and_pauses_the_automation(storage, step_type, options, what, key):
+def test_mass_moderation_is_capped_per_server_and_skips_over_it(storage, step_type, options, what, key):
+    """Over a cap the block is skipped and the automation stays on (owner, audit 5 F-208)."""
     import time
 
     world = World(storage)
@@ -776,14 +777,14 @@ def test_mass_moderation_is_capped_per_server_and_pauses_the_automation(storage,
     world.cog.executor._made[(world.guild.id, what)] = deque([time.monotonic()] * (limit - 1))  # one short of the cap
     first = world.process(_said(world))[0]
     if step_type == "purge":  # five more would go over
-        assert first["status"] == "paused" and world.channel.calls == []
+        assert first["status"] == "failed" and world.channel.calls == []
     else:
         assert first["status"] == "ok", first
         if step_type == "remove_role":
             ACTION_CASES["remove_role"][1](world)
         result = world.process(_said(world))[0]
-        assert result["status"] == "paused" and "in 10 minutes, which is the most" in result["detail"]["steps"][-1]["result"], result
-    assert not store.find(storage, world.guild.id, "Test")["active"]
+        assert result["status"] == "failed" and "in the last 10 minutes, which is the most" in result["detail"]["steps"][-1]["result"], result
+    assert store.find(storage, world.guild.id, "Test")["active"]
 
 
 def test_dms_are_capped_per_server_and_bot_wide(storage):
@@ -798,8 +799,9 @@ def test_dms_are_capped_per_server_and_bot_wide(storage):
     world.cog.executor._made[(world.guild.id, "dm")] = deque([time.monotonic()] * (limit - 1))
     assert world.process(_said(world))[0]["status"] == "ok" and world.sam.dms == ["Hi"]
     result = world.process(_said(world))[0]
-    assert result["status"] == "paused" and "DMs in a minute" in result["detail"]["steps"][-1]["result"] and world.sam.dms == ["Hi"]
-    # Bot-wide: skipped, not paused, since it isn't this server's doing.
+    assert result["status"] == "failed" and "DMs in a minute" in result["detail"]["steps"][-1]["result"] and world.sam.dms == ["Hi"]
+    assert store.find(storage, world.guild.id, "Test")["active"]  # skipped, not paused (audit 5, F-208)
+    # Bot-wide: skipped too.
     world.cog.executor._made.clear()
     DiscordExecutor._bot_dms.extend([time.monotonic()] * model.LIMITS["dms_per_minute_bot"])
     try:
