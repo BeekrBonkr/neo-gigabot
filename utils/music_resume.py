@@ -21,6 +21,8 @@ from typing import Any
 FILE_NAME = "music_resume.json"
 MAX_AGE_SECONDS = 15 * 60  # a save older than this is a bot that was down, not restarting
 MAX_SAVED_TRACKS = 500
+# When the music cog was last unloaded (a /reload): this module isn't reloaded, so the new cog can tell (audit 5, F-261).
+unloaded_at: float | None = None
 
 
 def path(storage_path: Path) -> Path:

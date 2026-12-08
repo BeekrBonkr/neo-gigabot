@@ -807,6 +807,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
         if task is not None and not task.done():
             task.cancel()
         self.save_sessions()
+        music_resume.unloaded_at = time.time()  # a reload: the new cog takes over the voice connections still open (F-261)
         self.bot.tree.remove_command(self.playlist_group.name)
         for state in self.guild_states.values():
             if state.playback_task and not state.playback_task.done():
@@ -894,18 +895,33 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
 
     async def _resume_one(self, saved: dict[str, Any], pending: set[int], resumed: list[int]) -> None:
         guild = self.bot.get_guild(saved["guild_id"])
-        if guild is None or guild.voice_client is not None or (saved["current"] is None and not saved["queue"]):
+        if guild is None or (saved["current"] is None and not saved["queue"]):
             return
+        voice_client = guild.voice_client
+        reattach = False
+        if voice_client is not None:
+            # still connected: right after a reload of this cog, in the saved channel, the queue is taken back up there
+            # without reconnecting (audit 5, F-261); otherwise someone else (an automation) got there first
+            reloaded = music_resume.unloaded_at is not None and time.time() - music_resume.unloaded_at < 120
+            here = getattr(getattr(voice_client, "channel", None), "id", None) == saved["channel_id"]
+            if not (reloaded and here and guild.id not in self.guild_states):
+                return
+            reattach = True
         channel = guild.get_channel(saved["channel_id"]) if saved["channel_id"] else None
         if channel is None and saved["channel_name"]:
             channel = discord.utils.get(list(guild.voice_channels) + list(guild.stage_channels), name=saved["channel_name"])
         if not isinstance(channel, (discord.VoiceChannel, discord.StageChannel)) or not any(not m.bot for m in channel.members):
             return
-        try:
-            await self.connect_to_channel(guild, channel, text_channel_id=saved["text_channel_id"])
-        except Exception as exc:  # noqa: BLE001
-            LOGGER.warning("Could not rejoin %s in guild %s after a restart: %s", channel.id, guild.id, exc)
-            return
+        if reattach:
+            if voice_client.is_playing() or voice_client.is_paused():
+                voice_client.stop()  # the old cog's player, with nothing behind it any more; the saved place carries on
+            self.get_state(guild.id).text_channel_id = saved["text_channel_id"]
+        else:
+            try:
+                await self.connect_to_channel(guild, channel, text_channel_id=saved["text_channel_id"])
+            except Exception as exc:  # noqa: BLE001
+                LOGGER.warning("Could not rejoin %s in guild %s after a restart: %s", channel.id, guild.id, exc)
+                return
         state = self.get_state(guild.id)
         state.volume, state.loop_mode, state.autoplay = saved["volume"], saved["loop"], saved["autoplay"]
         if saved["session"]:

@@ -485,3 +485,19 @@ def test_one_room_per_member_and_a_room_in_use_is_never_deleted(storage) -> None
 
     asyncio.run(scenario())
     assert room_state(room) == {"locked": False, "hidden": False}
+
+
+def test_F_261_after_a_reload_the_open_connection_takes_the_saved_queue_back(storage, monkeypatch) -> None:
+    """Audit 5, F-261: a /reload leaves the bot in voice with no state behind it; the new cog picks the saved
+    queue back up in that channel without reconnecting, and stops the old cog's orphaned player first."""
+    import time as clock
+
+    from utils import music_resume
+
+    cog, guilds = _resume_world(storage, [1])
+    stopped = []
+    guilds[1].voice_client = NS(channel=guilds[1].voice_channels[0], is_connected=lambda: True, source=None,
+                                is_playing=lambda: True, is_paused=lambda: False, stop=lambda: stopped.append(1))
+    monkeypatch.setattr(music_resume, "unloaded_at", clock.time())
+    done = asyncio.run(cog.resume_sessions([_saved(1, session=STAYS)]))
+    assert done == [1] and cog.joined == [] and stopped == [1] and cog.guild_states[1].queue
