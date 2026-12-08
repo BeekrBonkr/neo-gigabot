@@ -2066,7 +2066,11 @@ class Automations(commands.Cog):
             if guild is None or not self._listening(guild, "tag_before"):
                 return False
             member = interaction.user if hasattr(interaction.user, "roles") else guild.get_member(interaction.user.id)
-            event = build_event("tag_before", guild, member=member, channel=interaction.channel, extra_values=hooks.tag_values(tag))
+            running = hooks.RUNNING.get()  # an automation ran /tag: one level deeper, as its other events (audit 5, F-253)
+            event = build_event("tag_before", guild, member=member, channel=interaction.channel, extra_values=hooks.tag_values(tag),
+                                by_bot=running is not None)
+            if running is not None:
+                event.depth = running + 1
             event.facts.update(hooks.tag_facts(tag))
             who = getattr(member, "display_name", None) or getattr(interaction.user, "name", "someone")
             event.summary = f"{who} used the tag {tag.get('name')}"

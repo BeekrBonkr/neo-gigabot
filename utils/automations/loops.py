@@ -36,6 +36,8 @@ def _sets_off(node: dict[str, Any]) -> tuple[str, str] | None:
         return "automation", str(options["automation"])
     if kind == "run_tag" and options.get("tag"):
         return "tag", str(options["tag"]).lower()
+    if kind == "run_command" and options.get("command") == "tag" and str((node.get("args") or {}).get("name") or ""):
+        return "tag", str(node["args"]["name"]).lower()  # /tag run by a block runs that tag too (audit 5, F-253)
     if kind == "fire_signal" and options.get("signal"):
         return "signal", str(options["signal"])
     return None

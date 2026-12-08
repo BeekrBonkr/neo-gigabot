@@ -556,3 +556,11 @@ def test_AUT_12_an_automation_cannot_unban_by_approving_ban_appeals(storage):
     results = world.fire(lambda: hooks.form_submitted(world.bot, world.guild, appeal, banned_id, response))
     assert results, "the automation did not run"
     assert unbanned == []  # automations never ban or unban (commands.is_ban_command)
+
+
+def test_F_253_the_loop_check_sees_a_tag_run_through_run_a_command():
+    """Audit 5, F-253: "Run a command /tag welcome" runs the tag welcome, as Run tag does."""
+    from utils.automations import loops
+
+    assert loops._sets_off({"type": "run_command", "options": {"command": "tag"}, "args": {"name": "Welcome"}}) == ("tag", "welcome")
+    assert loops._sets_off({"type": "run_command", "options": {"command": "ping"}, "args": {}}) is None
