@@ -593,7 +593,7 @@ def test_moderation_tab_lists_timeouts_and_lifts_them_for_admins_only(storage):
             member.muted = False
 
         member = SimpleNamespace(id=uid, display_name=f"m{uid}", display_avatar=None, muted=muted, timeout=timeout, mention=f"<@{uid}>",
-                                 timed_out_until=None, guild_permissions=SimpleNamespace(administrator=uid == 4))
+                                 timed_out_until=None, guild_permissions=SimpleNamespace(administrator=uid == 4), top_role=10 if uid == 4 else 1)
         member.is_timed_out = lambda: member.muted
         return member
 

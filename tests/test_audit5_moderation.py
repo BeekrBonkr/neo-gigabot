@@ -343,7 +343,6 @@ def test_warning_escalation_never_acts_on_someone_at_or_above_the_bot(server, mo
 
 # ---------------------------------------------------------------- the website's moderation actions
 
-@pytest.mark.xfail(strict=True, reason="MOD-4: on the website a moderator can clear their own warnings and a senior's, which /warnings clear and /warnings remove refuse (audit 2 F-93)")
 @pytest.mark.parametrize("target", ["own", "senior"])
 def test_MOD_4_the_website_keeps_the_rank_rules_of_warnings_clear(storage, target):
     from tests.test_automations_bridge import ADMIN, AUTH, GUILD, HELPER, world

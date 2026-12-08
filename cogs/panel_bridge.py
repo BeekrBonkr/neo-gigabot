@@ -2835,12 +2835,23 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             except case_store.CaseError as exc:
                 raise BridgeError(400, str(exc)) from exc
             return web.json_response({"ok": True, "detail": "Saved the note", "note_id": note_id})
+        def outranks(target: discord.Member) -> bool:
+            # the rank rule of /unmute and /warnings clear (audit 2 F-93), on the website too (audit 5, F-225)
+            if guild.owner_id == admin.id:
+                return True
+            if target.id == guild.owner_id:
+                return False
+            own_top = getattr(admin, "top_role", None)
+            return own_top is not None and own_top > target.top_role
+
         if action == "unmute":
             member = guild.get_member(target_id)
             if member is None:
                 raise BridgeError(404, "That member is no longer in the server.")
             if not member.is_timed_out():
                 return web.json_response({"ok": True, "detail": f"{member.display_name} isn't muted"})
+            if member.id != admin.id and not outranks(member):
+                raise BridgeError(403, "You can't unmute someone at or above your highest role.")
             try:
                 await member.timeout(None, reason=f"By {admin} ({admin.id}) from the web panel")
             except discord.Forbidden:
@@ -2850,6 +2861,11 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             await mod_log("mute", "🔊 Member Unmuted", member)
             detail = f"Unmuted {member.display_name}"
         elif action == "clear_warnings":
+            if target_id == admin.id and guild.owner_id != admin.id:
+                raise BridgeError(403, "You can't clear your own warnings.")
+            senior = guild.get_member(target_id)
+            if senior is not None and not outranks(senior):
+                raise BridgeError(403, "You can't clear the warnings of someone at or above your highest role.")
             removed = warning_store.clear_warnings(self.storage, guild.id, target_id)
             if removed:
                 await mod_log("warn", "🧹 Warnings Cleared", guild.get_member(target_id) or self.bot.get_user(target_id))
