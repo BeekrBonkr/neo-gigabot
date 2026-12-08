@@ -161,7 +161,6 @@ def test_a_removed_servers_records_go_after_thirty_days(storage):
         assert table in departures.SETTINGS_DB_TABLES, table
 
 
-@pytest.mark.xfail(strict=True, reason="UXR-16: the 30-day sweep skips server data the range added: the vote channel, voting options, the custom avatar and banner, timed roles and the limit boost")
 def test_UXR_16_the_departure_sweep_covers_the_tables_added_since():
     swept = set(departures.SETTINGS_DB_TABLES)
     for table in ("vote_channels", "vote_guild_options", "vote_profiles", "plus_notices", "automation_timed_roles", "guild_limit_boosts"):

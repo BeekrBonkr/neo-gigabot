@@ -3,14 +3,18 @@
 When the bot leaves (or is kicked from) a server, the time is noted. If it is
 not added back within GRACE_DAYS, an hourly sweep deletes everything stored for
 that server: settings, cases, warnings, tags, automations, schedules, stickies,
-starboard, suggestions, appeals, role menus, logs, sticky roles and the scam
-flags it reported. Adding the bot back clears the note.
+starboard, suggestions, appeals, role menus, logs, sticky roles, the scam
+flags it reported, its voting options, vote channels, custom bot look (and its
+picture files), gift-month runs, Plus notices, limit boosts, feature usage counts, timed roles and onboarding notes. Adding
+the bot back clears the note.
 
 A server the bot left because of a ban keeps its data with no note while the
 ban stands; lifting the ban starts its grace period (ban_lifted).
 
-Kept on purpose: personal playlists (they belong to users, not servers) and
-garden data. A server's forms have their own sweep with the same grace period
+Kept on purpose: personal playlists (they belong to users, not servers),
+garden data, votes, gifts and purchases (until deleted on request), and the
+records of supporter and voter roles the bot gave (it needs them to take the
+roles back). A server's forms have their own sweep with the same grace period
 (utils/forms.py delete_departed).
 """
 
@@ -59,6 +63,17 @@ SETTINGS_DB_TABLES = (
     "sticky_roles",
     "honeypot_state",
     "temp_voice_channels",
+    # added in audit 5 (F-249): tables from late November on that hold one server's data
+    "automation_timed_roles",
+    "vote_channels",
+    "vote_guild_options",
+    "vote_profiles",
+    "vote_gift_runs",
+    "plus_notices",
+    "guild_limit_boosts",
+    "usage_counts",
+    "onboarding_sent",
+    "activity_log_caps",
 )
 # In scam.db: what this server's rules flagged and reported.
 SCAM_DB_TABLES = ("scam_flags", "scam_alerts", "scam_post_guilds")
@@ -168,6 +183,15 @@ def delete_guild_data(storage_path: Path, guild_id: int) -> dict[str, int]:
                         removed[table] = count
     finally:
         scam.close()
+    for kind in ("avatar", "banner"):  # the custom bot look's picture files (F-249)
+        picture = Path(storage_path) / "vote_profiles" / f"{guild_id}_{kind}.img"
+        try:
+            picture.unlink()
+            removed[f"vote_profiles/{kind}"] = 1
+        except FileNotFoundError:
+            pass
+        except OSError:
+            LOGGER.warning("Could not delete %s", picture, exc_info=True)
     _forget_cached(storage_path, guild_id)
     return removed
 
