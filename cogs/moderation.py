@@ -639,7 +639,7 @@ class Moderation(commands.Cog):
             return
 
         try:
-            await interaction.guild.unban(user, reason=reason)
+            await interaction.guild.unban(user, reason=f"By {interaction.user} ({interaction.user.id}): {reason or 'No reason provided.'}")  # as /ban (audit 5, F-231)
         except discord.NotFound:
             await self.bot.embeds.error_interaction(interaction, "Not Banned", f"{user} isn't banned here.", ephemeral=True)
             return

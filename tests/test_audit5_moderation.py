@@ -303,7 +303,6 @@ def test_MOD_3_banning_an_id_does_not_dm_someone_who_was_never_in_the_server(ser
     assert stranger.dms == []
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-10: /unban passes only the typed reason (or nothing) to the audit log, so it doesn't say which moderator lifted the ban")
 def test_MOD_10_unban_names_the_moderator_in_the_audit_log(server):
     asyncio.run(Moderation.unban.callback(server.cog, make_interaction(server.guild, server.junior), "55"))
     assert str(server.junior.id) in str(server.guild.unbanned[0][1])
