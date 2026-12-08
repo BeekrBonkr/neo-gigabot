@@ -1,4 +1,4 @@
-discord.py>=2.4.0
+discord.py>=2.7,<2.8  # utils/discord_patches.py reads its private rate limit fields (audit 5, F-268)
 # Voice for the music cog (join/play/etc.): PyNaCl and davey (Discord's voice
 # encryption) are what discord.py's [voice] extra installs. Listed here instead of
 # the extra because discord.py up to 2.7.1 caps it at PyNaCl<1.6, and 1.5.0 bundles

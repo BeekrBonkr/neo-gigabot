@@ -23,17 +23,38 @@ from __future__ import annotations
 
 import logging
 
+import discord
 from discord import http
 from discord.errors import RateLimited
 
 LOGGER = logging.getLogger(__name__)
 _applied = False
 
+# What the patch reads and calls on discord.py's Ratelimit. They are private, and Ratelimit uses
+# __slots__: a renamed field would make every Discord request fail while the bot looks healthy,
+# so a discord.py without all of them is left unpatched, with an error for the owner (audit 5, F-268).
+NEEDED_FIELDS = ("remaining", "expires", "_last_request", "_max_ratelimit_timeout", "_loop", "_pending_requests")
+NEEDED_METHODS = ("acquire", "_refresh", "_wake", "is_expired", "reset")
+TESTED_VERSIONS = ("2.7.",)
+
+
+def fits(ratelimit: type | None = None) -> bool:
+    """Whether this discord.py's Ratelimit has everything the patch uses."""
+    ratelimit = ratelimit or http.Ratelimit
+    slots = set(getattr(ratelimit, "__slots__", ()))
+    return all(name in slots for name in NEEDED_FIELDS) and all(callable(getattr(ratelimit, name, None)) for name in NEEDED_METHODS)
+
 
 def apply() -> None:
     global _applied
     if _applied:
         return
+    if not fits():
+        LOGGER.error("discord.py %s changed the rate limit internals the bot patches; it runs without the long-bucket fix",
+                     discord.__version__)
+        return
+    if not discord.__version__.startswith(TESTED_VERSIONS):
+        LOGGER.warning("The rate limit patch was written for discord.py 2.7; this is %s", discord.__version__)
     original = http.Ratelimit.acquire
 
     async def acquire(self) -> None:
