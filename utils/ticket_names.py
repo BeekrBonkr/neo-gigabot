@@ -138,6 +138,15 @@ class Renamer:
                 await channel.edit(name=wanted, reason="Ticket status")
             except discord.NotFound:
                 return
+            except discord.RateLimited as exc:
+                # Discord's own count (a rename before a restart, by hand, by an automation): not an
+                # HTTPException, so it is waited out here and tried again (audit 5, F-243)
+                stamps = self.renames.get(channel_id)
+                if stamps:
+                    stamps.pop()  # refused, so it didn't count
+                log.info("Ticket channel %s can be renamed again in %.0fs", channel_id, exc.retry_after)
+                await self.sleep(float(exc.retry_after) + 1.0)
+                continue
             except discord.HTTPException as exc:
                 log.info("Could not rename ticket channel %s: %s", channel_id, exc)
                 return

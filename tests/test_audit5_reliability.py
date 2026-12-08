@@ -137,8 +137,6 @@ def test_forgetting_a_ticket_cancels_a_rename_that_is_waiting_for_a_slot():
     assert task.cancelled() and not renamer.tasks and not renamer.channels and not renamer.renames
 
 
-@pytest.mark.xfail(strict=True, reason="REL-1: discord.RateLimited is not an HTTPException, so a rename Discord refuses for ten minutes "
-                                       "(after a restart, or when someone else renamed the channel) kills the task and the name stays wrong")
 def test_REL_1_a_rename_discord_refuses_for_ten_minutes_is_tried_again():
     async def run():
         clock = Clock()
