@@ -29,9 +29,11 @@ def storage(tmp_path: Path) -> Path:
     storage_path = tmp_path / "storage"
     storage_path.mkdir()
     tiers._storage = None
+    tiers.member_guilds = None
     tiers.forget()
     yield storage_path
     tiers._storage = None
+    tiers.member_guilds = None
     tiers.forget()
     clear_settings_caches()
     clear_reaction_role_cache()

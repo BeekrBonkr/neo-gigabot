@@ -96,12 +96,18 @@ class BoostError(ValueError):
 _storage: Path | None = None
 _tier_cache: dict[int, tuple[float, str, float]] = {}
 
-# Member perks from their own votes (phase 2d): playlists only, for now.
+# Member perks (phase 2d): playlists only, for now. A member gets the best of their own
+# votes and the best tier of any server they share with the bot (owner's choice A,
+# 2026-12-08), the numbers /premium shows for each tier.
 MEMBER_TIERS: dict[str, dict[str, int]] = {
     "free": {"playlists": FREE["playlists"], "songs": FREE["songs"]},
     "plus": {"playlists": 25, "songs": 250},
     "pro": {"playlists": 50, "songs": 500},
+    "ultimate": {"playlists": 100, "songs": 1000},
 }
+
+# Set by the bot at startup: the ids of the servers a member shares with it.
+member_guilds: Any = None
 
 
 def tier(guild_id: int | None = None) -> str:
@@ -150,16 +156,34 @@ def _standing(gid: int) -> tuple[str, float]:
     return found, extra
 
 
-def member_limit(key: str, user_id: int | None) -> int:
-    """A per-member limit (playlists, songs), raised by the member's own votes."""
+def member_standing(user_id: int | None) -> dict[str, Any]:
+    """Where a member's playlist limits come from: their own votes, or the best
+    tier of a server they share with the bot, whichever is higher.
+    {"tier", "source": "free" | "votes" | "server", "guild_id"}"""
+    best: dict[str, Any] = {"tier": "free", "source": "free", "guild_id": None}
     if user_id is None or _storage is None:
-        return MEMBER_TIERS["free"][key]
+        return best
     from utils import votes
     try:
-        level = votes.member_tier(_storage, int(user_id))
+        own = votes.member_tier(_storage, int(user_id))
     except Exception:  # noqa: BLE001
-        level = "free"
-    return MEMBER_TIERS[level][key]
+        own = "free"
+    if own != "free":
+        best = {"tier": own, "source": "votes", "guild_id": None}
+    try:
+        guild_ids = list(member_guilds(int(user_id))) if member_guilds else []
+    except Exception:  # noqa: BLE001 - votes still count
+        guild_ids = []
+    for gid in guild_ids:
+        level = tier(gid)
+        if TIER_ORDER.index(level) > TIER_ORDER.index(best["tier"]):
+            best = {"tier": level, "source": "server", "guild_id": int(gid)}
+    return best
+
+
+def member_limit(key: str, user_id: int | None) -> int:
+    """A per-member limit (playlists, songs): see member_standing."""
+    return MEMBER_TIERS[member_standing(user_id)["tier"]][key]
 
 
 def forget(guild_id: int | None = None) -> None:

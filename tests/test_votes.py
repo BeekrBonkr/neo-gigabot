@@ -272,7 +272,7 @@ def test_member_playlists_grow_with_their_own_votes(storage):
     assert tiers.member_limit("playlists", int(USER)) == 25 and tiers.member_limit("songs", int(USER)) == 250
     _day_votes(storage, None, range(5, 31), now)
     assert tiers.member_limit("songs", int(USER)) == 500
-    assert "raise it to 25" in playlists.vote_hint("playlists", 10) and playlists.vote_hint("playlists", 25) == ""
+    assert "raise it to 25" in playlists.vote_hint("playlists", 10) and "Pro or Ultimate" in playlists.vote_hint("playlists", 25) and playlists.vote_hint("playlists", 100) == ""
 
 
 def test_perks_unlock_with_the_streak(storage):

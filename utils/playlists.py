@@ -11,14 +11,17 @@ from utils.db import connect, load_json, write_transaction
 
 MAX_PLAYLISTS_PER_USER = tiers.FREE["playlists"]
 MAX_SONGS_PER_PLAYLIST = tiers.FREE["songs"]
-MAX_SONGS_EVER = max(level["songs"] for level in tiers.MEMBER_TIERS.values())  # the most any member's votes can give
+MAX_SONGS_EVER = max(level["songs"] for level in tiers.MEMBER_TIERS.values())  # the most any member can have (an Ultimate server)
 
 
 def vote_hint(key: str, most: int) -> str:
     """What voting would give, under a member's playlist limit (phase 2e)."""
-    if most >= tiers.MEMBER_TIERS["plus"][key]:
+    if most >= tiers.MEMBER_TIERS["ultimate"][key]:
         return ""
-    return f" Vote for the bot on 5 days in a week to raise it to {tiers.MEMBER_TIERS['plus'][key]}: see `/vote`."
+    if most >= tiers.MEMBER_TIERS["plus"][key]:
+        return " Being in a server with Pro or Ultimate raises it further: see `/premium`."
+    return (f" Vote for the bot on 5 days in a week, or be in a server with Plus or higher, to raise it to "
+            f"{tiers.MEMBER_TIERS['plus'][key]}: see `/vote`.")
 MAX_SONGS_ADDED_PER_CALL = 10
 MAX_NAME_LENGTH = 20
 MAX_DESCRIPTION_LENGTH = 200

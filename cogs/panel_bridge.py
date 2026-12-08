@@ -2124,8 +2124,17 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
                     "playlists": tiers.member_limit("playlists", user_id), "songs": tiers.member_limit("songs", user_id),
                     "name": playlist_store.MAX_NAME_LENGTH, "description": playlist_store.MAX_DESCRIPTION_LENGTH,
                 },
+                "standing": self._member_standing_view(user_id),
             }
         )
+
+    def _member_standing_view(self, user_id: int) -> dict[str, Any]:
+        """Where the member's playlist limits come from, for the playlists page."""
+        found = tiers.member_standing(user_id)
+        guild = self.bot.get_guild(found["guild_id"]) if found.get("guild_id") else None
+        return {**found, "guild_id": str(found["guild_id"]) if found.get("guild_id") else None,
+                "tier_name": tiers.TIER_NAMES.get(found["tier"], found["tier"].title()),
+                "guild_name": guild.name if guild else None, "tiers": tiers.MEMBER_TIERS}
 
     def _shared_guilds(self, viewer_id: int) -> list[discord.Guild]:
         """Servers this user is in that let their members find each other's

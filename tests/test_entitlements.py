@@ -164,3 +164,19 @@ def test_discords_subscription_says_when_it_was_canceled_and_when_it_renews():
     switch = entitlements.from_subscription({"id": "56", "sku_ids": [PLUS], "renewal_sku_ids": [PRO], "status": 0})
     assert switch["renewal_tier"] == "pro"
     assert entitlements.status({"kind": 4}, now, sub)["state"] == "test"
+
+
+def test_a_members_playlists_follow_the_best_server_they_are_in(storage):
+    tiers.load(storage)
+    tiers.member_guilds = lambda user_id: [GUILD, 5]
+    assert tiers.member_standing(42)["source"] == "free" and tiers.member_limit("playlists", 42) == 10
+    entitlements.record(storage, _ent(1, PRO, guild=5))
+    tiers.forget()
+    found = tiers.member_standing(42)
+    assert found == {"tier": "pro", "source": "server", "guild_id": 5}
+    assert tiers.member_limit("playlists", 42) == 50 and tiers.member_limit("songs", 42) == 500
+    entitlements.record(storage, _ent(2, ULTIMATE))
+    tiers.forget()
+    assert tiers.member_limit("playlists", 42) == 100 and tiers.member_limit("songs", 42) == 1000
+    tiers.member_guilds = lambda user_id: []  # left those servers: back to their own votes
+    assert tiers.member_limit("playlists", 42) == 10

@@ -151,6 +151,8 @@ class GigaBot(commands.Bot):
         self.http_session = aiohttp.ClientSession(headers={"User-Agent": "neo-gigabot/1.0"})
         ensure_storage_layout(self.storage_path)
         tiers.load(self.storage_path)  # owner boosts of per-server limits
+        # a member's playlists follow the best tier of the servers they share with the bot (owner, 2026-12-08)
+        tiers.member_guilds = lambda user_id: [g.id for g in self.guilds if g.get_member(user_id) is not None]
         for extension in COGS:
             await self.load_extension(extension)
             self.logger.info("Loaded extension: %s", extension)
