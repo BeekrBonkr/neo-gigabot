@@ -283,7 +283,6 @@ def test_a_due_tempban_is_lifted_once_and_one_for_a_server_the_bot_left_is_dropp
     assert [u for u, _ in server.guild.unbanned] == [55] and due_tempbans(server.storage) == []
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-2: /ban on someone who is temp-banned leaves the scheduled unban in place, so the permanent ban ends when the temp ban would have")
 def test_MOD_2_a_permanent_ban_after_a_tempban_is_not_lifted_by_the_old_schedule(server):
     gone = outsider()
     asyncio.run(Moderation.tempban.callback(server.cog, make_interaction(server.guild, server.junior), gone, "1d"))

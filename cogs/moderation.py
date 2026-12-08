@@ -534,6 +534,8 @@ class Moderation(commands.Cog):
             text = "I don't have permission to ban that member." if isinstance(error, discord.Forbidden) else "Discord refused the ban. Try again in a moment."
             await self.bot.embeds.error_interaction(interaction, "Ban Failed", text, ephemeral=True)
             return
+        # a permanent ban replaces a temp ban: its scheduled unban must not lift this one (audit 5, F-200)
+        remove_tempban(self.bot.storage_path, interaction.guild.id, user.id)
 
         await self.bot.embeds.success_interaction(interaction, "Member Banned", f"{user.mention} has been banned.\nReason: {reason or 'No reason provided.'}", ephemeral=True)
         await self._log_mod_action(
@@ -1322,6 +1324,15 @@ class Moderation(commands.Cog):
         roles, kick/ban, ...). Sticky roles must not hand these back on rejoin:
         a mod demoted by kick would regain their mod role just by rejoining."""
         return (role.permissions.value & discord.Permissions.elevated().value) != 0
+
+    @commands.Cog.listener()
+    async def on_member_unban(self, guild: discord.Guild, user: discord.User) -> None:
+        """An unban by any means (Discord's own menus too) ends a temp ban's
+        schedule, so a later ban isn't lifted by it (audit 5, F-200)."""
+        try:
+            remove_tempban(self.bot.storage_path, guild.id, user.id)
+        except Exception:  # noqa: BLE001 - a database hiccup here must not break the event
+            LOGGER.exception("Could not drop the temp ban of %s in %s", user.id, guild.id)
 
     @commands.Cog.listener()
     async def on_member_join(self, member: discord.Member) -> None:
