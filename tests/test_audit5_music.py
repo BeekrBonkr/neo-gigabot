@@ -424,11 +424,14 @@ def test_MUS_8_a_refused_hand_over_tells_the_owner_instead_of_raising(storage) -
     assert room_store.get(storage, room.id)["owner_id"] == 5
 
 
-@pytest.mark.xfail(strict=True, reason="MUS-9: under a hub closed to @everyone the room reads as locked from the start, so Lock only 'unlocks' and never closes it")
 def test_MUS_9_lock_closes_a_room_made_under_a_restricted_hub(storage) -> None:
     cog, hub, member, state, channels, created, deleted = _world(storage)
     guild = cog.bot.get_guild(1)
-    verified = object()
+    class _Role(discord.Role):  # a real discord.Role for the isinstance check, with only an id
+        def __init__(self, role_id):
+            self.id = role_id
+
+    verified = _Role(77)
     hub.overwrites = {guild.default_role: discord.PermissionOverwrite(connect=False), verified: discord.PermissionOverwrite(connect=True)}
     robin = member(5)
     asyncio.run(cog.on_voice_state_update(robin, state(None), state(hub)))

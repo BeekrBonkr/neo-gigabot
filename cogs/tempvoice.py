@@ -42,8 +42,11 @@ def _role_targets(channel: discord.VoiceChannel) -> list[Any]:
 
 
 def room_state(channel: discord.VoiceChannel) -> dict[str, bool]:
-    everyone = channel.overwrites_for(channel.guild.default_role)
-    return {"locked": everyone.connect is False, "hidden": everyone.view_channel is False}
+    """Locked or hidden when every role the room has (and @everyone) is closed, not only @everyone:
+    a room made under a hub open to one role only isn't locked yet (audit 5, UX-103)."""
+    roles = _role_targets(channel)
+    return {"locked": all(channel.overwrites_for(role).connect is False for role in roles),
+            "hidden": all(channel.overwrites_for(role).view_channel is False for role in roles)}
 
 
 def room_embed(channel: discord.VoiceChannel, owner_id: int, grace: int) -> discord.Embed:
@@ -368,7 +371,7 @@ class TempVoice(commands.Cog):
         try:
             if action in ("lock", "hide"):
                 key = "connect" if action == "lock" else "view_channel"
-                closing = getattr(channel.overwrites_for(guild.default_role), key) is not False
+                closing = not room_state(channel)["locked" if action == "lock" else "hidden"]  # as the info message reads it (UX-103)
                 hub = guild.get_channel(self._hub_id(guild.id) or 0)
                 overwrites = dict(channel.overwrites)
                 for role in _role_targets(channel):
