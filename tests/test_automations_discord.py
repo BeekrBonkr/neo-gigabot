@@ -284,6 +284,7 @@ def test_other_features_start_automations_through_hooks(storage):
     from utils.automations import hooks
 
     bot, guild, channel, mod, sam, low, high = setup_server(storage)
+    update_guild_settings(storage, guild.id, {"access_forms_view": "manage_guild"})  # form events read responses (F-197)
     cog = Automations(bot)
     sent = []
     bot.dispatch = lambda name, *args, **kwargs: sent.append((name, args, kwargs))

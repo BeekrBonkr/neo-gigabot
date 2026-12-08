@@ -172,7 +172,7 @@ class AutomationRoutes:
                         rule = model.validate_rule(rule)
                     except model.RuleError as exc:
                         raise self.Error(400, f"{socket['label']}: {exc}", field=f"{spot}|{exc.where or ''}") from None
-                    problems = access.editor_problems(guild, member, rule)
+                    problems = access.editor_problems(guild, member, rule, self.storage)
                     if problems:
                         raise self.Error(403, f"{socket['label']}: {problems[0]}")
                     unconfirmed = [warning for warning in model.dangers(rule) if not body.get("confirmed")]
@@ -377,7 +377,7 @@ class AutomationRoutes:
             raise self.Error(400, "A module's spot is changed in that module's editor, not here.")
         if action == "save":
             rule = self._rule_or_error(body.get("rule"))
-            problems = access.editor_problems(guild, member, rule)
+            problems = access.editor_problems(guild, member, rule, self.storage)
             if problems:
                 raise self.Error(403, problems[0])
             looping = loops.problems(store.list_for_guild(self.storage, guild.id), automation_id, rule)
@@ -436,7 +436,7 @@ class AutomationRoutes:
                 event.facts["content"] = sample
                 event.values["message.content"] = sample
             result = await Engine(self.storage, DiscordExecutor(self.bot)).run(automation, event, dry=True, skip_conditions=bool(body.get("skip_conditions")))
-            problems = access.editor_problems(guild, member, rule)
+            problems = access.editor_problems(guild, member, rule, self.storage)
             return web.json_response({"ok": True, "result": result, "problems": problems,
                                       "warnings": access.bot_warnings(guild, rule) + model.private_reply_notes(rule),
                                       "dangers": model.dangers(rule), "summary": model.summary(rule, self._names(guild))})
@@ -456,7 +456,7 @@ class AutomationRoutes:
             turn_on = bool(body.get("enabled", not entry["active"]))
             if turn_on:
                 # whoever switches it on must be able to do its steps themselves too (audit F-85)
-                problem = access.runtime_problem(self.storage, guild, entry) or next(iter(access.editor_problems(guild, member, entry["rule"])), None)
+                problem = access.runtime_problem(self.storage, guild, entry) or next(iter(access.editor_problems(guild, member, entry["rule"], self.storage)), None)
                 if problem:
                     raise self.Error(409, problem)
             try:
@@ -475,7 +475,7 @@ class AutomationRoutes:
             from utils.automations.engine import StepError
 
             try:
-                await post_button(entry, guild, channel, member)
+                await post_button(entry, guild, channel, member, self.storage)
             except StepError as exc:
                 raise self.Error(409, str(exc)) from None
             return web.json_response({"ok": True, "detail": f"Posted the button for {entry['name']} in #{channel.name}"})

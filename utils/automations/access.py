@@ -87,8 +87,42 @@ def _this(rule: Any) -> str:
     return "the module's nodes" if builtins.customizes(rule) else "this automation"
 
 
-def editor_problems(guild: Any, member: Any, rule: dict[str, Any]) -> list[str]:
-    """What this person may not have the rule do, as sentences."""
+# Form blocks and events follow the website's Forms area (audit 5, F-197):
+# reading responses needs Forms view, changing forms or deciding needs manage.
+FORMS_VIEW_TRIGGERS = ("form_submitted", "form_decided", "form_ticket", "form_before")
+FORMS_VIEW_STEPS = ("post_answers",)
+FORMS_MANAGE_STEPS = ("decide_response", "set_form_open", "post_form_button")
+
+
+def forms_level_needed(rule: dict[str, Any]) -> str | None:
+    """"manage", "view" or None: the Forms access the rule's form parts need."""
+    types = {step["type"] for step in model.blocks(rule)}
+    if types & set(FORMS_MANAGE_STEPS):
+        return site_access.MANAGE
+    if types & set(FORMS_VIEW_STEPS) or rule.get("trigger", {}).get("type") in FORMS_VIEW_TRIGGERS or "{answer." in str(rule):
+        return site_access.VIEW
+    return None
+
+
+def forms_problems(storage_path: Any, guild: Any, member: Any, rule: dict[str, Any]) -> list[str]:
+    level = forms_level_needed(rule)
+    if level is None:
+        return []
+    try:
+        settings = get_guild_settings(storage_path, guild.id) if storage_path is not None else {}
+    except Exception:  # noqa: BLE001 - unreadable settings: the default (Administrator) applies
+        settings = {}
+    forms = site_access.access_for(member.guild_permissions, settings, is_owner=guild.owner_id == member.id)["forms"]
+    if forms.get(level):
+        return []
+    what = "change forms or decide responses" if level == site_access.MANAGE else "read form responses"
+    return [f"You need the website's Forms access ({'managing' if level == site_access.MANAGE else 'viewing'}) to have {_this(rule)} {what}."]
+
+
+def editor_problems(guild: Any, member: Any, rule: dict[str, Any], storage_path: Any = None) -> list[str]:
+    """What this person may not have the rule do, as sentences. `storage_path`
+    finds the server's website access settings; without it the default
+    (Administrator) applies."""
     problems = []
     is_owner = guild.owner_id == member.id
     permissions = member.guild_permissions
@@ -97,6 +131,7 @@ def editor_problems(guild: Any, member: Any, rule: dict[str, Any]) -> list[str]:
         missing = sorted(p for p in editor_needs if not getattr(permissions, p, False))
         if missing:
             problems.append("You need " + ", ".join(label(p) for p in missing) + f" for the blocks of {_this(rule)}.")
+        problems += forms_problems(storage_path, guild, member, rule)
         problems += channel_problems(guild, member, rule)
     me = guild.me
     for role_id in sorted(model.role_ids(rule)):
@@ -154,12 +189,12 @@ def elevated_problems(guild: Any, rule: dict[str, Any]) -> list[str]:
     return problems
 
 
-def call_problems(guild: Any, caller_editor: Any, target_rule: dict[str, Any], event_type: str) -> list[str]:
+def call_problems(guild: Any, caller_editor: Any, target_rule: dict[str, Any], event_type: str, storage_path: Any = None) -> list[str]:
     """Why "Call automation" may not run another automation: whoever saved the
     caller must be allowed to save what it calls, judged by the event that
     started the chain, not the called automation's own trigger (audit 3 F-113)."""
     rule = {**target_rule, "trigger": {**target_rule.get("trigger", {}), "type": event_type}}
-    return editor_problems(guild, caller_editor, rule)
+    return editor_problems(guild, caller_editor, rule, storage_path)
 
 
 def _find_channel(guild: Any, raw: Any) -> Any:
@@ -284,7 +319,7 @@ def runtime_problem(storage_path, guild: Any, automation: dict[str, Any]) -> str
         if module:
             return f"{editor.display_name}, who last published it, can no longer change modules. Publish the module's nodes again to take it over."
         return f"{editor.display_name}, who last saved it, can no longer build automations. Save it again to take it over."
-    problems = editor_problems(guild, editor, automation["rule"])
+    problems = editor_problems(guild, editor, automation["rule"], storage_path)
     if problems:
         return f"{editor.display_name}, who last saved it, can't do this any more: {problems[0]}"
     return None

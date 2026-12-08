@@ -399,8 +399,6 @@ FORM_RULES = {
 }
 
 
-@pytest.mark.xfail(strict=True, reason="EDT-11: someone with Manage Server but without the website's Forms access (Administrator by default) "
-                                       "can publish automations that post every response's answers, approve responses and open or close forms")
 @pytest.mark.parametrize("what", sorted(FORM_RULES))
 def test_EDT_11_form_blocks_need_the_forms_access_the_website_asks_for(storage, what):
     from utils import site_access

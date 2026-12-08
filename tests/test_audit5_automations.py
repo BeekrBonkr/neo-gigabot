@@ -530,7 +530,8 @@ def test_AUT_12_an_automation_cannot_unban_by_approving_ban_appeals(storage):
     from utils.settings import update_guild_settings
 
     world = World(storage)
-    update_guild_settings(storage, world.guild.id, {"forms_enabled": True, "appeals_enabled": True})
+    update_guild_settings(storage, world.guild.id, {"forms_enabled": True, "appeals_enabled": True,
+                                                    "access_forms_manage": "manage_guild"})  # Forms access, which F-197 asks for
     builder = builder_in(world, discord.Permissions(manage_guild=True))  # no Ban Members
     assert not builder.guild_permissions.ban_members
     unbanned = []
@@ -549,7 +550,7 @@ def test_AUT_12_an_automation_cannot_unban_by_approving_ban_appeals(storage):
     service = FormsService(world.bot)
     appeal = service.appeal_form(world.guild.id)
     rule = model.validate_rule(rule_of({"id": "d", "type": "decide_response", "options": {"decision": "approve"}}, trigger="form_submitted"))
-    assert access.editor_problems(world.guild, builder, rule) == []  # Manage Server is all it asks for
+    assert access.editor_problems(world.guild, builder, rule, storage) == []  # Manage Server and Forms access
     store.save(storage, world.guild.id, "Auto approve", rule, builder.id)
     banned_id = 555
     answers = {question["id"]: "I am sorry" for question in forms.questions(appeal["items"])}

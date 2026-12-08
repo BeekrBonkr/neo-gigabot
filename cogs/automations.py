@@ -260,7 +260,7 @@ def button_message(automation: dict[str, Any], guild: Any) -> tuple[str | None, 
     return text[:2000] or None, view
 
 
-async def post_button(automation: dict[str, Any], guild: Any, channel: Any, editor: Any = None) -> Any:
+async def post_button(automation: dict[str, Any], guild: Any, channel: Any, editor: Any = None, storage_path: Any = None) -> Any:
     """Post the button in `channel`. `editor` (whoever asked) has to be able
     to post there themselves (audit F-74)."""
     if editor is not None and guild.owner_id != editor.id and not editor.guild_permissions.administrator:
@@ -269,7 +269,7 @@ async def post_button(automation: dict[str, Any], guild: Any, channel: Any, edit
             raise StepError(f"You need {', '.join(missing)} in #{channel.name} to post the button there.")
         # Anyone may press it, and it runs with the publisher's rights, so whoever
         # posts it must be able to do what it does themselves (audit F-85, audit 3 F-117).
-        problems = access.editor_problems(guild, editor, automation["rule"])
+        problems = access.editor_problems(guild, editor, automation["rule"], storage_path)
         if problems:
             raise StepError(f"You can't post this button: {problems[0]}")
     permissions = channel.permissions_for(guild.me) if guild.me else discord.Permissions.none()
@@ -446,7 +446,7 @@ class DiscordExecutor:
         node = {"id": "w", "type": step["type"], "options": step["options"], **({"args": step["args"]} if "args" in step else {})}
         rule = {"v": 2, "trigger": automation["rule"].get("trigger", {}), "nodes": [node],
                 "links": [{"from": "trigger", "port": "next", "to": "w", "toPort": "in"}]}
-        problems = access.editor_problems(guild, editor, rule)
+        problems = access.editor_problems(guild, editor, rule, self.bot.storage_path)
         return f"Not done: {problems[0]}" if problems else None
 
     def call_problem(self, caller: dict[str, Any], target: dict[str, Any], event: Event) -> str | None:
@@ -457,7 +457,7 @@ class DiscordExecutor:
         editor = guild.get_member(int(caller["updated_by"])) if guild else None
         if guild is None or editor is None:
             return "the person who last saved it is no longer in the server."
-        problems = access.call_problems(guild, editor, target["rule"], event.type)
+        problems = access.call_problems(guild, editor, target["rule"], event.type, self.bot.storage_path)
         return problems[0] if problems else None
 
     def info(self, kind: str, value: Any, event: Event) -> dict[str, Any]:
@@ -2125,7 +2125,7 @@ class Automations(commands.Cog):
             asks = ", ".join(f"`{a['slot']}` ({a['label'].lower()})" for a in found["ask"] if not a.get("optional"))
             await self.bot.embeds.error_interaction(interaction, "Something's Missing", f"{exc}\nThis template needs: {asks or 'nothing'}.", ephemeral=True)
             return
-        problems = access.editor_problems(guild, member, rule)
+        problems = access.editor_problems(guild, member, rule, self.bot.storage_path)
         if problems:
             await self.bot.embeds.error_interaction(interaction, "Not Allowed", problems[0], ephemeral=True)
             return
@@ -2163,7 +2163,7 @@ class Automations(commands.Cog):
             await self.bot.embeds.error_interaction(interaction, "Not a Button", "That automation doesn't start with \"When a button is pressed\".", ephemeral=True)
             return
         try:
-            await post_button(entry, interaction.guild, channel, interaction.user)
+            await post_button(entry, interaction.guild, channel, interaction.user, self.bot.storage_path)
         except StepError as exc:
             await self.bot.embeds.error_interaction(interaction, "Not Posted", str(exc), ephemeral=True)
             return
@@ -2182,7 +2182,7 @@ class Automations(commands.Cog):
         if turn_on:
             # Whoever switches it on must be able to do its steps themselves too (audit F-85).
             problem = access.runtime_problem(self.bot.storage_path, interaction.guild, entry) or next(
-                iter(access.editor_problems(interaction.guild, interaction.user, entry["rule"])), None)
+                iter(access.editor_problems(interaction.guild, interaction.user, entry["rule"], self.bot.storage_path)), None)
             if problem:
                 await self.bot.embeds.error_interaction(interaction, "Can't Switch On", problem, ephemeral=True)
                 return
@@ -2235,7 +2235,7 @@ class Automations(commands.Cog):
             # Running it for real needs the invoker's own permissions for its steps too (audit F-85),
             # and only what was published runs for real; a draft can still be tried as a dry run (audit 3 F-129).
             problem = store.unfinished(entry) or access.runtime_problem(self.bot.storage_path, interaction.guild, entry) or next(
-                iter(access.editor_problems(interaction.guild, interaction.user, entry["rule"])), None)
+                iter(access.editor_problems(interaction.guild, interaction.user, entry["rule"], self.bot.storage_path)), None)
             if problem:
                 await self.bot.embeds.error_interaction(interaction, "Can't Run", problem, ephemeral=True)
                 return
