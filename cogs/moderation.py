@@ -14,6 +14,7 @@ from utils.automations import hooks
 from utils.cases import add_case, count_cases
 from utils.website import site_link
 from utils.durations import format_duration, parse_duration
+from utils.automations import command_runner
 from utils.tempbans import add_tempban, due_tempbans, remove_tempban
 from utils.settings import (
     dm_on_mod_action_enabled,
@@ -271,6 +272,8 @@ class Moderation(commands.Cog):
         guild; pass no guild_id for DMs that aren't moderation notices."""
         if guild_id is not None and not dm_on_mod_action_enabled(self.bot.storage_path, guild_id):
             return False
+        if guild_id is not None and not command_runner.dm_allowed(guild_id):
+            return False  # run by an automation over its DM caps (audit 5, F-214)
         try:
             await user.send(embed=embed)
         except (discord.Forbidden, discord.HTTPException):

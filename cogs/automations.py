@@ -335,6 +335,15 @@ class DiscordExecutor:
         if over == "bot":
             raise StepError("Skipped: the bot is sending a lot of DMs right now. Try again in a minute.")
 
+    def _dm_allowed(self, guild_id: int) -> bool:
+        """Like _dm_or_stop for a DM that is a side effect (a command's own notice or
+        reply): False instead of raising, so the command still does the rest (audit 5, F-214)."""
+        try:
+            self._dm_or_stop(guild_id)
+        except StepError:
+            return False
+        return True
+
     def _mass_cap(self, guild_id: int, what: str, weight: int = 1) -> None:
         """Mass moderation caps (hardening, 2026-12-08), so a compromised or careless automation
         can't empty a server. Over a cap the block is skipped, the log channel hears of it once,
@@ -807,6 +816,8 @@ class DiscordExecutor:
 
         async def send(payload: dict[str, Any]) -> Any:
             self._no_adult_links(target, payload.get("content"), payload.get("embed"))
+            if where == "dm" and not self._dm_allowed(guild.id):  # the DM caps count a reply by DM too (audit 5, F-214)
+                return None
             return await target.send(**payload)
         return send
 
@@ -841,12 +852,15 @@ class DiscordExecutor:
             except command_catalog.OptionError as exc:
                 raise StepError(f"/{name}: {exc}") from exc
         deliver = self._reply_to(options, event)
+        gate = command_runner.DM_GATE.set(self._dm_allowed)  # the command's own DMs count toward the caps (audit 5, F-214)
         try:
             outcome = await command_runner.run(self.bot, command, guild, editor, channel, values, deliver, automation_id=automation.get("id", 0),
                                                private_ok=options.get("reply", "here") != "here",
                                                ping_users=[u for u in [event.objects.get("member"), *values.values()] if isinstance(u, (discord.Member, discord.User))])
         except command_runner.CommandFailed as exc:
             raise StepError(str(exc)) from exc
+        finally:
+            command_runner.DM_GATE.reset(gate)
         said = "; ".join(outcome.replies)[:150]
         where = {"none": " (its reply went nowhere)", "dm": " (reply sent as a DM)"}.get(options.get("reply", "here"), "")
         return (f"Ran /{name}" + (f": {said}" if said else "") + where + (" " + " ".join(outcome.notes) if outcome.notes else ""))[:300]
@@ -1145,6 +1159,7 @@ class DiscordExecutor:
             if options.get("where") == "dm":
                 if member is None:
                     raise StepError("There's no member to send the answers to (an anonymous form, or they left).")
+                self._dm_or_stop(guild.id)  # counts toward the DM caps (audit 5, F-214)
                 try:
                     sent = await member.send(embed=embed)
                 except discord.HTTPException:

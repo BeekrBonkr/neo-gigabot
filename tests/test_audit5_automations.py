@@ -194,7 +194,6 @@ def test_a_warning_over_the_dm_cap_is_given_without_its_notice(storage):
     assert result["status"] == "ok" and count_warnings(storage, world.guild.id, world.sam.id) == 1 and told == []
 
 
-@pytest.mark.xfail(strict=True, reason="AUT-3: a command's reply sent as a DM, and /warn's own notice, don't count toward the DM caps")
 def test_AUT_3_run_a_command_cannot_dm_past_the_dm_cap(storage, monkeypatch):
     from command_tree import bind_real_tree
     from test_automations_run_command import run_for, warn_rule, warn_setup

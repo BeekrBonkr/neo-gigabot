@@ -24,6 +24,7 @@ sets off "A command was used" or "A command is about to run" (no loops).
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any, Awaitable, Callable
@@ -165,6 +166,17 @@ class _Response:
 
     async def pong(self) -> None:
         self._done = True
+
+
+# While an automation runs a command: may it send this server's member a DM?
+# Set by the executor so a command's own notices (/warn's "You Were Warned")
+# count toward the automation DM caps (audit 5, F-214). None outside a run.
+DM_GATE: ContextVar[Callable[[int], bool] | None] = ContextVar("automation_dm_gate", default=None)
+
+
+def dm_allowed(guild_id: int) -> bool:
+    gate = DM_GATE.get()
+    return True if gate is None else bool(gate(int(guild_id)))
 
 
 class _Followup:
