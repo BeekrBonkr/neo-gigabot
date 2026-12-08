@@ -167,7 +167,6 @@ def test_a_saved_link_from_another_site_is_never_fetched() -> None:
 
 # ---------- voice-state races ----------
 
-@pytest.mark.xfail(strict=True, reason="MUS-3: nothing checks for an empty channel when the bot's own join lands (only people's moves and the bot being moved)")
 def test_MUS_3_a_join_that_lands_in_a_channel_that_emptied_meanwhile_leaves(storage) -> None:
     async def go() -> list[str]:
         calls: list[str] = []

@@ -2070,8 +2070,9 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
         if me is not None and member.id == me.id:
             if before.channel is not None and after.channel is None:
                 await self.bot_left_voice(member.guild, before.channel)
-            elif before.channel is not None and after.channel != before.channel:
-                # Moved (dragged by a moderator, say) into a channel nobody is in. A move of the
+            elif after.channel is not None and after.channel != before.channel:
+                # Moved (dragged by a moderator, say) into a channel nobody is in, or joined one that
+                # emptied during the handshake (audit 5, F-234). A move or join of the
                 # bot's own (join, an automation) holds the connect lock and sets its session
                 # right after: wait for it, so a session told to stay is known by then.
                 lock = getattr(self, "_connect_locks", {}).get(member.guild.id)
