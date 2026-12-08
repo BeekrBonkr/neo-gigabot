@@ -1173,6 +1173,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
             )
             try:  # the tier badge and streak on the site's server cards (owner, 2026-12-08)
                 summary["tier"] = tiers.tier(guild.id)
+                summary["tier_label"] = tiers.tier_label(guild.id)  # Free Plus, Paid Plus or Premium Plus (UX-113)
                 summary["streak"] = int(votes.server_streak(self.storage, guild.id).get("streak") or 0)
             except Exception:  # noqa: BLE001 - the card works without them
                 log.exception("Tier or streak for guild %s", guild.id)
