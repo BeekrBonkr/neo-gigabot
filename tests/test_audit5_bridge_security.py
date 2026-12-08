@@ -134,7 +134,6 @@ def test_SEC_2_manage_server_alone_cannot_remove_or_switch_a_modules_customizati
     run(storage, scenario)
 
 
-@pytest.mark.xfail(strict=True, reason="SEC-3: the voting options and profile routes never look at user_id, so the bridge relies on the panel alone")
 def test_SEC_3_voting_routes_check_the_member_who_acts(storage):
     async def scenario(w, call, client):
         for user in (SAM, HELPER, 424242):  # a plain member, a helper, someone not in the server

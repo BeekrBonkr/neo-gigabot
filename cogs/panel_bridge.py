@@ -1842,6 +1842,9 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
     async def h_guild_voting_options(self, request: web.Request) -> web.Response:
         guild = self._guild(request)
         body = await self._json(request)
+        user_raw = str(body.get("user_id", ""))
+        # the Modules "manage" check the website makes, repeated here (audit 5, F-240)
+        self._site_access(guild, "modules", "manage", int(user_raw) if is_digits(user_raw) else 0)
         key = str(body.get("key") or "")
         if key not in ("early_access", "listed"):
             raise BridgeError(400, "Unknown option.")
@@ -1852,6 +1855,9 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         it on the bot now if the server has the perk."""
         guild = self._guild(request)
         body = await self._json(request)
+        user_raw = str(body.get("user_id", ""))
+        # the Modules "manage" check the website makes, repeated here (audit 5, F-240)
+        self._site_access(guild, "modules", "manage", int(user_raw) if is_digits(user_raw) else 0)
         kind = str(body.get("kind") or "")
         raw = body.get("data")
         try:

@@ -335,11 +335,11 @@ def test_the_voting_module_routes(storage):
 
     async def body(client):
         view = await (await client.get(f"/v1/guilds/{GUILD}/voting", headers=AUTH)).json()
-        option = await (await client.post(f"/v1/guilds/{GUILD}/voting/options", headers=AUTH, json={"key": "listed", "value": True})).json()
-        bad = (await client.post(f"/v1/guilds/{GUILD}/voting/options", headers=AUTH, json={"key": "announced", "value": {}})).status
+        option = await (await client.post(f"/v1/guilds/{GUILD}/voting/options", headers=AUTH, json={"user_id": str(ADMIN), "key": "listed", "value": True})).json()
+        bad = (await client.post(f"/v1/guilds/{GUILD}/voting/options", headers=AUTH, json={"user_id": str(ADMIN), "key": "announced", "value": {}})).status
         import base64
         picture = (await client.post(f"/v1/guilds/{GUILD}/voting/profile", headers=AUTH,
-                                     json={"kind": "avatar", "data": base64.b64encode(png).decode()})).status
+                                     json={"user_id": str(ADMIN), "kind": "avatar", "data": base64.b64encode(png).decode()})).status
         supporters = await (await client.get("/v1/supporters", headers=AUTH)).json()
         return view, option, bad, picture, supporters
 
