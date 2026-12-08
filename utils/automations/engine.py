@@ -834,7 +834,10 @@ class Engine:
         limit = model.LIMITS["actions_per_run"]
         if run.actions > limit:
             self._tripped(run, f"One run did more than {limit} things on Discord. " + (_smaller(run) if builtins.customizes(run.automation) else "Make the automation smaller, or split it."))
-        if not run.dry and not unlimited(run.automation, run.event) and not self.limits.action_allowed(run.event.guild_id):
+        # The /autorole exemption covers giving roles only: anything else added to such an automation
+        # later (a DM, a kick) counts toward the limits like any other run (hardening, 2026-12-08).
+        exempt = unlimited(run.automation, run.event) and node_type in model.GIVES_ROLE
+        if not run.dry and not exempt and not self.limits.action_allowed(run.event.guild_id):
             self._tripped(run, f"Not done: {_whose(run.automation).lower()} did too much on Discord this minute.", StepError)
 
     async def _pause(self, automation: dict[str, Any], reason: str) -> None:

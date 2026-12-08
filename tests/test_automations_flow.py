@@ -177,17 +177,20 @@ def test_only_migrated_join_automations_skip_the_rate_limits(storage):
 
     executor = FakeExecutor()
     engine = make_engine(storage, executor)
-    migrated = store.save(storage, 1, "Auto roles (from /autorole)", rule("member_join", steps=[send("migrated", channel="70")]), 5)
+    give = {"type": "add_role", "options": {"role": "9"}}
+    migrated = store.save(storage, 1, "Auto roles (from /autorole)", rule("member_join", steps=[give, send("migrated", channel="70")]), 5)
     store.set_limit_exempt(storage, 1, migrated["id"])
     built = store.save(storage, 1, "Hand-built join", rule("member_join", steps=[send("built", channel="70")]), 5)
     for member in range(200):
         asyncio.run(engine.process(event("member_join", member_id=1000 + member)))
-    sent = [text for _, text in executor.done]
+    kinds = [kind for kind, _ in executor.done]
+    sent = [text for kind, text in executor.done if kind == "send_message"]
     # Joins are member-caused, so the hand-built one never pauses as a loop
-    # (audit F-71): it stops at the server's steps-per-minute limit instead,
-    # which the migrated one skips.
-    assert sent.count("migrated") == 200 and store.get(storage, 1, migrated["id"])["active"]
-    assert sent.count("built") == model.LIMITS["actions_per_minute_guild"] and store.get(storage, 1, built["id"])["active"]
+    # (audit F-71): it stops at the server's steps-per-minute limit instead.
+    # The migrated one skips that limit for giving roles only: a message added
+    # to it later counts like any other (hardening, 2026-12-08).
+    assert kinds.count("add_role") == 200 and store.get(storage, 1, migrated["id"])["active"]
+    assert sent.count("migrated") + sent.count("built") == model.LIMITS["actions_per_minute_guild"] and store.get(storage, 1, built["id"])["active"]
     assert store.get(storage, 1, built["id"])["paused_reason"] == "" and len(engine.limits.guild_runs[1]) == 200
     # Saving it again (as the website or Discord would) keeps the mark.
     resaved = store.save(storage, 1, "Auto roles (from /autorole)", rule("member_join", steps=[send("edited", channel="70")]), 5, migrated["id"])
