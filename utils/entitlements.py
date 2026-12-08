@@ -250,8 +250,10 @@ def status(row: dict[str, Any], now: float | None = None, sub: dict[str, Any] | 
         end = ends or sub.get("period_end")
         days = max(0, -(-(int(end) - current) // DAY)) if end else None
         left = f": {days} day{'s' if days != 1 else ''} left" if days is not None else ""
-        if sub["sub_status"] == SUB_INACTIVE:
+        if sub["sub_status"] == SUB_INACTIVE and not (days and sub.get("canceled_at")):
             return {"state": "inactive", "label": "Canceled, not renewing", "days_left": None}
+        # Discord marks a canceled subscription inactive at once while the purchase keeps
+        # running to the end of the paid month (seen 2026-12-08): show the days left.
         if sub["sub_status"] == SUB_ENDING or sub.get("canceled_at") or ends:
             return {"state": "canceled", "label": "Canceled" + left, "days_left": days}
         label = "Active, renews monthly"

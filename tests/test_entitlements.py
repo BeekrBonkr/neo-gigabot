@@ -160,7 +160,9 @@ def test_discords_subscription_says_when_it_was_canceled_and_when_it_renews():
     assert entitlements.status(row, now, {**sub, "renewal_tier": "pro"})["label"] == "Active, changes to Pro at renewal"
     ending = entitlements.status(row, now, {**sub, "sub_status": 1, "canceled_at": now - 60})
     assert ending["state"] == "canceled" and ending["days_left"] > 0
-    assert entitlements.status(row, now, {**sub, "sub_status": 2, "canceled_at": now - 60})["state"] == "inactive"
+    running = entitlements.status(row, now, {**sub, "sub_status": 2, "canceled_at": now - 60})  # canceled, paid month not over
+    assert running["state"] == "canceled" and running["days_left"] > 0
+    assert entitlements.status(row, now, {**sub, "sub_status": 2, "canceled_at": None, "period_end": None})["state"] == "inactive"
     switch = entitlements.from_subscription({"id": "56", "sku_ids": [PLUS], "renewal_sku_ids": [PRO], "status": 0})
     assert switch["renewal_tier"] == "pro"
     assert entitlements.status({"kind": 4}, now, sub)["state"] == "test"
