@@ -297,7 +297,6 @@ def test_MOD_2_a_permanent_ban_after_a_tempban_is_not_lifted_by_the_old_schedule
     assert server.guild.unbanned == []
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-3: /ban and /tempban DM anyone whose ID is typed, member or not, with the moderator's free text: any server's moderator can message strangers through the bot")
 @pytest.mark.parametrize("command,args", [("ban", ()), ("tempban", ("1d",))])
 def test_MOD_3_banning_an_id_does_not_dm_someone_who_was_never_in_the_server(server, command, args):
     stranger = outsider(987654321)

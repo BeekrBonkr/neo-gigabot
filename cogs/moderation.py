@@ -514,14 +514,17 @@ class Moderation(commands.Cog):
         if await self._refuse_by_rank(interaction, member):
             return
 
-        notified = await self._try_dm(
-            user,
-            self.bot.embeds.error_embed(
-                "You Were Banned",
-                f"You were banned from **{interaction.guild.name}**.\nReason: {reason or 'No reason provided.'}" + self._appeal_note(interaction.guild),
-            ),
-            guild_id=interaction.guild.id,
-        )
+        # only someone in the server now is told: a typed ID could be anyone the bot can reach (audit 5, F-201)
+        notified = None
+        if member is not None:
+            notified = await self._try_dm(
+                user,
+                self.bot.embeds.error_embed(
+                    "You Were Banned",
+                    f"You were banned from **{interaction.guild.name}**.\nReason: {reason or 'No reason provided.'}" + self._appeal_note(interaction.guild),
+                ),
+                guild_id=interaction.guild.id,
+            )
 
         try:
             await self._ban(
@@ -576,15 +579,18 @@ class Moderation(commands.Cog):
             return
 
         unban_at = discord.utils.utcnow() + delta
-        notified = await self._try_dm(
-            user,
-            self.bot.embeds.error_embed(
-                "You Were Banned",
-                f"You were banned from **{interaction.guild.name}** until {discord.utils.format_dt(unban_at, 'F')}.\n"
-                f"Reason: {reason or 'No reason provided.'}" + self._appeal_note(interaction.guild),
-            ),
-            guild_id=interaction.guild.id,
-        )
+        # only someone in the server now is told: a typed ID could be anyone the bot can reach (audit 5, F-201)
+        notified = None
+        if member is not None:
+            notified = await self._try_dm(
+                user,
+                self.bot.embeds.error_embed(
+                    "You Were Banned",
+                    f"You were banned from **{interaction.guild.name}** until {discord.utils.format_dt(unban_at, 'F')}.\n"
+                    f"Reason: {reason or 'No reason provided.'}" + self._appeal_note(interaction.guild),
+                ),
+                guild_id=interaction.guild.id,
+            )
 
         try:
             await self._ban(
