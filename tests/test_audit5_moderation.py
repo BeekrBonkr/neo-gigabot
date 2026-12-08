@@ -372,7 +372,6 @@ class _Rank:
         return self.rank < other.rank
 
 
-@pytest.mark.xfail(strict=True, reason="MOD-6: the stored roles are deleted before they are given back, so one failed request (or anti-raid kicking the member first) loses them for good")
 def test_MOD_6_sticky_roles_survive_a_failed_attempt_to_give_them_back(storage, monkeypatch):
     regular = _Rank(50, 1)
 

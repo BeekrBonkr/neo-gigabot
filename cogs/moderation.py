@@ -1355,6 +1355,10 @@ class Moderation(commands.Cog):
         stored_role_ids: list[int] = []
 
         if settings.get("sticky_roles", False):
+            from cogs import antiraid
+
+            if antiraid.turned_away(self.bot, member):
+                return  # anti-raid sends them away: their roles stay stored for a later join (audit 5, F-227)
             stored_role_ids = pop_sticky_roles(self.bot.storage_path, member.guild.id, member.id)
             for role_id in stored_role_ids:
                 role = member.guild.get_role(role_id)
@@ -1375,6 +1379,8 @@ class Moderation(commands.Cog):
         try:
             await member.add_roles(*roles_to_add, reason="Sticky roles on join")
         except discord.HTTPException:
+            # kept for next time, so one failed request (or anti-raid turning them away) doesn't lose them (audit 5, F-227)
+            save_sticky_roles(self.bot.storage_path, member.guild.id, member.id, stored_role_ids)
             return
         hooks.after(self.bot, member.guild, "member_roles", member=member)
 
