@@ -98,7 +98,6 @@ def test_MNY_2_an_ended_purchase_is_not_marked_removed_by_the_poll(storage):
     assert entitlements.summary([row], now)["canceled"][7] == 1
 
 
-@pytest.mark.xfail(strict=True, reason="MNY-3: a purchase that arrives over the gateway while the poll is waiting for Discord is marked deleted by that poll")
 def test_MNY_3_a_purchase_arriving_during_a_poll_is_kept(storage):
     tiers.load(storage)
     cog = Premium(_Bot(storage))

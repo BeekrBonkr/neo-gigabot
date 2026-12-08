@@ -217,6 +217,7 @@ class Premium(commands.Cog):
             LOGGER.exception("The entitlement poll failed; it tries again in %s minutes", POLL_MINUTES)
 
     async def _poll_once(self) -> None:
+        asked_at = time.time()  # purchases recorded while the answer is awaited are newer than it (audit 5, F-211)
         try:
             current = await self.fetch_active()
         except Exception as exc:  # noqa: BLE001 - a failed poll keeps what is known
@@ -232,7 +233,7 @@ class Premium(commands.Cog):
         self.poll_ok = True
         self.poll_failures = 0
         known = entitlements.known_ids(self.storage)
-        self._changed(entitlements.sync(self.storage, current))
+        self._changed(entitlements.sync(self.storage, current, since=asked_at))
         if known:  # a first poll on an empty table is catching up, not news
             for ent in current:
                 if ent["id"] not in known and ent["sku_id"] and str(ent["sku_id"]) in entitlements.skus():

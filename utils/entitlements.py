@@ -86,6 +86,9 @@ def from_object(entitlement: Any) -> dict[str, Any]:
             "deleted": bool(entitlement.deleted), "consumed": bool(getattr(entitlement, "consumed", False))}
 
 
+_recorded: dict[int, float] = {}  # entitlement id -> when this process last recorded it
+
+
 def record(storage_path: Path, ent: dict[str, Any], *, deleted: bool | None = None) -> int | None:
     """Keep one entitlement. Returns its server's ID when it is for one of our
     tiers (so the caller can refresh that server's limits), else None."""
@@ -94,6 +97,11 @@ def record(storage_path: Path, ent: dict[str, Any], *, deleted: bool | None = No
         return None
     ensure(storage_path)
     gone = ent["deleted"] if deleted is None else deleted
+    now = time.time()
+    _recorded[int(ent["id"])] = now  # to the fraction of a second, for sync's `since` (audit 5, F-211)
+    if len(_recorded) > 1000:
+        for old in [key for key, at in _recorded.items() if now - at > 3600]:
+            del _recorded[old]
     with connect(storage_path) as connection:
         connection.execute(
             "INSERT INTO guild_entitlements (id, guild_id, user_id, sku_id, tier, kind, starts_at, ends_at, deleted, consumed, updated_at) "
@@ -105,9 +113,11 @@ def record(storage_path: Path, ent: dict[str, Any], *, deleted: bool | None = No
     return ent["guild_id"]
 
 
-def sync(storage_path: Path, current: list[dict[str, Any]]) -> set[int]:
+def sync(storage_path: Path, current: list[dict[str, Any]], since: float | None = None) -> set[int]:
     """Make the kept entitlements match a full list from the API (active ones
     only): new ones are added, kept ones missing from it are marked deleted.
+    `since`: when the list was asked for; a row recorded at or after it (a
+    purchase over the gateway while the poll waited) is left alone (audit 5, F-211).
     Returns the servers whose standing may have changed."""
     ensure(storage_path)
     changed: set[int] = set()
@@ -121,6 +131,8 @@ def sync(storage_path: Path, current: list[dict[str, Any]]) -> set[int]:
         rows = connection.execute("SELECT id, guild_id, ends_at FROM guild_entitlements WHERE deleted = 0").fetchall()
         now = int(time.time())
         for row in rows:
+            if since is not None and _recorded.get(int(row["id"]), 0.0) >= since:
+                continue  # newer than the list
             if row["ends_at"] and int(row["ends_at"]) <= now:
                 continue  # it ran to its end (the list leaves ended ones out): ended, not refunded (audit 5, F-210)
             if int(row["id"]) not in seen:
