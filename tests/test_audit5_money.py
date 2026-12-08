@@ -116,7 +116,6 @@ def test_MNY_3_a_purchase_arriving_during_a_poll_is_kept(storage):
     assert entitlements.guild_tier(storage, GUILD) == "pro"
 
 
-@pytest.mark.xfail(strict=True, reason="MNY-4: when a tier ends, the next clean-up deletes the activity log entries above the lower tier's limit")
 def test_MNY_4_a_downgrade_keeps_the_activity_log(storage):
     tiers.load(storage)
     now = int(time.time())

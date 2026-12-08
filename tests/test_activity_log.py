@@ -36,6 +36,9 @@ def test_keep_days_zero_stores_nothing_and_pruning_drops_old_and_excess_rows(sto
     assert [r["title"] for r in store.search(storage, 1)] == ["e4", "e3", "e2"]
     monkeypatch.setitem(tiers.FREE, "activity_rows", 2)
     store.prune(storage, 1, 30)
+    assert [r["title"] for r in store.search(storage, 1)] == ["e4", "e3", "e2"]  # a lower limit waits 30 days (F-194)
+    monkeypatch.setattr(store, "KEEP_HIGHER_LIMIT_SECONDS", -1)
+    store.prune(storage, 1, 30)
     assert [r["title"] for r in store.search(storage, 1)] == ["e4", "e3"]
     store.prune(storage, 1, 0)
     assert store.search(storage, 1) == []
