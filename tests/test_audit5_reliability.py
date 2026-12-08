@@ -476,3 +476,18 @@ def test_gif_search_rests_after_the_hourly_budget_and_says_when():
         asyncio.run(cog._send_giphy_result(interaction, f"cats {n}", title="GIF"))
     assert len(calls) == GIPHY_HOURLY_BUDGET
     assert sent[-1]["embed"].title == "GIF Search Is Resting" and "try again at <t:" in sent[-1]["embed"].description
+
+
+def test_an_error_batch_the_panel_never_got_is_handed_out_again():
+    """Audit 5, F-246: the panel acknowledges each batch on its next call; one it didn't get comes again."""
+    import logging
+
+    from utils.error_alerts import ErrorAlerts
+
+    handler = ErrorAlerts(window=3600, clock=lambda: 1000.0)
+    handler.emit(logging.LogRecord("cogs.x", logging.ERROR, __file__, 1, "boom", None, None))
+    first = handler.take_batch(None)
+    assert [e["kind"] for e in first["errors"]] == [first["errors"][0]["kind"]] and len(first["errors"]) == 1
+    again = handler.take_batch(None)  # the answer was lost: no ack came
+    assert len(again["errors"]) == 1
+    assert handler.take_batch(again["id"])["errors"] == []  # acknowledged: not again

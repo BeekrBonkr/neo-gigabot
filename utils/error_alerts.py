@@ -58,6 +58,9 @@ class ErrorAlerts(logging.Handler):
         self.clock = clock
         self.kinds: dict[str, dict[str, Any]] = {}
         self.urgent: list[dict[str, Any]] = []
+        # the last batch handed out, kept until the panel says it has it (audit 5, F-246)
+        self.batch_id = 0
+        self.unacked: list[dict[str, Any]] = []
 
     def emit(self, record: logging.LogRecord) -> None:
         if getattr(record, "alert", True) is False:
@@ -66,7 +69,7 @@ class ErrorAlerts(logging.Handler):
             try:
                 now = self.clock()
                 self.urgent.append({"kind": _kind(record), "count": 1, "first": now, "last": now, "level": record.levelname,
-                                    "message": _message(record)})
+                                    "message": _message(record), "urgent": True})
                 del self.urgent[:-MAX_URGENT]
             except Exception:  # noqa: BLE001 - never let alerting break logging
                 self.handleError(record)
@@ -103,6 +106,18 @@ class ErrorAlerts(logging.Handler):
                         "level": entry["level"], "message": entry["message"]})
             entry["count"], entry["reported"] = 0, now
         return due
+
+    def take_batch(self, ack: int | None) -> dict[str, Any]:
+        """take() with a two-step hand-over: the batch keeps an id, and until the
+        caller sends that id back (`ack`, on its next call) the batch is handed
+        out again with the new one, so an answer lost on the way loses nothing."""
+        if ack is None or int(ack) != self.batch_id:
+            kept = self.unacked
+        else:
+            kept = []
+        self.unacked = (kept + self.take())[-200:]
+        self.batch_id += 1
+        return {"id": self.batch_id, "errors": list(self.unacked)}
 
 
 HANDLER = ErrorAlerts()

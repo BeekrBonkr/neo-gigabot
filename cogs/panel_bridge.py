@@ -2000,7 +2000,16 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
 
     async def h_errors_take(self, request: web.Request) -> web.Response:
         """Errors outside slash commands that are due for an owner alert: each
-        kind at most once an hour, with a count (utils/error_alerts.py)."""
+        kind at most once an hour, with a count (utils/error_alerts.py). A caller
+        that sends "ack" (the id of the batch it got last) gets a batch it missed
+        again (audit 5, F-246); one that doesn't gets each batch once, as before."""
+        try:
+            body = await request.json() if request.can_read_body else {}
+        except ValueError:
+            body = {}
+        if isinstance(body, dict) and "ack" in body:
+            raw = str(body.get("ack") or "")
+            return web.json_response(error_alerts.HANDLER.take_batch(int(raw) if raw.isdigit() else None))
         return web.json_response({"errors": error_alerts.HANDLER.take()})
 
     async def h_notify(self, request: web.Request) -> web.Response:
