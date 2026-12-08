@@ -326,7 +326,6 @@ def test_AUT_4_the_log_channel_block_refuses_scam_list_links(storage):
     assert world.log.sent == []
 
 
-@pytest.mark.xfail(strict=True, reason="AUT-11: a member's invite that is the start of one typed into the block is let through")
 def test_AUT_11_a_members_invite_that_is_a_prefix_of_the_admins_is_removed(storage):
     world = World(storage)
     world.save(rule_of({"id": "a", "type": "send_message", "options": {"channel": "70", "content": "Ours is discord.gg/gamersunited. They said: {message.content}"}}))
@@ -334,7 +333,8 @@ def test_AUT_11_a_members_invite_that_is_a_prefix_of_the_admins_is_removed(stora
     assert world.channel.sent == ["Ours is discord.gg/gamersunited. They said: come to [invite removed]"]
 
 
-@pytest.mark.xfail(strict=True, reason="AUT-11: an invite the admins keep in a server variable is stripped like a member's")
+@pytest.mark.xfail(strict=True, reason="AUT-11 (left open, audit 5 F-252): a server variable can hold what a member wrote "
+                                       "(Store a value from a message), so its invites are filtered like a member's")
 def test_AUT_11_an_invite_the_admins_stored_in_a_variable_is_kept(storage):
     world = World(storage)
     store.set_value(storage, world.guild.id, None, "invite", "https://discord.gg/ours")

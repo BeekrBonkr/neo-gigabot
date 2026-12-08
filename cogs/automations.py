@@ -626,12 +626,18 @@ class DiscordExecutor:
         typed = " ".join(str(value) for value in [*step.get("options", {}).values(), *step.get("args", {}).values()] if isinstance(value, str)).lower()
         invite = re.compile(r"(?:<?https?://)?(?:www\.)?" + INVITE_PATTERN.pattern + ">?", re.IGNORECASE)
 
+        def code(found: str) -> str:
+            return found.rstrip(">").rsplit("/", 1)[-1].lower()
+
+        allowed = {code(m.group(0)) for m in invite.finditer(typed)}  # whole invites, not parts of one (audit 5, F-252)
+
         def clean(value: str | None) -> str | None:
             if not value:
                 return value
-            return invite.sub(lambda m: m.group(0) if m.group(0).lower() in typed else "[invite removed]", value)
+            return invite.sub(lambda m: m.group(0) if code(m.group(0)) in allowed else "[invite removed]", value)
 
-        parts["content"] = clean(parts.get("content"))
+        content = clean(parts.get("content"))
+        parts["content"] = content[:2000] if content else content  # a replacement can't push it past Discord's limit
         embed = parts.get("embed")
         if embed is not None:
             embed.title, embed.description = clean(embed.title), clean(embed.description)
