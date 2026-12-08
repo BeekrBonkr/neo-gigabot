@@ -66,7 +66,6 @@ class _Bot(SimpleNamespace):
 
 # ---------- findings ----------
 
-@pytest.mark.xfail(strict=True, reason="MNY-1: the 365-day gift is given again every few days once the streak's start drifts (double days)")
 def test_MNY_1_a_365_streak_gives_one_gift_not_one_every_four_days(storage):
     start = 20000
     # 183 days with votes on all three lists: each counts twice, so the streak is 366.
@@ -82,7 +81,6 @@ def test_MNY_1_a_365_streak_gives_one_gift_not_one_every_four_days(storage):
     assert given == [1]  # one year reached once: one free month
 
 
-@pytest.mark.xfail(strict=True, reason="MNY-1: a forgiven (frozen) day each month also moves the streak's start, so year 1 is given again")
 def test_MNY_1_frozen_days_do_not_earn_the_gift_again(storage):
     today = 21000
     assert vote_perks.give_gifts(storage, GUILD, 365, now=today * DAY) == [1]

@@ -10,7 +10,7 @@
 - 100 days: the server's owner gets the bot setting `supporter_role` in the
   support server while the streak lasts. Admins can list the server on the
   public supporters list.
-- 365 days: a free month of Ultimate (the highest tier). It starts by itself, and waits while the server already pays for Ultimate.
+- 365 streak points (a day on all three lists counts twice): a free month of Ultimate (the highest tier). It starts by itself, and waits while the server already pays for Ultimate.
 
 The cog (cogs/voting.py) applies roles and looks every 10 minutes; this module
 only keeps the records.
@@ -41,6 +41,10 @@ SCHEMA = (
     "CREATE TABLE IF NOT EXISTS vote_gifts (id INTEGER PRIMARY KEY AUTOINCREMENT, guild_id INTEGER NOT NULL, run_start INTEGER NOT NULL, "
     "number INTEGER NOT NULL, tier TEXT NOT NULL, months INTEGER NOT NULL, given_at INTEGER NOT NULL, used_at INTEGER, "
     "UNIQUE (guild_id, run_start, number))",
+    # The current streak run of each server, so a gift is given once per run
+    # (audit 5, F-193): a run ends when the streak falls to under half of
+    # what it was last seen at. last_streak is the streak at the last check.
+    "CREATE TABLE IF NOT EXISTS vote_gift_runs (guild_id INTEGER PRIMARY KEY, run_start INTEGER NOT NULL, last_streak INTEGER NOT NULL)",
 )
 
 
@@ -203,21 +207,45 @@ def mark_applied(storage_path: Path, guild_id: int, applied: bool) -> None:
         connection.execute("UPDATE vote_profiles SET applied = ? WHERE guild_id = ?", (int(applied), int(guild_id)))
 
 
-# ---------- 365-day gift ----------
+# ---------- 365-point gift ----------
 
 def give_gifts(storage_path: Path, guild_id: int, streak: int, now: float | None = None) -> list[int]:
-    """Record a gift for each 365 days of the current streak not yet given.
-    Returns the new gifts' numbers (1 for the first year, 2 for the second...)."""
+    """Record a gift for each 365 streak points of the current run not yet given.
+    Returns the new gifts' numbers (1 for the first 365 points, 2 for 730...).
+
+    A run is kept by id (its first sighting), not recomputed from today minus
+    the streak: double days and forgiven days move that figure, which gave the
+    gift again every few days (audit 5, F-193). The run ends when the streak
+    drops to under half of what it was at the last check (a real break drops
+    it to near 0; the 800-day lookback trims it only a point or two a day)."""
     current = int(now if now is not None else time.time())
-    run_start = current // 86400 - streak  # the same for every day of one unbroken streak, give or take a frozen day
-    years = streak // 365
-    if years < 1:
-        return []
+    today = current // 86400
+    streak = max(0, int(streak))
     ensure(storage_path)
     new = []
     with connect(storage_path) as connection:
-        given = {int(r[0]) for r in connection.execute("SELECT number FROM vote_gifts WHERE guild_id = ? AND run_start BETWEEN ? AND ?",
-                                                        (int(guild_id), run_start - 3, run_start + 3))}
+        row = connection.execute("SELECT run_start, last_streak FROM vote_gift_runs WHERE guild_id = ?", (int(guild_id),)).fetchone()
+        if row is None:
+            run_start = today - streak
+            # Gifts recorded before runs were kept: adopt their run if it is this one.
+            old = connection.execute("SELECT run_start FROM vote_gifts WHERE guild_id = ? AND run_start BETWEEN ? AND ? ORDER BY id DESC LIMIT 1",
+                                     (int(guild_id), run_start - 3, run_start + 3)).fetchone()
+            if old is not None:
+                run_start = int(old[0])
+        elif streak == 0 or streak < int(row["last_streak"]) // 2:
+            run_start = today - streak
+            if connection.execute("SELECT 1 FROM vote_gifts WHERE guild_id = ? AND run_start = ?", (int(guild_id), run_start)).fetchone():
+                run_start = int(row["run_start"]) + 1 if run_start <= int(row["run_start"]) else run_start
+        else:
+            run_start = int(row["run_start"])
+        connection.execute("INSERT INTO vote_gift_runs (guild_id, run_start, last_streak) VALUES (?, ?, ?) "
+                           "ON CONFLICT(guild_id) DO UPDATE SET run_start = excluded.run_start, last_streak = excluded.last_streak",
+                           (int(guild_id), run_start, streak))
+        years = streak // 365
+        if years < 1:
+            return []
+        given = {int(r[0]) for r in connection.execute("SELECT number FROM vote_gifts WHERE guild_id = ? AND run_start = ?",
+                                                        (int(guild_id), run_start))}
         for number in range(1, years + 1):
             if number not in given:
                 connection.execute("INSERT OR IGNORE INTO vote_gifts (guild_id, run_start, number, tier, months, given_at) VALUES (?, ?, ?, ?, 1, ?)",
