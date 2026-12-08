@@ -501,3 +501,13 @@ def test_F_261_after_a_reload_the_open_connection_takes_the_saved_queue_back(sto
     monkeypatch.setattr(music_resume, "unloaded_at", clock.time())
     done = asyncio.run(cog.resume_sessions([_saved(1, session=STAYS)]))
     assert done == [1] and cog.joined == [] and stopped == [1] and cog.guild_states[1].queue
+
+
+def test_F_263_the_player_keeps_the_servers_track_length_limit(storage, monkeypatch) -> None:
+    """Audit 5, F-263: songs from a saved playlist or the website skip the length check at queue time;
+    the player refuses one over the server's limit."""
+    cog = Music.__new__(Music)
+    monkeypatch.setattr(cog, "effective_max_track_seconds", lambda guild_id: 600, raising=False)
+    assert "10 minute" in cog.length_refusal(Track(title="Long", webpage_url="https://youtu.be/l", duration=601), 1)
+    assert cog.length_refusal(Track(title="Ok", webpage_url="https://youtu.be/o", duration=600), 1) is None
+    assert cog.length_refusal(Track(title="Live", webpage_url="https://youtu.be/v", is_live=True), 1) is None

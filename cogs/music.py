@@ -1260,6 +1260,18 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
             return f"`{track.title}` is a livestream, and this server doesn't allow livestreams."
         return None
 
+    def length_refusal(self, track: Track, guild_id: int) -> str | None:
+        """Why a track is too long to play here, or None. The player asks this for every
+        track, so songs from a saved playlist or the website keep the server's limit too (audit 5, F-263)."""
+        if track.is_live or not track.duration:
+            return None
+        max_seconds = self.effective_max_track_seconds(guild_id)
+        if track.duration <= max_seconds:
+            return None
+        if max_seconds == MAX_TRACK_LENGTH_SECONDS:
+            return f"`{track.title}` is longer than 3 hours."
+        return f"`{track.title}` is longer than this server's limit of {max_seconds // 60} minute(s)."
+
     @staticmethod
     def adult_refusal(track: Track, voice_channel: Any) -> str | None:
         """Why an age-restricted track can't play here, or None (utils/content_filter.py)."""
@@ -1803,7 +1815,8 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
                             LOGGER.info("Could not post a playback error in %s: %s", state.text_channel_id, error)
                     continue
 
-                refusal = self.adult_refusal(track, getattr(voice_client, "channel", None)) or self.live_refusal(track, guild_id)
+                refusal = (self.adult_refusal(track, getattr(voice_client, "channel", None)) or self.live_refusal(track, guild_id)
+                           or self.length_refusal(track, guild_id))
                 if refusal:  # learned when its link was fetched just now (a saved playlist, autoplay, an automation, the web player)
                     source.cleanup()
                     state.notice = (int(time.time() * 1000), "Skipped: " + refusal.replace("`", ""), time.monotonic())
