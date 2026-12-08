@@ -348,7 +348,9 @@ class GigaBot(commands.Bot):
         alert says which one (utils/error_alerts.py), and written to the
         events log next to the command log."""
         error = sys.exc_info()[1]
-        logging.getLogger(f"listener.{event_method}").exception("Unhandled error in %s", event_method)
+        guild = next((g for g in (getattr(a, "guild", a) for a in args) if isinstance(g, discord.Guild)), None)
+        logging.getLogger(f"listener.{event_method}").exception(
+            "Unhandled error in %s", event_method, extra={"guild_id": guild.id if guild else None})  # for the Errors page
         error_alerts.record_event_error(self.storage_path, event_method, error)
 
     async def on_app_command_completion(
