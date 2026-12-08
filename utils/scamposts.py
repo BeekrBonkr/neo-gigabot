@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import logging
 import re
 import sqlite3
 import time
@@ -38,6 +39,8 @@ import numpy as np
 from PIL import Image
 
 from utils.scamlinks import BARE_PATTERN, URL_PATTERN, _connect as _connect_db
+
+LOGGER = logging.getLogger(__name__)
 
 TEXT_MIN_WORDS = 8          # shorter texts say too little to tell apart
 TEXT_DISTANCE = 6           # bits that may differ and still count as the same text
@@ -261,6 +264,9 @@ def learn(storage_path: Path, kind: str, fingerprint: int, guild_id: int, sample
             if status == "pending" and needs_owners(post) == 0:
                 connection.execute("UPDATE scam_posts SET status = 'active' WHERE id = ?", (post_id,))
                 status = "active"
+                # it now acts in every server using the rule: the owner hears of each one that switched on by itself (audit 5, F-259)
+                LOGGER.error("A scam message fingerprint became active on its own (%s, #%s, caught by %s server owners): %s",
+                             kind, post_id, post["owners"], str(post.get("sample") or "")[:120])
     finally:
         connection.close()
     clear_cache()
