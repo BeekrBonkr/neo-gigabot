@@ -161,3 +161,19 @@ def test_UXR_16_the_departure_sweep_covers_the_tables_added_since():
     swept = set(departures.SETTINGS_DB_TABLES)
     for table in ("vote_channels", "vote_guild_options", "vote_profiles", "plus_notices", "automation_timed_roles", "guild_limit_boosts"):
         assert table in swept, table
+
+
+def test_UX_110_limit_messages_name_the_next_tier_once_tiers_are_sold(storage, monkeypatch):
+    """Audit 5, UX-110: with buying on, Free hears Plus can be bought too, and a server above Free hears the next tier's number."""
+    tiers.load(storage)
+    try:
+        monkeypatch.setenv("PREMIUM_PURCHASE", "1")
+        assert "or $1.99 a month" in tiers.vote_hint("tags", SERVER)
+        monkeypatch.setattr(tiers, "tier", lambda guild_id: "plus")
+        monkeypatch.setattr(tiers, "limit", lambda key, guild_id: tiers.PLUS[key])
+        assert tiers.vote_hint("tags", SERVER) == f" Pro gives {tiers.PRO['tags']:,} {tiers.NOUNS['tags']}: see the Tiers page on the website."
+        monkeypatch.setenv("PREMIUM_PURCHASE", "0")
+        assert tiers.vote_hint("tags", SERVER) == ""
+    finally:
+        tiers._storage = None
+        tiers.forget()

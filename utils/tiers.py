@@ -310,14 +310,33 @@ USAGE_SQL = {
 }
 
 
+def _on_sale(level: str) -> bool:
+    """Whether the owner turned buying on (PREMIUM_PURCHASE=1, as the website's Premium page) and the tier has a SKU."""
+    import os
+
+    from utils import entitlements
+
+    return os.getenv("PREMIUM_PURCHASE", "").strip() == "1" and entitlements.sku_for(level) is not None
+
+
 def vote_hint(key: str, guild_id: int | None) -> str:
-    """Added to a limit message on Free: what Plus gives, and that votes get it."""
-    if guild_id is None or key not in NOUNS or tier(guild_id) != "free":
+    """Added to a limit message: on Free, what Plus gives and that votes get it (or buying it);
+    above Free, the next tier that raises this limit, if it can be bought (audit 5, UX-110)."""
+    if guild_id is None or key not in NOUNS:
         return ""
-    plus = PLUS[key]
-    if plus <= limit(key, guild_id):
-        return ""
-    return f" Servers that vote get Plus for free, with {plus:,} {NOUNS[key]}: see `/vote`."
+    from utils import entitlements
+
+    level, current = tier(guild_id), limit(key, guild_id)
+    if level == "free":
+        plus = PLUS[key]
+        if plus <= current:
+            return ""
+        bought = " or $1.99 a month" if _on_sale("plus") else ""
+        return f" Servers that vote get Plus for free{bought}, with {plus:,} {NOUNS[key]}: see `/vote`."
+    for higher in entitlements.ORDER[entitlements.ORDER.index(level) + 1:]:
+        if base_for(higher, key) > current and _on_sale(higher):
+            return f" {TIER_NAMES[higher]} gives {base_for(higher, key):,} {NOUNS[key]}: see the Tiers page on the website."
+    return ""
 
 
 def usage(guild_id: int) -> list[dict[str, Any]]:
