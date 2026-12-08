@@ -825,3 +825,30 @@ def test_members_cant_make_automations_post_their_invites_or_scam_links(storage)
     event = build_event("message_sent", world.guild, member=world.sam, channel=world.channel, message=world.message(content="claim at steam-gift.example/x"))
     result = world.process(event)[0]
     assert result["status"] == "failed" and "scam list" in result["detail"]["steps"][-1]["result"] and len(world.channel.sent) == 1
+
+
+def test_channel_blocks_in_the_events_own_channel_check_the_savers_rights_there(storage):
+    """Hardening, 2026-12-08: a channel setting that takes Manage Messages away from
+    whoever saved it stops a purge in that channel, as it would stop them by hand."""
+    from modfakes import Role
+
+    world = World(storage)
+    builder = Person(30, "builder", [world.guild.default_role, Role(6, "Builders", 2, discord.Permissions(manage_guild=True, manage_messages=True))])
+    people = {m.id: m for m in (*world.guild.members, builder)}
+    world.guild.get_member = people.get
+    store.save(storage, world.guild.id, "Test", {"v": 2, "trigger": {"type": "message_sent", "options": {}},
+               "nodes": [{"id": "a", "type": "purge", "options": {"count": 5}}], "links": [flow("trigger", "a")]}, builder.id)
+    world.channel.denied = {builder.id: ("manage_messages",)}
+    result = world.process(_said(world))[0]
+    assert result["status"] == "failed" and "missing Manage Messages in #general" in result["detail"]["steps"][-1]["result"]
+    assert world.channel.calls == []
+
+
+def test_an_automation_cant_take_roles_from_higher_staff(storage):
+    world = World(storage)
+    world.save({"v": 2, "trigger": {"type": "message_sent", "options": {}}, "nodes": [{"id": "a", "type": "remove_role", "options": {"role": "1"}}],
+                "links": [flow("trigger", "a")]})
+    world.sam.roles.append(world.top)  # Top sits above the Mods role of whoever saved it
+    world.sam.roles.append(world.low)
+    result = world.process(_said(world))[0]
+    assert result["status"] == "failed" and "at or above" in result["detail"]["steps"][-1]["result"] and world.low in world.sam.roles

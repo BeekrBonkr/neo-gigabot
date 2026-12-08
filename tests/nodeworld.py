@@ -31,6 +31,8 @@ class Channel:
         return False
 
     def permissions_for(self, member):
+        if member.guild_permissions.administrator:  # as in Discord: an administrator has everything in every channel
+            return discord.Permissions.all()
         allowed = discord.Permissions(member.guild_permissions.value | discord.Permissions(
             view_channel=True, send_messages=True, read_message_history=True, connect=True, speak=True).value)
         for name in getattr(self, "denied", {}).get(member.id, ()):  # a permission overwrite taking something away here

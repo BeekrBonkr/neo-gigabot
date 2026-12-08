@@ -602,12 +602,21 @@ class DiscordExecutor:
             if value and scams.match(str(value)):
                 raise StepError("The message links to a site on the bot's scam list, so it wasn't sent.")
 
-    def _channel(self, step: dict[str, Any], event: Event) -> Any:
+    def _channel(self, step: dict[str, Any], event: Event, automation: dict[str, Any] | None = None) -> Any:
         guild = event.objects["guild"]
         raw = step["options"].get("channel")
         channel = (guild.get_channel(int(raw)) or guild.get_thread(int(raw))) if raw else event.objects.get("channel")
         if channel is None:
             raise StepError("The channel doesn't exist any more." if raw else "This event happened outside a channel; choose one in the step.")
+        needs = access.CHANNEL_NEEDS.get(step.get("type"), {}).get("channel")
+        if automation is not None and not raw and needs:
+            # The channel it happened in can't be checked on saving: the person who saved it must
+            # be able to do this there too, channel settings included (hardening, 2026-12-08).
+            editor = guild.get_member(int(automation["updated_by"]))
+            if editor is not None and editor.id != guild.owner_id:
+                lacking = access.missing_in_channel(channel, editor, needs)
+                if lacking:
+                    raise StepError(f"Not done: whoever {_saved_this(automation)} is missing {', '.join(lacking)} in #{getattr(channel, 'name', channel.id)}.")
         return channel
 
     async def _message(self, event: Event) -> Any:
@@ -1257,7 +1266,7 @@ class DiscordExecutor:
                 await member.move_to(channel, reason=reason)
                 return f"Moved {member.display_name} to {channel.name}"
             if kind == "set_topic":
-                channel = self._channel(step, event)
+                channel = self._channel(step, event, automation)
                 if not hasattr(channel, "topic"):
                     raise StepError("That channel has no topic.")
                 topic = unescaped_text(text)(options.get("topic") or "")[:1024]
@@ -1290,6 +1299,7 @@ class DiscordExecutor:
                     return f"Gave {role.name} to {member.display_name}"
                 if role not in member.roles:
                     return f"{member.display_name} doesn't have {role.name}"
+                self._reachable(guild, member, automation)  # like the other member blocks: never from the owner or higher staff (hardening, 2026-12-08)
                 self._mass_cap(guild.id, "role_removed")
                 self.remember_own(guild.id, member.id, role.id, "role_removed")
                 await member.remove_roles(role, reason=reason)
@@ -1324,7 +1334,7 @@ class DiscordExecutor:
                 await member.edit(nick=nick, reason=reason)
                 return f"Renamed {member.name} to {nick}"
             if kind == "rename_channel":
-                channel = self._channel(step, event)
+                channel = self._channel(step, event, automation)
                 name = unescaped_text(text)(options["name"]).strip()[:100]
                 if not name:
                     raise StepError("The new name came out empty.")
@@ -1340,17 +1350,17 @@ class DiscordExecutor:
             if kind == "run_command":
                 return await self._run_command(step, event, automation, text)
             if kind in ("lock", "unlock"):
-                channel = self._channel(step, event)
+                channel = self._channel(step, event, automation)
                 overwrite = channel.overwrites_for(guild.default_role)
                 overwrite.send_messages = False if kind == "lock" else None
                 await channel.set_permissions(guild.default_role, overwrite=overwrite, reason=reason)
                 return f"{'Locked' if kind == 'lock' else 'Unlocked'} #{channel.name}"
             if kind == "slowmode":
-                channel = self._channel(step, event)
+                channel = self._channel(step, event, automation)
                 await channel.edit(slowmode_delay=int(options["seconds"]), reason=reason)
                 return f"Set slowmode in #{channel.name} to {options['seconds']}s"
             if kind == "purge":
-                channel = self._channel(step, event)
+                channel = self._channel(step, event, automation)
                 self._mass_cap(guild.id, "purged", int(options["count"]))  # counted up front: the most it may clear
                 removed = await channel.purge(limit=int(options["count"]), check=lambda m: not m.pinned, reason=reason)
                 return f"Cleared {len(removed)} messages in #{channel.name}"

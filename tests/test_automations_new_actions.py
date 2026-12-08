@@ -116,6 +116,7 @@ def test_set_the_topic(storage):
         edits.append(kwargs)
 
     channel.topic, channel.edit = "old", edit
+    channel.permissions_for = lambda member: __import__("discord").Permissions.all()  # the saver may edit this channel
     cog = Automations(bot)
     event = build_event("message_sent", guild, member=sam, channel=channel)
     automation = {"id": 1, "name": "T", "guild_id": guild.id, "updated_by": mod.id, "rule": {}}

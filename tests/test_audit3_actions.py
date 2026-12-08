@@ -115,6 +115,7 @@ def test_topic_edits_are_not_held_to_two_per_ten_minutes(storage):
         edits.append(kwargs)
 
     channel.topic, channel.edit = "", edit
+    channel.permissions_for = lambda member: __import__("discord").Permissions.all()  # the saver may edit this channel
     cog = Automations(bot)
     event = build_event("message_sent", guild, member=sam, channel=channel)
     automation = {"id": 1, "name": "Topic", "guild_id": guild.id, "updated_by": mod.id, "rule": {}}

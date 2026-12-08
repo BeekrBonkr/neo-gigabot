@@ -99,6 +99,7 @@ def _topic_setup(storage):
             channel.name = kwargs["name"]
 
     channel.topic, channel.edit = "old", edit
+    channel.permissions_for = lambda member: discord.Permissions.all()  # the saver may edit this channel (checked at run time since 2026-12-08)
     cog = Automations(bot)
     event = build_event("message_sent", guild, member=sam, channel=channel)
     automation = {"id": 1, "name": "T", "guild_id": guild.id, "updated_by": mod.id, "rule": {}}
