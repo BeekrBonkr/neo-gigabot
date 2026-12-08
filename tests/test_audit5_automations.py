@@ -303,7 +303,6 @@ def test_invites_are_taken_out_of_embeds_replies_dms_and_masked_links(storage):
         store.delete(storage, again.guild.id, store.find(storage, again.guild.id, kind)["id"])
 
 
-@pytest.mark.xfail(strict=True, reason="AUT-4: Edit message (and Post in the log channel, Set topic, /say run as a command) relay a member's invite untouched")
 def test_AUT_4_edit_message_cannot_relay_a_members_invite(storage):
     world = World(storage)
     world.save(rule_of({"id": "a", "type": "edit_message", "options": {"content": "Last to react: {member.name}"}}))
@@ -313,7 +312,6 @@ def test_AUT_4_edit_message_cannot_relay_a_members_invite(storage):
     assert own.calls and "discord.gg/theirs" not in own.calls[0][1]
 
 
-@pytest.mark.xfail(strict=True, reason="AUT-4: a scam-list link is refused in Send message but posted by Post in the log channel")
 def test_AUT_4_the_log_channel_block_refuses_scam_list_links(storage):
     from utils import scamlinks
 

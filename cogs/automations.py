@@ -622,7 +622,8 @@ class DiscordExecutor:
         from utils import scamlinks
         from utils.automod import INVITE_PATTERN
 
-        typed = " ".join(str(step["options"].get(key) or "") for key in ("content", "embed_title", "embed_description")).lower()
+        # what the block itself says (any of its texts, a command's arguments too): an invite typed there stays
+        typed = " ".join(str(value) for value in [*step.get("options", {}).values(), *step.get("args", {}).values()] if isinstance(value, str)).lower()
         invite = re.compile(r"(?:<?https?://)?(?:www\.)?" + INVITE_PATTERN.pattern + ">?", re.IGNORECASE)
 
         def clean(value: str | None) -> str | None:
@@ -639,6 +640,12 @@ class DiscordExecutor:
         for value in (parts.get("content"), embed and embed.title, embed and embed.description):
             if value and scams.match(str(value)):
                 raise StepError("The message links to a site on the bot's scam list, so it wasn't sent.")
+
+    def _clean_text(self, step: dict[str, Any], value: str | None) -> str | None:
+        """_member_links_out for a single text (a topic, an edit, the log channel) (audit 5, F-215)."""
+        parts = {"content": value}
+        self._member_links_out(step, parts)
+        return parts["content"]
 
     def _channel(self, step: dict[str, Any], event: Event, automation: dict[str, Any] | None = None) -> Any:
         guild = event.objects["guild"]
@@ -793,7 +800,7 @@ class DiscordExecutor:
             return f"Would set autoplay to {options.get('mode')} for this session"
         return "Would leave the voice channel"
 
-    def _reply_to(self, options: dict[str, Any], event: Event) -> Any:
+    def _reply_to(self, options: dict[str, Any], event: Event, step: dict[str, Any] | None = None) -> Any:
         """Where a command's reply goes, as a coroutine taking the message's parts (None: nowhere)."""
         guild, member = event.objects["guild"], event.objects.get("member")
         where = options.get("reply", "here")
@@ -815,6 +822,8 @@ class DiscordExecutor:
                 raise StepError("This event happened outside a channel; choose where the reply goes.")
 
         async def send(payload: dict[str, Any]) -> Any:
+            # a command's answer (/say {message.content}) follows the same link rules as a message block (audit 5, F-215)
+            self._member_links_out(step or {"options": options}, payload)
             self._no_adult_links(target, payload.get("content"), payload.get("embed"))
             if where == "dm" and not self._dm_allowed(guild.id):  # the DM caps count a reply by DM too (audit 5, F-214)
                 return None
@@ -851,7 +860,7 @@ class DiscordExecutor:
                 values[option["name"]] = command_catalog.convert(option, filled, guild)
             except command_catalog.OptionError as exc:
                 raise StepError(f"/{name}: {exc}") from exc
-        deliver = self._reply_to(options, event)
+        deliver = self._reply_to(options, event, step)
         gate = command_runner.DM_GATE.set(self._dm_allowed)  # the command's own DMs count toward the caps (audit 5, F-214)
         try:
             outcome = await command_runner.run(self.bot, command, guild, editor, channel, values, deliver, automation_id=automation.get("id", 0),
@@ -1063,7 +1072,7 @@ class DiscordExecutor:
         elif kind == "voice":
             made = await guild.create_voice_channel(name, category=parent, user_limit=int(options.get("user_limit") or 0), **extra)
         else:
-            topic = unescaped_text(text)(options.get("topic") or "")[:1024] or None
+            topic = self._clean_text(step, unescaped_text(text)(options.get("topic") or "")[:1024]) or None
             made = await guild.create_text_channel(name, category=parent, topic=topic, slowmode_delay=int(options.get("slowmode") or 0), **extra)
         hooks.bot_channel(guild.id, channel_id=made.id)
         event.objects["created_channel"] = made
@@ -1267,7 +1276,7 @@ class DiscordExecutor:
                 message = await self._message(event)
                 if self.bot.user is None or getattr(message.author, "id", None) != self.bot.user.id:
                     raise StepError("Only a message the bot sent can be edited.")
-                content = text(options["content"])[:2000]
+                content = self._clean_text(step, text(options["content"])[:2000]) or ""
                 if not content.strip():
                     raise StepError("The new text came out empty.")
                 self._no_adult_links(getattr(message, "channel", None) or event.objects.get("channel"), content)
@@ -1316,7 +1325,7 @@ class DiscordExecutor:
                 channel = self._channel(step, event, automation)
                 if not hasattr(channel, "topic"):
                     raise StepError("That channel has no topic.")
-                topic = unescaped_text(text)(options.get("topic") or "")[:1024]
+                topic = self._clean_text(step, unescaped_text(text)(options.get("topic") or "")[:1024]) or ""
                 if (channel.topic or "") == topic:
                     return f"#{channel.name} already has that topic"
                 if not self._channel_edit_allowed(channel):
@@ -1329,7 +1338,7 @@ class DiscordExecutor:
                 channel = guild.get_channel(channel_id) if channel_id else None
                 if channel is None:
                     raise StepError("This server has no logging channel set.")
-                content = text(options["content"])[:2000]
+                content = self._clean_text(step, text(options["content"])[:2000])
                 self._no_adult_links(channel, content)
                 sent = await channel.send(content, allowed_mentions=discord.AllowedMentions.none())
                 event.objects["sent"] = sent
