@@ -143,7 +143,8 @@ def _dashes() -> list[str]:
 
 def test_the_dashes_left_in_replies_are_the_five_from_before_the_range():
     """Nothing added since 345265a uses an em or en dash; these five are older (UXR-13 lists them)."""
-    assert _dashes() == ["cogs/music.py:3262", "cogs/music.py:3319", "cogs/settings.py:1134", "cogs/settings.py:1154", "cogs/settings.py:1204"]
+    files = [found.rsplit(":", 1)[0] for found in _dashes()]  # by file: line numbers move with every edit
+    assert files == ["cogs/music.py", "cogs/music.py", "cogs/settings.py", "cogs/settings.py", "cogs/settings.py"]
 
 
 @pytest.mark.xfail(strict=True, reason="UXR-13: five replies still join clauses with an em dash (/playlist profile and liked, /settings), against the owner's no-dash rule")
