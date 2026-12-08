@@ -364,7 +364,8 @@ STEPS: dict[str, dict[str, Any]] = {
     "add_role": {"label": "Give the member a role", "group": "Members", "needs": "member", "bot": ["manage_roles"],
                  "editor": ["manage_roles"], "fields": [field("role", "Role", "role", required=True)]},
     "remove_role": {"label": "Take a role from the member", "group": "Members", "needs": "member", "bot": ["manage_roles"],
-                    "editor": ["manage_roles"], "fields": [field("role", "Role", "role", required=True)]},
+                    "editor": ["manage_roles"], "danger": "This takes a role from members automatically.",
+                    "fields": [field("role", "Role", "role", required=True)]},
     "temp_role": {"label": "Give the member a role for a while", "group": "Members", "needs": "member", "bot": ["manage_roles"],
                   "editor": ["manage_roles"],
                   "fields": [field("role", "Role", "role", required=True),
@@ -396,6 +397,7 @@ STEPS: dict[str, dict[str, Any]] = {
                        "fields": [field("channel", "Channel", "channel", help="Leave empty for the channel it happened in."),
                                   field("reason", "Reason (optional)", "template", max=500, help="Shown in the server's audit log.")]},
     "lock": {"label": "Lock a channel", "group": "Channels", "bot": ["manage_roles"], "editor": ["manage_channels"],
+             "danger": "This stops everyone from talking in a channel automatically.",
              "fields": [field("channel", "Channel", "channel", help="Leave empty for the channel it happened in.")]},
     "unlock": {"label": "Unlock a channel", "group": "Channels", "bot": ["manage_roles"], "editor": ["manage_channels"],
                "fields": [field("channel", "Channel", "channel")]},
@@ -428,6 +430,7 @@ STEPS: dict[str, dict[str, Any]] = {
                     "help": "Posts in the server's logging channel (set in the bot's settings). Nobody is pinged.",
                     "fields": [field("content", "Text", "template", required=True, max=2000)]},
     "timeout_member": {"label": "Time out the member", "group": "Moderation", "needs": "member", "bot": ["moderate_members"], "editor": ["moderate_members"],
+                       "danger": "This times members out automatically.",
                        "fields": [field("seconds", "How long", "duration", required=True, min=60, max=28 * 86400, default=600),
                                   field("reason", "Reason", "template", max=500, default="Broke a server rule"),
                                   field("notify", "DM them about it", "bool", default=True)]},
@@ -972,6 +975,9 @@ def _command(step: dict[str, Any]) -> dict[str, Any] | None:
     return commands.get(step.get("options", {}).get("command", ""))
 
 
+PING_DANGER = "This can ping @everyone or roles automatically (at most twice in 10 minutes per server)."
+
+
 def dangers(rule: dict[str, Any]) -> list[str]:
     """The warnings someone has to tick before saving this rule."""
     seen = []
@@ -979,6 +985,8 @@ def dangers(rule: dict[str, Any]) -> list[str]:
         warning = STEPS.get(step["type"], {}).get("danger") or (_command(step) or {}).get("danger")
         if warning and warning not in seen:
             seen.append(warning)
+        if step.get("options", {}).get("ping_roles") and PING_DANGER not in seen:
+            seen.append(PING_DANGER)
     return seen
 
 

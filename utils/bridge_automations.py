@@ -344,6 +344,27 @@ class AutomationRoutes:
         except model.RuleError as exc:
             raise self.Error(400, str(exc), field=exc.where) from None
 
+    @staticmethod
+    async def _tell_risky_save(guild: Any, member: Any, saved: dict[str, Any], rule: dict[str, Any], before: dict[str, Any] | None) -> None:
+        """Post in the log channel when an automation with risky blocks (the ones that ask for a
+        confirmation tick) is published, or its risks or its saver change, so staff see it even
+        if someone else built it (hardening, 2026-12-08)."""
+        risks = model.dangers(rule)
+        if not risks:
+            return
+        if before is not None and model.dangers(before.get("rule") or {}) == risks and int(before.get("updated_by") or 0) == member.id:
+            return
+        channel = access._log_channel(guild)
+        if channel is None:
+            return
+        embed = discord.Embed(title="Automation with risky blocks published", color=discord.Color.orange(),
+                              description=f"**{discord.utils.escape_markdown(saved['name'])}**, published by {member.mention}. It runs with their permissions.\n"
+                                          + "\n".join(f"• {risk}" for risk in risks))
+        try:
+            await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+        except (discord.HTTPException, AttributeError):
+            pass  # the log channel is gone or closed to the bot: the save still stands
+
     async def h_automations_action(self, request: web.Request) -> web.Response:
         guild = self._guild(request)
         body = await self._json(request)
@@ -380,6 +401,7 @@ class AutomationRoutes:
                 raise self.Error(400, str(exc), field="name") from None
             if first and not get_guild_settings(self.storage, guild.id).get("automations_enabled"):
                 update_guild_settings(self.storage, guild.id, {"automations_enabled": True})  # building the first one is setting the module up
+            await self._tell_risky_save(guild, member, saved, rule, before)
             return web.json_response({"ok": True, "detail": f"{'Published' if before else 'Created'} the automation {saved['name']}", "id": saved["id"],
                                       "version": saved["version"],
                                       "warnings": access.bot_warnings(guild, rule) + model.private_reply_notes(rule), "before": before})

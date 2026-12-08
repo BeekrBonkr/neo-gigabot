@@ -132,8 +132,24 @@ def test_building_saving_and_switching(storage):
         purge = {"trigger": {"type": "message_sent"}, "steps": [{"type": "purge", "options": {"count": 10}}]}
         status, reply = await post(user_id=ADMIN, action="save", name="Purge", rule=purge)
         assert status == 409 and reply["field"] == "confirm"
-        status, reply = await post(user_id=ADMIN, action="save", name="Purge", rule=purge, confirmed=True)
-        assert status == 200
+        from utils.automations import access
+
+        posted = []
+
+        class LogChannel:
+            async def send(self, **kwargs):
+                posted.append(kwargs["embed"])
+
+        access.LOG_CHANNEL_OF = lambda guild: LogChannel()
+        try:
+            status, reply = await post(user_id=ADMIN, action="save", name="Purge", rule=purge, confirmed=True)
+            assert status == 200
+            # staff hear about a risky automation once, not on every save that changes nothing risky (hardening, 2026-12-08)
+            assert len(posted) == 1 and "Purge" in posted[0].description and model.STEPS["purge"]["danger"] in posted[0].description
+            status, reply = await post(user_id=ADMIN, action="save", name="Purge", rule=purge, confirmed=True, id=reply["id"])
+            assert status == 200 and len(posted) == 1
+        finally:
+            access.LOG_CHANNEL_OF = None
 
         status, reply = await post(user_id=MANAGER, action="toggle", id=automation_id, enabled=False)
         assert status == 200 and not store.get(w.storage, GUILD, automation_id)["active"]

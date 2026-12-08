@@ -98,7 +98,7 @@ def test_dangerous_steps_and_permissions_are_listed():
     cleaned = model.validate_rule(rule(steps=[{"type": "purge", "options": {"count": 50}},
                                               {"type": "add_role", "options": {"role": "9"}},
                                               {"type": "send_message", "options": {"content": "x", "ping_roles": True}}]))
-    assert model.dangers(cleaned) == [model.STEPS["purge"]["danger"]]
+    assert model.dangers(cleaned) == [model.STEPS["purge"]["danger"], model.PING_DANGER]  # role pings ask too (hardening, 2026-12-08)
     bot, editor = model.permissions_needed(cleaned)
     assert {"manage_messages", "manage_roles", "mention_everyone"} <= editor and "send_messages" in bot
     assert model.role_ids(cleaned) == {9}
