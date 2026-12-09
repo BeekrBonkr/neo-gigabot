@@ -1707,11 +1707,14 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
 
                 text_channel = self.bot.get_channel(state.text_channel_id) if state.text_channel_id else None
                 if isinstance(text_channel, discord.abc.Messageable):
-                    await self.bot.embeds.info(
-                        text_channel,
-                        "Disconnected",
-                        "Left the voice channel because the queue stayed empty.",
-                    )
+                    try:  # best-effort, like the Now Playing post: the bot may have lost access to the channel
+                        await self.bot.embeds.info(
+                            text_channel,
+                            "Disconnected",
+                            "Left the voice channel because the queue stayed empty.",
+                        )
+                    except discord.HTTPException as error:
+                        LOGGER.info("Could not post the idle disconnect in %s: %s", state.text_channel_id, error)
             except asyncio.CancelledError:
                 pass
             finally:

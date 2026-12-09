@@ -43,6 +43,7 @@ class FakeEmbeds:
         self.errors: list[str] = []
         self.fail_send_with: Exception | None = None
         self.send_attempts = 0
+        self.info_sent: list[str] = []
 
     def field(self, name: str, value: str, inline: bool = False):
         return (name, value, inline)
@@ -60,7 +61,9 @@ class FakeEmbeds:
         self.errors.append(description)
 
     async def info(self, target, title: str, description: str, **_):
-        pass
+        if self.fail_send_with is not None:
+            raise self.fail_send_with
+        self.info_sent.append(title)
 
 
 class FakeSource:
@@ -178,6 +181,32 @@ def test_a_forbidden_announcement_stops_posting_to_that_channel_for_the_session(
     # Three tracks play, but only the first one tries to post: the channel is dropped after the 403.
     assert len(h.voice.played) == 3 and h.embeds.send_attempts == 1
     assert h.state.text_channel_id is None
+
+
+def test_an_idle_disconnect_survives_losing_access_to_the_text_channel(monkeypatch) -> None:
+    import cogs.music as music_module
+
+    monkeypatch.setattr(music_module, "IDLE_DISCONNECT_SECONDS", 0)
+
+    async def go() -> Harness:
+        h = Harness(asyncio.get_running_loop(), [])
+        h.embeds.fail_send_with = _forbidden()
+        disconnected = []
+
+        async def _disconnect(force: bool = False) -> None:
+            disconnected.append(force)
+
+        h.voice.is_playing = lambda: False
+        h.voice.is_paused = lambda: False
+        h.voice.disconnect = _disconnect
+        h.cog.reset_session_volume = lambda gid: None  # type: ignore[method-assign]
+        await Music.schedule_idle_disconnect(h.cog, GUILD_ID)
+        task = h.state.idle_disconnect_task
+        await asyncio.wait_for(task, timeout=2)
+        assert task.exception() is None and disconnected == [False]
+        return h
+
+    asyncio.run(go())
 
 
 def test_orphaned_player_is_stopped_and_track_retried() -> None:
