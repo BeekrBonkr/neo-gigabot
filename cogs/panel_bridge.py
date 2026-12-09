@@ -637,6 +637,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
                 else None,
                 "latency_ms": latency_ms,
                 "started_at": _iso(bot.start_time),
+                "commit": getattr(bot, "boot_commit", None),  # the commit the bot started from (utils/boot_commit.py)
                 "guild_count": len(bot.guilds),
                 "member_total": sum(g.member_count or 0 for g in bot.guilds),
                 "cached_users": len(bot.users),

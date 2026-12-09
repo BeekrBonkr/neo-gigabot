@@ -13,7 +13,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from utils import busy, discord_patches, error_alerts, tier_rules, tiers, usage_counts, user_app
+from utils import boot_commit, busy, discord_patches, error_alerts, tier_rules, tiers, usage_counts, user_app
 from cogs.voting import uncredited_notice
 from utils.automations import hooks as automation_hooks
 from utils.command_log import record_command
@@ -141,6 +141,7 @@ class GigaBot(commands.Bot):
         self.image_tools = ImageToolkit(self)
         self.samples = SampleStore(self)
         self.start_time = discord.utils.utcnow()
+        self.boot_commit = boot_commit.read(self.project_root)  # the code that is running, for the owner panel
         self.tree.on_error = self.on_app_command_error
         self.tree.interaction_check = self.on_tree_interaction_check
         # One shared session for all outbound HTTP (Reddit JSON, weather, Giphy,

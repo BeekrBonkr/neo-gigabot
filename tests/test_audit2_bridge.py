@@ -316,12 +316,14 @@ def test_status_names_the_storage_path_and_the_build(storage):
     cog.bot.config = NS(owner_id=OWNER, beta=True, weather_enabled=False, giphy_enabled=False, support_server_invite="")
     cog.bot.application_id = None
     cog.bot.user = NS(id=999, display_avatar=None, __str__=None)
+    cog.bot.boot_commit = {"sha": "a" * 40, "subject": "Music: a fix", "url": "https://github.com/o/r/commit/" + "a" * 40}
 
     async def body(client):
         return await (await client.get("/v1/status", headers=AUTH)).json()
 
     status = _run(cog, body)
     assert status["storage_path"] == str(storage.resolve()) and status["beta"] is True
+    assert status["commit"]["sha"] == "a" * 40  # the commit the bot started from, for Operations
 
 
 def test_the_server_list_hides_music_in_a_channel_the_member_cannot_see(storage):
