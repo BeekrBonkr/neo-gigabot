@@ -48,8 +48,25 @@ run_pip() { as_owner "$PIP" "$@"; }
 
 version() { run_pip show yt-dlp 2>/dev/null | awk '/^Version:/ {print $2}'; }
 
-# Wheels only (no setup script is run), nothing but yt-dlp itself, one exact version.
-install_version() { run_pip install --quiet --only-binary=:all: --no-deps "yt-dlp==$1"; }
+# Wheels only (no setup script is run), one exact version, no other dependencies: yt-dlp itself, then the
+# yt-dlp-ejs version that release asks for. yt-dlp solves YouTube's JavaScript challenges with deno and the
+# yt-dlp-ejs scripts, and each release supports exactly one yt-dlp-ejs version (without it, formats go missing).
+install_version() {
+    run_pip install --quiet --only-binary=:all: --no-deps "yt-dlp==$1"
+    local ejs
+    ejs=$(as_owner "$PYTHON" -c '
+import importlib.metadata as m, re
+for requirement in m.requires("yt-dlp") or []:
+    found = re.match(r"yt-dlp-ejs\s*==\s*([^;\s]+)", requirement)
+    if found:
+        print(found.group(1))
+        break
+') || ejs=""
+    if [ -n "$ejs" ]; then
+        run_pip install --quiet --only-binary=:all: --no-deps "yt-dlp-ejs==$ejs" \
+            || echo "could not install yt-dlp-ejs $ejs; YouTube may lose some formats" >&2
+    fi
+}
 
 # yt-dlp has to find a playable stream for CHECK_URL, as the bot would.
 extraction_works() {

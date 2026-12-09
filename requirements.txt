@@ -11,7 +11,9 @@ python-dotenv>=1.0.1
 # yt-dlp is a floor, not a pin: YouTube breaks stale releases every few weeks
 # (symptom: ffmpeg "HTTP error 403 Forbidden" on every track). Keep it fresh with
 # scripts/update_ytdlp.sh / the neo-gigabot-ytdlp-update.timer unit.
-yt-dlp>=2026.10.26
+# [default] brings yt-dlp-ejs, the exact version that release needs: with deno on the PATH
+# (~/.local/bin/deno on frog-03) it solves YouTube's JavaScript challenges.
+yt-dlp[default]>=2026.10.26
 Pillow>=11.2.1
 aiohttp>=3.11.18
 pyfiglet>=1.0.2
