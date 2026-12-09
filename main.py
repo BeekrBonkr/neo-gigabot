@@ -436,12 +436,21 @@ class GigaBot(commands.Bot):
             )
             return
 
-        # Anything else is a genuine bug, not routine control flow - this is the
-        # only branch worth a full traceback. discord.py wraps the command
-        # body's real exception in CommandInvokeError; unwrap .original so the
-        # command log and the logs show the actual exception type (e.g.
-        # "ValueError") instead of "CommandInvokeError" for every single bug.
+        # discord.py wraps the command body's real exception in CommandInvokeError; unwrap .original so the
+        # command log and the logs show the actual exception type (e.g. "ValueError") instead of
+        # "CommandInvokeError" for every single bug.
         original = getattr(error, "original", error)
+
+        if isinstance(original, discord.NotFound) and original.code == 10062:
+            # Unknown interaction: Discord dropped it before the bot answered (its 3 seconds ran out, a network blip
+            # does it). Nobody is left to answer, and replying again would only raise the same error out of here.
+            self.logger.warning("The interaction for /%s expired before the bot answered",
+                                getattr(command, "qualified_name", "?"))
+            await record_command(self.storage_path, interaction, command, status="EXPIRED", error="interaction expired")
+            return
+
+        # Anything else is a genuine bug, not routine control flow - this is the
+        # only branch worth a full traceback.
         # extra: the command log and the panel's error spike rule cover these, not the error alerts
         self.logger.exception("Unhandled app command error", exc_info=original, extra={"alert": False})
         await record_command(self.storage_path, interaction, command, status="ERROR", error=type(original).__name__)
