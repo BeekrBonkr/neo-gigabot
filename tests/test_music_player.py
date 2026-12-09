@@ -42,11 +42,13 @@ class FakeEmbeds:
         self.sent: list[str] = []
         self.errors: list[str] = []
         self.fail_send_with: Exception | None = None
+        self.send_attempts = 0
 
     def field(self, name: str, value: str, inline: bool = False):
         return (name, value, inline)
 
     async def send(self, target, *, title: str, **_):
+        self.send_attempts += 1
         if self.fail_send_with is not None:
             raise self.fail_send_with
         self.sent.append(title)
@@ -166,6 +168,16 @@ def test_announce_failure_does_not_kill_playback() -> None:
     # With it, both still play; only the announcement is lost.
     assert len(h2.voice.played) == 2 and h2.embeds.sent == []
     assert h2.state.playback_task is None
+
+
+def test_a_forbidden_announcement_stops_posting_to_that_channel_for_the_session() -> None:
+    def setup(h: Harness) -> None:
+        h.embeds.fail_send_with = _forbidden()
+
+    h = _run([0, 0, 0], [_track("a"), _track("b"), _track("c")], setup)
+    # Three tracks play, but only the first one tries to post: the channel is dropped after the 403.
+    assert len(h.voice.played) == 3 and h.embeds.send_attempts == 1
+    assert h.state.text_channel_id is None
 
 
 def test_orphaned_player_is_stopped_and_track_retried() -> None:

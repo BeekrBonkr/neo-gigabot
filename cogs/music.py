@@ -1092,6 +1092,14 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
         if state.session is None:
             state.text_channel_id = channel_id
 
+    def forget_text_channel_if_forbidden(self, state: GuildMusicState, error: discord.HTTPException) -> None:
+        """The bot lost access to the channel its music posts go to: stop posting there for
+        this session instead of failing on every track. The next /play from a channel it
+        can use sets a new one."""
+        if isinstance(error, discord.Forbidden) and state.text_channel_id is not None:
+            LOGGER.info("Stopped music posts in channel %s (guild %s): no access", state.text_channel_id, state.guild_id)
+            state.text_channel_id = None
+
     def check_remote_access(self, interaction: discord.Interaction) -> tuple[bool, str | None]:
         """Gate for the music remote: the bot must be in voice, the user must be
         sitting in that same channel, and DJ mode (djadmin override included)
@@ -1813,6 +1821,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
                             )
                         except discord.HTTPException as error:
                             LOGGER.info("Could not post a playback error in %s: %s", state.text_channel_id, error)
+                            self.forget_text_channel_if_forbidden(state, error)
                     continue
 
                 refusal = (self.adult_refusal(track, getattr(voice_client, "channel", None)) or self.live_refusal(track, guild_id)
@@ -1826,6 +1835,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
                             await self.bot.embeds.warning(text_channel, "Skipped", refusal)
                         except discord.HTTPException as error:
                             LOGGER.info("Could not post a skip notice in %s: %s", state.text_channel_id, error)
+                            self.forget_text_channel_if_forbidden(state, error)
                     continue
 
                 finished = asyncio.Event()
@@ -1883,6 +1893,7 @@ class Music(commands.GroupCog, group_name="music", group_description="Music play
                             guild_id,
                             exc,
                         )
+                        self.forget_text_channel_if_forbidden(state, exc)
 
                 if not resumed:
                     hooks.music_track_started(self.bot, guild, getattr(voice_client, "channel", None), track)
