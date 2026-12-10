@@ -16,8 +16,9 @@ LINK = f"https://discord.com/channels/{GUILD_ID}/{CHANNEL_ID}/{MESSAGE_ID}"
 
 
 class Role:
-    def __init__(self, role_id, name, position, *, managed=False, default=False):
+    def __init__(self, role_id, name, position, *, managed=False, default=False, perms=None):
         self.id, self.name, self.position, self.managed, self._default = role_id, name, position, managed, default
+        self.permissions = perms or discord.Permissions.none()
         self.color = SimpleNamespace(value=0)
 
     def is_default(self):
@@ -82,6 +83,7 @@ def _world(storage):
     roles = {r.id: r for r in (
         Role(GUILD_ID, "@everyone", 0, default=True), Role(11, "member", 1), Role(12, "helper", 2), Role(13, "mod", 3),
         Role(14, "booster", 1, managed=True), Role(15, "botrole", 5), Role(16, "admin", 6),
+        Role(17, "trial mod", 2, perms=discord.Permissions(kick_members=True)),
     )}
     channel, locked = Channel(CHANNEL_ID, "roles"), Channel(501, "locked", allowed=False)
     channel.messages[MESSAGE_ID] = Message(MESSAGE_ID, channel)
@@ -135,7 +137,8 @@ def test_add_reacts_and_stores_and_enforces_role_rules(storage):
         async with TestClient(TestServer(cog.build_app())) as client:
             ok = await _post(client, "add", user_id="1", message_link=LINK, emoji="🎮", role_id="12")
             assert ok.status == 200
-            for role_id, fragment in (("13", "your own highest role"), ("16", "above the bot"), ("14", "managed"), (str(GUILD_ID), "@everyone"), ("404", "no longer exists")):
+            for role_id, fragment in (("13", "your own highest role"), ("16", "above the bot"), ("14", "managed"), (str(GUILD_ID), "@everyone"), ("404", "no longer exists"),
+                                     ("17", "moderation permissions")):
                 refused = await _post(client, "add", user_id="1", message_link=LINK, emoji="⭐", role_id=role_id)
                 assert refused.status in (403, 404) and fragment in (await refused.json())["error"], role_id
             assert (await _post(client, "add", user_id="2", message_link=LINK, emoji="⭐", role_id="11")).status == 403  # not an admin

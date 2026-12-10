@@ -13,14 +13,14 @@ from discord.ext import commands
 from PIL import Image
 
 import main
-from cogs import image_animate, image_edit, image_filters, image_memes, image_menu, images
+from cogs import audio, image_animate, image_edit, image_filters, image_memes, image_menu, images
 from cogs.image_menu import NOT_GIVEN, EffectForm, EffectPicker, build_catalog, form_parameters, parse_field
 from utils.embeds import EmbedManager
 from utils.imaging import ImageToolkit
 from utils.settings import update_guild_settings
 
 GUILD_ID = 4242
-IMAGE_COGS = [images, image_filters, image_animate, image_memes, image_edit, image_menu]
+IMAGE_COGS = [images, image_filters, image_animate, image_memes, image_edit, audio, image_menu]
 # What a person would type into the form for each command that asks.
 FORM_ANSWERS = {
     "image transform rotate": {"angle": "90"},
@@ -153,7 +153,7 @@ class Harness:
             raise AssertionError("the clicked message should have been used")
 
         async def send_file(interaction, *, data, filename, title, description=None):
-            self.sent.append({"data": data, "filename": filename, "title": title})
+            self.sent.append({"data": data, "filename": filename, "title": title, "description": description})
 
         async def send_error(interaction, title, description):
             self.errors.append((title, description))
@@ -216,10 +216,10 @@ def test_every_command_with_settings_shows_them_in_a_form(storage):
             if any(p.name not in ("attachment", "message_link", "user", "into") for p in command.parameters)
         }
         assert asking == with_settings and set(FORM_ANSWERS) <= asking
-        assert {"filter hue", "animate spin", "animate bitcrush", "image effects jpegify", "edit border"} <= asking  # optional settings count
+        assert {"filter hue", "animate spin", "audio bitcrush", "image effects jpegify", "edit border"} <= asking  # optional settings count
         assert not {"filter invert", "image transform flip", "memegen jail", "image template doom"} & asking  # nothing to set: runs at once
         assert [p.name for p in form_parameters(offered["image text toptext"])] == ["text", "max_size"]  # required first
-        assert len(form_parameters(offered["image transform crop"])) == 5 and len(form_parameters(offered["animate bitcrush"])) == 5
+        assert len(form_parameters(offered["image transform crop"])) == 5 and len(form_parameters(offered["audio bitcrush"])) == 5
         hue = EffectForm(harness.cog, None, offered["filter hue"], form_parameters(offered["filter hue"]))
         assert hue.fields[0][1].default == "180" and hue.fields[0][1].required is False  # filled in with what the command does unasked
         for name in asking:  # every form can be built, within Discord's limits
@@ -252,7 +252,7 @@ def test_every_offered_command_runs_on_the_clicked_image(storage):
     async def body(harness):
         results = {}
         for name, command in harness.offered().items():
-            if name == "animate bitcrush":
+            if name == "audio bitcrush":
                 continue  # needs a video or a sound file in the message: test_bitcrush clicks one
             harness.sent.clear(), harness.errors.clear()
             interaction, origin = FakeInteraction(), FakeInteraction()
@@ -360,10 +360,18 @@ def test_quote_menu_quotes_the_clicked_message(storage):
 
     async def body(harness):
         assert harness.bot.tree.get_command("Quote Message", type=discord.AppCommandType.message) is not None
-        await harness.cog.quote_message(FakeInteraction(), types.SimpleNamespace(content="tests are **worth** it", author=author, guild=None))
-        assert harness.errors == [] and harness.sent[0]["filename"] == "quote.png"
-        await harness.cog.quote_message(FakeInteraction(), types.SimpleNamespace(content="", author=author, guild=None))
-        assert harness.errors == [("Quote Failed", "That message does not have any text to quote.")]
+        message = types.SimpleNamespace(content="tests are **worth** it", author=author, guild=None)
+        interaction = FakeInteraction()
+        await harness.cog.quote_message(interaction, message)  # a private list of styles first
+        picker = interaction.response.sent[0]["view"]
+        assert isinstance(picker, image_menu.QuoteStylePicker) and interaction.response.sent[0]["ephemeral"]
+        values = [option.value for option in picker.children[0].options]
+        assert values[0] == "random" and "portrait" in values and "stagetalk" in values
+        await harness.cog.run_quote(FakeInteraction(), message, "portrait")
+        assert harness.errors == [] and harness.sent[0]["filename"] == "quote.png" and "Portrait" in harness.sent[0]["description"]
+        empty = FakeInteraction()
+        await harness.cog.quote_message(empty, types.SimpleNamespace(content="", author=author, guild=None))
+        assert "Nothing To Quote" in empty.response.sent[0]["embed"].title and harness.sent[1:] == []
 
     run(storage, body)
     update_guild_settings(storage, GUILD_ID, {"blocked_commands": ["image text quote"]})
@@ -374,3 +382,34 @@ def test_quote_menu_quotes_the_clicked_message(storage):
         assert harness.sent == [] and "Command Disabled" in interaction.response.sent[0]["embed"].title
 
     run(storage, blocked)
+
+
+def test_quote_menu_counts_as_one_of_the_members_image_jobs(storage):
+    """Audit 3 F-146: a member with two pictures in the works can't start a quote too."""
+    from utils.imaging import MAX_JOBS_PER_USER, USER_BUSY_MESSAGE
+
+    author = types.SimpleNamespace(display_avatar=None, display_name="Somebody", name="somebody", mention="<@2>", id=2)
+
+    async def body(harness):
+        harness.bot.image_tools._user_jobs[1] = MAX_JOBS_PER_USER  # user 1 (FakeInteraction) is busy
+        await harness.cog.run_quote(FakeInteraction(), types.SimpleNamespace(content="hello", author=author, guild=None), "portrait")
+        assert harness.sent == [] and harness.errors == [("Quote Failed", USER_BUSY_MESSAGE)]
+
+    run(storage, body)
+
+
+def test_the_picker_and_the_datamosh_panel_say_when_they_time_out(storage):
+    # audit UX-26
+    async def body(harness):
+        origin = FakeInteraction()
+        picker = EffectPicker(harness.cog, origin, message_with_image())
+        await picker.on_timeout()
+        assert origin.edited == 1 and all(item.disabled for item in picker.children)
+
+        command = harness.bot.tree.get_command("animate").get_command("datamosh")
+        panel = image_menu.MoshPanel(harness.cog, command, message_with_image(gif=True))
+        panel.origin = FakeInteraction()
+        await panel.on_timeout()
+        assert panel.origin.edited == 1 and all(item.disabled for item in panel.children)
+
+    run(storage, body)

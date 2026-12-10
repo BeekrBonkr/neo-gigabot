@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import math
 
 import discord
 from discord import app_commands
@@ -13,9 +14,10 @@ log = logging.getLogger(__name__)
 MENU_NAME = "Edit Image"
 QUOTE_MENU_NAME = "Quote Message"
 QUOTE_COMMAND = "image text quote"  # the slash command the quote menu stands in for
+QUOTE_RANDOM = "random"
 MOSH_MENU_NAME = "Datamosh"
 MOSH_COMMAND = "animate datamosh"  # the slash command the datamosh panel runs
-MOSH_PANEL_TIMEOUT_SECONDS = 900  # as long as Discord lets the panel be redrawn
+MOSH_PANEL_TIMEOUT_SECONDS = 840  # a little under the 15 minutes Discord lets the panel be redrawn, so it can say it closed
 # The panel's two forms: a form holds five fields, and these are the numbers the command takes.
 MOSH_FORMS = (("Amounts", ("melt", "every", "skip", "shuffle", "blockiness")), ("Range and seed", ("start", "end", "seed")))
 MAX_SELECT_OPTIONS = 25  # Discord's cap on one dropdown
@@ -23,14 +25,15 @@ MAX_FORM_FIELDS = 5  # and on one pop-up form
 PICKER_TIMEOUT_SECONDS = 300
 
 # The picker's dropdowns, in order. A message holds five rows, so five is the most there can be.
-CATEGORIES = ("Filters and effects", "Resize, rotate and crop", "Animate", "Memes and text", "Faces and templates")
+CATEGORIES = ("Filters and effects", "Resize, rotate and crop", "Animate and audio", "Memes and text", "Faces and templates")
 # Which dropdown each command group's commands go in.
 GROUP_CATEGORY = {
     "filter": "Filters and effects",
     "image effects": "Filters and effects",
     "image transform": "Resize, rotate and crop",
     "edit": "Resize, rotate and crop",
-    "animate": "Animate",
+    "animate": "Animate and audio",
+    "audio": "Animate and audio",
     "image text": "Memes and text",
     "memegen": "Memes and text",
     "image template": "Faces and templates",
@@ -96,6 +99,20 @@ def form_parameters(command: app_commands.Command) -> list[app_commands.Paramete
     return sorted(askable, key=lambda p: not p.required)[:MAX_FORM_FIELDS]
 
 
+# Command names written as one word, spelled out for the form's title.
+READABLE_NAMES = {
+    "blurfaces": "Blur faces", "bottomtext": "Bottom text", "changemymind": "Change my mind", "clearimagesource": "Clear image source",
+    "contentaware": "Content-aware scale", "deepfry": "Deep fry", "facebox": "Face box", "facecrop": "Face crop", "faceswap": "Face swap",
+    "googlyeyes": "Googly eyes", "halflife": "Half-Life", "imageinfo": "Image info", "jpegify": "JPEGify", "keepitem": "Keep item",
+    "middletext": "Middle text", "northkorea": "North Korea", "pfp": "Profile picture", "removebg": "Remove background", "rtx": "RTX",
+    "speechbubble": "Speech bubble", "togif": "To GIF", "toptext": "Top text", "watchmojo": "WatchMojo", "whodidthis": "Who did this",
+}
+
+
+def readable_name(command: app_commands.Command) -> str:
+    return READABLE_NAMES.get(command.name, command.name.capitalize())
+
+
 def field_label(parameter: app_commands.Parameter) -> str:
     return parameter.display_name.replace("_", " ").capitalize()
 
@@ -123,7 +140,7 @@ def parse_field(parameter: app_commands.Parameter, raw: str | None) -> object:
     except ValueError:
         raise ValueError(f"**{field_label(parameter)}** must be a {'whole ' if whole else ''}number.") from None
     low, high = parameter.min_value, parameter.max_value
-    if value != value or (low is not None and value < low) or (high is not None and value > high):
+    if not math.isfinite(value) or (low is not None and value < low) or (high is not None and value > high):
         raise ValueError(f"**{field_label(parameter)}** must be {_range_text(low, high)}.")
     return value
 
@@ -169,7 +186,7 @@ class EffectForm(discord.ui.Modal):
     """Asks for the options a picked command needs, then runs it."""
 
     def __init__(self, cog: ImageMenu, picker: EffectPicker, command: app_commands.Command, parameters: list[app_commands.Parameter]) -> None:
-        super().__init__(title=command.name.capitalize()[:45], timeout=PICKER_TIMEOUT_SECONDS)
+        super().__init__(title=readable_name(command)[:45], timeout=PICKER_TIMEOUT_SECONDS)
         self.cog, self.picker, self.command = cog, picker, command
         self.fields: list[tuple[app_commands.Parameter, discord.ui.Item]] = []
         for parameter in parameters:
@@ -244,8 +261,67 @@ class EffectPicker(discord.ui.View):
         except discord.HTTPException:
             pass
 
+    async def on_timeout(self) -> None:
+        """Grey out the list and say why, instead of leaving it looking live."""
+        for item in self.children:
+            item.disabled = True
+        embed = self.cog.bot.embeds.info_embed(
+            MENU_NAME, "This list timed out. Right-click the message and pick Apps, then Edit Image, to start again."
+        )
+        try:
+            await self.origin.edit_original_response(embed=embed, view=self)
+        except discord.HTTPException:
+            pass
+
     async def on_error(self, interaction: discord.Interaction, error: Exception, item: discord.ui.Item) -> None:
         log.exception("Edit Image picker failed", exc_info=error)
+
+
+class QuoteStyleSelect(discord.ui.Select):
+    def __init__(self) -> None:
+        from utils import quote_styles
+
+        options = [discord.SelectOption(label="Random", value=QUOTE_RANDOM, description="Surprise me")] + [
+            discord.SelectOption(label=style.label[:100], value=style.key, description=style.description[:100])
+            for style in quote_styles.STYLES.values()
+        ]
+        super().__init__(placeholder="Pick a quote style", options=options[:MAX_SELECT_OPTIONS])
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        picker: QuoteStylePicker = self.view
+        await picker.close()
+        await picker.cog.run_quote(interaction, picker.target, self.values[0])
+
+
+class QuoteStylePicker(discord.ui.View):
+    """The private style list Quote Message shows first. `origin` is the menu
+    click that opened it, kept so the list can be taken away once used."""
+
+    def __init__(self, cog: ImageMenu, origin: discord.Interaction, target: discord.Message) -> None:
+        super().__init__(timeout=PICKER_TIMEOUT_SECONDS)
+        self.cog, self.origin, self.target = cog, origin, target
+        self.add_item(QuoteStyleSelect())
+
+    async def close(self) -> None:
+        self.stop()
+        try:
+            await self.origin.delete_original_response()
+        except discord.HTTPException:
+            pass  # dismissed already, or older than the 15 minutes Discord allows
+
+    async def on_timeout(self) -> None:
+        for item in self.children:
+            item.disabled = True
+        embed = self.cog.bot.embeds.info_embed(
+            QUOTE_MENU_NAME, "This list timed out. Right-click the message and pick Apps, then Quote Message, to start again."
+        )
+        try:
+            await self.origin.edit_original_response(embed=embed, view=self)
+        except discord.HTTPException:
+            pass
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception, item: discord.ui.Item) -> None:
+        log.exception("Quote style picker failed", exc_info=error)
 
 
 class MoshForm(discord.ui.Modal):
@@ -311,6 +387,7 @@ class MoshPanel(discord.ui.View):
     def __init__(self, cog: ImageMenu, command: app_commands.Command, target: discord.Message) -> None:
         super().__init__(timeout=MOSH_PANEL_TIMEOUT_SECONDS)
         self.cog, self.command, self.target = cog, command, target
+        self.origin: discord.Interaction | None = None  # the menu click whose reply the panel is, to redraw it on timeout
         self.parameters = {parameter.name: parameter for parameter in command.parameters}
         self.values: dict[str, object] = {}  # only what has been changed; the command fills in the rest
         choices = [parameter for parameter in command.parameters if parameter.choices]
@@ -372,6 +449,20 @@ class MoshPanel(discord.ui.View):
             return
         await self.cog.run_effect(interaction, self.command, self.target, dict(self.values))
 
+    async def on_timeout(self) -> None:
+        """Grey out the panel and say why, instead of leaving it looking live."""
+        for item in self.children:
+            item.disabled = True
+        if self.origin is None:
+            return
+        embed = self.cog.bot.embeds.info_embed(
+            MOSH_MENU_NAME, "This panel timed out. Right-click the message and pick Apps, then Datamosh, to open a new one."
+        )
+        try:
+            await self.origin.edit_original_response(embed=embed, view=self)
+        except discord.HTTPException:
+            pass
+
     async def on_error(self, interaction: discord.Interaction, error: Exception, item: discord.ui.Item) -> None:
         log.exception("Datamosh panel failed", exc_info=error)
 
@@ -414,26 +505,34 @@ class ImageMenu(commands.Cog):
         if not await self.bot.command_gate(interaction, command.qualified_name):
             return
         panel = MoshPanel(self, command, message)
+        panel.origin = interaction
         await interaction.response.send_message(embed=panel.embed(), view=panel, ephemeral=True)
 
     async def quote_message(self, interaction: discord.Interaction, message: discord.Message) -> None:
-        """/image text quote, for the message that was clicked."""
+        """/image text quote, for the message that was clicked: a private list
+        of styles comes first, and picking one makes the quote."""
         tools = self.bot.image_tools
-        images = self.bot.get_cog("Images")
-        if images is None:
+        if self.bot.get_cog("Images") is None:
             await self.bot.embeds.error_interaction(interaction, "Not Available", "Quotes are not available right now.", ephemeral=True)
             return
         # a server that turned the slash command off has turned this off too
         if not await self.bot.command_gate(interaction, QUOTE_COMMAND) or not await tools.ensure_command_allowed(interaction, "quote"):
             return
-        await tools.defer(interaction)
-        try:
-            data, filename = await images.build_quote_image(message)
-            await tools.send_processed_file(
-                interaction, data=data, filename=filename, title="Quote", description=f"Quoted message from {message.author.mention}.",
+        if not (message.content or "").strip():
+            await self.bot.embeds.error_interaction(
+                interaction, "Nothing To Quote", "That message does not have any text to quote.", ephemeral=True,
             )
-        except Exception as exc:
-            await tools.send_error(interaction, "Quote Failed", tools.user_error_message(exc))
+            return
+        embed = self.bot.embeds.info_embed(QUOTE_MENU_NAME, "Pick how the quote should look.")
+        await interaction.response.send_message(embed=embed, view=QuoteStylePicker(self, interaction, message), ephemeral=True)
+
+    async def run_quote(self, interaction: discord.Interaction, message: discord.Message, style_key: str) -> None:
+        """Make the quote in the style picked from the list."""
+        images = self.bot.get_cog("Images")
+        if images is None:
+            await self.bot.embeds.error_interaction(interaction, "Not Available", "Quotes are not available right now.", ephemeral=True)
+            return
+        await images.send_quote(interaction, message, None if style_key == QUOTE_RANDOM else style_key)
 
     async def edit_image(self, interaction: discord.Interaction, message: discord.Message) -> None:
         if not self.bot.image_tools.message_has_image(message):
@@ -457,6 +556,7 @@ class ImageMenu(commands.Cog):
             # more settings than a form holds: the list turns into the datamosh panel
             picker.stop()
             panel = MoshPanel(self, command, picker.target)
+            panel.origin = picker.origin  # the panel takes the list's place in the same reply
             await interaction.response.edit_message(embed=panel.embed(), view=panel)
             return
         parameters = form_parameters(command)

@@ -276,3 +276,51 @@ def test_refused_test_dm_explains_the_privacy_setting(storage):
 
     status, message = asyncio.run(run())
     assert status == 409 and "50278" in message and "Privacy Settings" in message
+
+
+# ---------- F-51: a DM in flight when the bot stops is never sent twice ----------
+
+def test_each_delivery_is_marked_sending_before_its_dm(storage):
+    bot = _FakeBot(storage)
+    send_id = store.create_send(storage, "T", "B", "owners", [1, 2])
+    seen = []
+    real_dm = NewsletterSender._dm
+
+    async def dm(self, user_id, embed):
+        seen.append(store.get_send(storage, send_id)["counts"].get("sending"))
+        await real_dm(self, user_id, embed)
+
+    sender = NewsletterSender(bot)
+    sender._dm = dm.__get__(sender)
+    _run(sender, send_id)
+    assert seen == [1, 1] and store.get_send(storage, send_id)["counts"]["sent"] == 2
+
+
+def test_a_resume_skips_the_dm_that_was_in_flight(storage):
+    bot = _FakeBot(storage)
+    send_id = store.create_send(storage, "T", "B", "owners", [1, 2, 3])
+    store.mark_delivery(storage, send_id, 1, "sent")
+    store.mark_delivery(storage, send_id, 2, "sending")  # the bot stopped while this DM was going out
+    store.set_state(storage, send_id, "interrupted")
+    _run(NewsletterSender(bot), send_id)
+    send = store.get_send(storage, send_id)
+    assert bot.sent == [3]
+    assert send["counts"] == {"pending": 0, "sent": 2, "failed": 0, "skipped": 1}
+
+
+def test_a_restart_settles_in_flight_deliveries(storage):
+    send_id = store.create_send(storage, "T", "B", "owners", [1, 2])
+    store.set_state(storage, send_id, "running")
+    store.mark_delivery(storage, send_id, 1, "sending")
+    store.mark_running_as_interrupted(storage)
+    counts = store.get_send(storage, send_id)["counts"]
+    assert counts == {"pending": 1, "sent": 0, "failed": 0, "skipped": 1}
+
+
+def test_a_dm_refused_for_opening_too_fast_goes_back_to_pending(storage, monkeypatch):
+    monkeypatch.setattr(sender_module, "TOO_FAST_MAX_PAUSES", 0)
+    bot = _FakeBot(storage, refuse={1: _http_error(discord.HTTPException, 400, sender_module.OPENING_DMS_TOO_FAST)})
+    send_id = store.create_send(storage, "T", "B", "owners", [1, 2])
+    _run(NewsletterSender(bot), send_id)
+    send = store.get_send(storage, send_id)
+    assert send["state"] == "interrupted" and store.pending_user_ids(storage, send_id) == [1, 2]

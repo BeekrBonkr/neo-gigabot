@@ -8,8 +8,10 @@ import discord
 from discord.ext import commands, tasks
 
 from utils.activity_log import prune_all as prune_activity
+from utils.automations import hooks
 from utils.activity_log import record as record_activity
 from utils.settings import get_guild_settings
+from utils.test_bots import is_bot
 
 LOGGER = logging.getLogger(__name__)
 
@@ -134,6 +136,14 @@ class Logging(commands.Cog):
             if int(user_id) in ignored_users:
                 return
 
+        # the server's own "don't log when" (module nodes); a dictionary lookup when it has none
+        get_member = getattr(guild, "get_member", None)
+        get_channel = getattr(guild, "get_channel_or_thread", None) or getattr(guild, "get_channel", None)  # a thread's events too
+        member = get_member(int(user_id)) if user_id is not None and get_member else None
+        where = get_channel(int(channel_id)) if channel_id is not None and get_channel else None
+        if not await hooks.gate(self.bot, guild, "logging", member=member, channel=where, values={"log.title": embed.title or "Event"}):
+            return
+
         # Keep a copy for the website's log viewer, whether or not a channel is set.
         try:
             record_activity(
@@ -215,7 +225,7 @@ class Logging(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message_edit(self, before: discord.Message, after: discord.Message) -> None:
-        if before.author.bot or before.guild is None:
+        if is_bot(before.author) or before.guild is None:
             return
         # Discord fires this when a link embed loads too, with content unchanged -
         # only log when the actual text changed.
@@ -247,7 +257,7 @@ class Logging(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message_delete(self, message: discord.Message) -> None:
-        if message.author.bot or message.guild is None:
+        if is_bot(message.author) or message.guild is None:
             return
 
         if message.content:
@@ -281,7 +291,7 @@ class Logging(commands.Cog):
         if first.guild is None:
             return
 
-        non_bot_authors = {m.author.id for m in messages if not m.author.bot}
+        non_bot_authors = {m.author.id for m in messages if not is_bot(m.author)}
         fields = [("Unique Authors", str(len(non_bot_authors)), True)] if non_bot_authors else []
         embed = self._embed(
             title="🧹 Messages Bulk Deleted",

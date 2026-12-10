@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import signal
 import hashlib
 import json
 import logging
+import sys
 from pathlib import Path
 
 import aiohttp
@@ -11,7 +13,9 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from utils import user_app
+from utils import boot_commit, busy, discord_patches, error_alerts, tier_rules, tiers, usage_counts, user_app
+from cogs.voting import uncredited_notice
+from utils.automations import hooks as automation_hooks
 from utils.command_log import record_command
 from utils.config import load_config
 from utils.embeds import EmbedManager
@@ -23,6 +27,7 @@ from utils.storage import ensure_storage_layout
 from utils.website import site_link
 
 COGS = [
+    "cogs.bans",  # first: its check runs in front of every interaction
     "cogs.help",
     "cogs.info",
     "cogs.fun",
@@ -31,6 +36,7 @@ COGS = [
     "cogs.image_animate",
     "cogs.image_memes",
     "cogs.image_edit",
+    "cogs.audio",
     "cogs.image_menu",
     "cogs.logging",
     "cogs.moderation",
@@ -41,6 +47,7 @@ COGS = [
     "cogs.honeypot",
     "cogs.suggestions",
     "cogs.tags",
+    "cogs.forms",
     "cogs.tempvoice",
     "cogs.schedules",
     "cogs.stickies",
@@ -50,6 +57,11 @@ COGS = [
     "cogs.reactionroles",
     "cogs.rolemenus",
     "cogs.starboard",
+    "cogs.automations",
+    "cogs.upkeep",
+    "cogs.onboarding",
+    "cogs.voting",
+    "cogs.premium",
     "cogs.owner",
     "cogs.panel_bridge",
 ]
@@ -70,6 +82,16 @@ def permission_names(names: list[str]) -> str:
     return shown[0] if len(shown) == 1 else ", ".join(shown[:-1]) + " and " + shown[-1]
 
 
+def error_kind(error: app_commands.AppCommandError) -> str:
+    """What went wrong, as "A command was used" automations see it (utils/automations/commands.py ERRORS)."""
+    for kind, kinds in (("cooldown", app_commands.CommandOnCooldown), ("bot_missing_permission", app_commands.BotMissingPermissions),
+                        ("missing_permission", app_commands.MissingPermissions), ("server_only", app_commands.NoPrivateMessage),
+                        ("invalid_value", app_commands.TransformerError), ("not_allowed", app_commands.CheckFailure)):
+        if isinstance(error, kinds):
+            return kind
+    return "error"
+
+
 def invalid_value_message(error: app_commands.TransformerError) -> str:
     """Which value was wrong, and what was expected there."""
     kind = getattr(getattr(error, "type", None), "name", "") or ""
@@ -80,6 +102,9 @@ def invalid_value_message(error: app_commands.TransformerError) -> str:
     if expected:
         return f"`{value}` is not {expected}." if value else f"One value should have been {expected}."
     return "One of the values you entered was invalid."
+
+
+discord_patches.apply()  # see utils/discord_patches.py: long-window buckets refused requests that still had room
 
 
 class GigaBot(commands.Bot):
@@ -103,6 +128,10 @@ class GigaBot(commands.Bot):
             allowed_mentions=discord.AllowedMentions(everyone=False, roles=False, users=True, replied_user=True),
             help_command=None,
             case_insensitive=True,
+            # A rate limit longer than this raises instead of being slept out, so one
+            # automation editing a channel too often fails its block instead of holding
+            # up that server's automations for ten minutes (audit 3 F-115).
+            max_ratelimit_timeout=30.0,
         )
 
         self.project_root = Path(__file__).resolve().parent
@@ -112,6 +141,7 @@ class GigaBot(commands.Bot):
         self.image_tools = ImageToolkit(self)
         self.samples = SampleStore(self)
         self.start_time = discord.utils.utcnow()
+        self.boot_commit = boot_commit.read(self.project_root)  # the code that is running, for the owner panel
         self.tree.on_error = self.on_app_command_error
         self.tree.interaction_check = self.on_tree_interaction_check
         # One shared session for all outbound HTTP (Reddit JSON, weather, Giphy,
@@ -122,6 +152,11 @@ class GigaBot(commands.Bot):
     async def setup_hook(self) -> None:
         self.http_session = aiohttp.ClientSession(headers={"User-Agent": "neo-gigabot/1.0"})
         ensure_storage_layout(self.storage_path)
+        self._usage_flusher = asyncio.get_running_loop().create_task(self._flush_usage_counts())
+        tiers.load(self.storage_path)  # owner boosts of per-server limits
+        tier_rules.apply(self.storage_path)  # the owner's changes to tier rules, over the code's values
+        # a member's playlists follow the best tier of the servers they share with the bot (owner, 2026-12-08)
+        tiers.member_guilds = lambda user_id: [g.id for g in self.guilds if g.get_member(user_id) is not None]
         for extension in COGS:
             await self.load_extension(extension)
             self.logger.info("Loaded extension: %s", extension)
@@ -135,6 +170,22 @@ class GigaBot(commands.Bot):
         migrated = migrate_blocked_command_names(self.storage_path, leaf_to_qualified)
         if migrated:
             self.logger.info("Migrated blocked-command lists to qualified names for %s guild(s)", migrated)
+        # Saved automations that run or watch a command by its old name (logs what it changed).
+        from utils.automations.migrate_renames import migrate as migrate_automation_command_names
+
+        migrate_automation_command_names(self.storage_path)
+        # Saved automations become node graphs (rule version 2); old rules are kept as backups.
+        from utils.automations.migrate_v2 import migrate as migrate_automations_to_graphs
+
+        migrate_automations_to_graphs(self.storage_path)
+        # Module customizations of spots that were removed: deleted, with a copy kept.
+        from utils.automations.migrate_orphans import sweep as sweep_removed_spots
+
+        sweep_removed_spots(self.storage_path)
+        # Tag option and variable names lose their hyphens, with every reference (audit 5, F-223).
+        from utils.automations.migrate_hyphens import migrate as migrate_hyphenated_names
+
+        migrate_hyphenated_names(self.storage_path)
 
         await self.sync_commands_if_changed()
 
@@ -184,7 +235,14 @@ class GigaBot(commands.Bot):
             return True
         # A menu's name is not a path of groups: "Edit Image" must not be
         # switched off by a block on the /edit group, so only its own name counts.
-        return await self.command_gate(interaction, command.qualified_name, exact=isinstance(command, app_commands.ContextMenu))
+        if not await self.command_gate(interaction, command.qualified_name, exact=isinstance(command, app_commands.ContextMenu)):
+            automation_hooks.command_used(self, interaction, command, "disabled")
+            return False
+        # "A command is about to run" automations may block it (fails open, within about 1.5 s).
+        automations = self.get_cog("Automations")
+        if automations is not None and await automations.before_command(interaction, command):
+            return False
+        return True
 
     async def command_gate(self, interaction: discord.Interaction, qualified_name: str, *, exact: bool = False) -> bool:
         """Whether this server lets `qualified_name` run: not on its blocked
@@ -251,6 +309,7 @@ class GigaBot(commands.Bot):
 
         bot_channels = settings.get("bot_channels") or []
         if bot_channels and int(interaction.channel.id) not in {int(c) for c in bot_channels}:
+            automation_hooks.refused(interaction, "wrong_channel", "used outside the bot channels")
             await self.embeds.warning_interaction(
                 interaction,
                 "Wrong Channel",
@@ -261,7 +320,20 @@ class GigaBot(commands.Bot):
 
         return True
 
+    async def _flush_usage_counts(self) -> None:
+        """Module counts reach the database within a minute or two even when nothing else is counted (audit 5, F-247)."""
+        while True:
+            await asyncio.sleep(60)
+            try:
+                usage_counts.flush_due()
+            except Exception:  # noqa: BLE001
+                self.logger.warning("Could not write usage counts", exc_info=True)
+
     async def close(self) -> None:
+        flusher = getattr(self, "_usage_flusher", None)
+        if flusher is not None:
+            flusher.cancel()
+        usage_counts.flush(self.storage_path)  # the last minute of module counts (utils/usage_counts.py)
         if self.http_session is not None and not self.http_session.closed:
             await self.http_session.close()
         await super().close()
@@ -273,12 +345,29 @@ class GigaBot(commands.Bot):
             self.user.id if self.user else "unknown",
         )
 
+    async def on_error(self, event_method: str, /, *args, **kwargs) -> None:
+        """A listener raised. Logged under its own name, so the owner's panel
+        alert says which one (utils/error_alerts.py), and written to the
+        events log next to the command log."""
+        error = sys.exc_info()[1]
+        guild = next((g for g in (getattr(a, "guild", a) for a in args) if isinstance(g, discord.Guild)), None)
+        logging.getLogger(f"listener.{event_method}").exception(
+            "Unhandled error in %s", event_method, extra={"guild_id": guild.id if guild else None})  # for the Errors page
+        error_alerts.record_event_error(self.storage_path, event_method, error)
+
+    async def on_interaction(self, interaction: discord.Interaction) -> None:
+        if interaction.type == discord.InteractionType.application_command:
+            busy.command_started(getattr(interaction, "id", None))  # a scheduled restart can wait for it (utils/busy.py)
+
     async def on_app_command_completion(
         self,
         interaction: discord.Interaction,
         command: app_commands.Command | app_commands.ContextMenu,
     ) -> None:
+        busy.command_finished(getattr(interaction, "id", None))
         await record_command(self.storage_path, interaction, command, status="OK")
+        automation_hooks.command_used(self, interaction, command)
+        await uncredited_notice(self, interaction, command)
 
     async def on_app_command_error(
         self,
@@ -286,6 +375,8 @@ class GigaBot(commands.Bot):
         error: app_commands.AppCommandError,
     ) -> None:
         command = interaction.command
+        busy.command_finished(getattr(interaction, "id", None))
+        automation_hooks.command_used(self, interaction, command, error_kind(error))
 
         if isinstance(error, app_commands.CommandOnCooldown):
             await record_command(self.storage_path, interaction, command, status="COOLDOWN")
@@ -346,13 +437,23 @@ class GigaBot(commands.Bot):
             )
             return
 
-        # Anything else is a genuine bug, not routine control flow - this is the
-        # only branch worth a full traceback. discord.py wraps the command
-        # body's real exception in CommandInvokeError; unwrap .original so the
-        # command log and the logs show the actual exception type (e.g.
-        # "ValueError") instead of "CommandInvokeError" for every single bug.
+        # discord.py wraps the command body's real exception in CommandInvokeError; unwrap .original so the
+        # command log and the logs show the actual exception type (e.g. "ValueError") instead of
+        # "CommandInvokeError" for every single bug.
         original = getattr(error, "original", error)
-        self.logger.exception("Unhandled app command error", exc_info=original)
+
+        if isinstance(original, discord.NotFound) and original.code == 10062:
+            # Unknown interaction: Discord dropped it before the bot answered (its 3 seconds ran out, a network blip
+            # does it). Nobody is left to answer, and replying again would only raise the same error out of here.
+            self.logger.warning("The interaction for /%s expired before the bot answered",
+                                getattr(command, "qualified_name", "?"))
+            await record_command(self.storage_path, interaction, command, status="EXPIRED", error="interaction expired")
+            return
+
+        # Anything else is a genuine bug, not routine control flow - this is the
+        # only branch worth a full traceback.
+        # extra: the command log and the panel's error spike rule cover these, not the error alerts
+        self.logger.exception("Unhandled app command error", exc_info=original, extra={"alert": False})
         await record_command(self.storage_path, interaction, command, status="ERROR", error=type(original).__name__)
         await self.embeds.error_interaction(
             interaction,
@@ -368,8 +469,15 @@ async def main() -> None:
         level=getattr(logging, config.log_level.upper(), logging.INFO),
         format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
     )
+    error_alerts.install()
 
     bot = GigaBot()
+    # systemctl restart / stop send SIGTERM: close the bot properly (counts written, voice left, cogs unloaded) (audit 5, F-247)
+    loop = asyncio.get_running_loop()
+    try:
+        loop.add_signal_handler(signal.SIGTERM, lambda: loop.create_task(bot.close()))
+    except (NotImplementedError, RuntimeError):
+        pass  # not on this platform
     async with bot:
         await bot.start(config.token)
 

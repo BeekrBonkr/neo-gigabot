@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from utils.db import connect
+from utils.db import connect, load_json
 
 DEFAULT_QUESTIONS = (
     "Why were you banned?",
@@ -122,7 +122,7 @@ def clean_answer(question: dict[str, Any], answer: Any) -> str:
 
 def _row(row) -> dict[str, Any]:
     record = dict(row)
-    record["answers"] = json.loads(record["answers"])
+    record["answers"] = load_json(record["answers"], [], what=f"appeal {record.get('id')} answers")
     return record
 
 

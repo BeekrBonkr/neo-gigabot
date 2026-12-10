@@ -27,6 +27,8 @@ import random
 import re
 import time
 from collections import deque
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import discord
@@ -36,16 +38,37 @@ from aiohttp import web
 from discord import app_commands
 from discord.ext import commands
 
+from utils import bans as bot_bans
+from utils import busy
+from utils import buyer_dms
+from utils import owner_tiers
+from utils import tier_rules
+from utils import ratelimits
+from utils import tiers
+from utils import votes
+from utils import vote_perks
+from utils import entitlements
+from utils import content_filter
+from utils import bot_settings
+from utils import site_access
+from utils.bridge_automations import AutomationRoutes
+from utils.bridge_forms import FormsRoutes
+from utils.checks import required_permissions
 from utils.numbers import is_digits
 from utils import appeals as appeal_store
+from utils import forms as forms_store
 from utils import cases as case_store
 from utils import command_dates
+from utils import command_examples
+from utils import error_alerts
+from utils import loglevel
+from utils import restart
 from utils import samples
+from utils import user_app
 from utils import newsletter as newsletter_store
 from utils import playlists as playlist_store
 from utils import reactionroles as reaction_role_store
 from utils import rolemenus as role_menu_store
-from utils import schedules as schedule_store
 from utils import starboard as starboard_store
 from utils import stickies as sticky_store
 from utils import sticky_roles as sticky_role_store
@@ -128,8 +151,27 @@ INT_RANGES = {
 }
 
 
+# Settings no feature uses any more. Their stored values are kept as they were
+# (a save from the website or the owner panel can't change them).
+RETIRED_KEYS = ("autoroles",)  # moved to Automations, 2026-12-02
+
+
 class SettingsValidationError(ValueError):
     """Raised with a message that is safe to show to the panel user."""
+
+
+def join_role_automation(storage_path: Path, guild_id: int) -> bool:
+    """Whether a published automation that is on (not paused, not a module
+    customization) gives a role when someone joins. The panel's Getting started
+    page shows "Give new members a role" as done from this (audit 4 F-177)."""
+    from utils.automations import model, store
+
+    return any(
+        not entry["builtin"] and entry["published"] and entry["active"]
+        and (entry["rule"].get("trigger") or {}).get("type") == "member_join"
+        and any(block.get("type") == "add_role" for block in model.blocks(entry["rule"]))
+        for entry in store.list_for_guild(storage_path, guild_id)
+    )
 
 
 def validate_settings(data: Any, defaults: dict[str, Any]) -> dict[str, Any]:
@@ -247,10 +289,12 @@ def _asset_url(asset) -> str | None:
 
 
 WEB_PLAYER_OFF = "The web player is turned off for this server."
+HIDDEN_VOICE = "The music is playing in a voice channel you can't see."
 # Live updates: how often a stream looks for changes, how long it may stay
 # quiet, how long one connection lasts (the browser reconnects), and caps.
 STREAM_TICK_SECONDS = 0.5
 STREAM_HEARTBEAT_SECONDS = 15
+MUSIC_NOTICE_SECONDS = 30  # how long a skip notice stays in the player's state
 STREAM_MAX_SECONDS = 600
 STREAM_MAX_PER_USER = 4
 STREAM_MAX_TOTAL = 300
@@ -259,14 +303,18 @@ PLAYLIST_SEARCH_RESULTS = 30
 
 
 class BridgeError(Exception):
-    def __init__(self, status: int, message: str) -> None:
+    def __init__(self, status: int, message: str, *, field: str | None = None, conflicts: list[str] | None = None) -> None:
         super().__init__(message)
         self.status = status
         self.message = message
+        self.field = field  # what was wrong, for a form the panel can point into
+        self.conflicts = conflicts  # settings changed by someone else since the page was opened (409)
 
 
-class PanelBridge(commands.Cog):
+class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
     """Serves the localhost control API used by the owner web panel."""
+
+    Error = BridgeError  # for the routes mixed in from utils/bridge_forms.py and utils/bridge_automations.py
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
@@ -276,6 +324,8 @@ class PanelBridge(commands.Cog):
         self._presence: dict[str, str] | None = None
         # Open live-update streams, per user, so they can be capped and closed on unload.
         self._streams: dict[int, set[asyncio.Task]] = {}
+        # guild ID -> (when, session, its change key): built once per tick for every open stream of that guild (F-54)
+        self._stream_sessions: dict[int, tuple[float, dict[str, Any] | None, str]] = {}
         self.newsletter = NewsletterSender(bot)
 
     # ---------- lifecycle ----------
@@ -334,7 +384,37 @@ class PanelBridge(commands.Cog):
         r.add_put("/v1/guilds/{guild_id}/settings", self.h_settings_put)
         r.add_post("/v1/guilds/{guild_id}/leave", self.h_guild_leave)
         r.add_post("/v1/guilds/{guild_id}/invite", self.h_guild_invite)
+        r.add_get("/v1/guilds/{guild_id}/limits", self.h_limits_get)
+        r.add_put("/v1/guilds/{guild_id}/limits", self.h_limits_put)
+        r.add_get("/v1/buyer-dms", self.h_buyer_dms)
+        r.add_post("/v1/buyer-dms", self.h_buyer_dms_set)
+        r.add_get("/v1/tier-rules", self.h_tier_rules)
+        r.add_post("/v1/tier-rules", self.h_tier_rules_set)
+        r.add_get("/v1/tier-rules/public", self.h_tier_rules_public)
+        r.add_get("/v1/owner/members/{user_id}", self.h_owner_member_get)
+        r.add_post("/v1/owner/members/{user_id}", self.h_owner_member_post)
+        r.add_get("/v1/guilds/{guild_id}/owner-tier", self.h_owner_tier_get)
+        r.add_post("/v1/guilds/{guild_id}/owner-tier", self.h_owner_tier_post)
+        r.add_get("/v1/subscriptions", self.h_subscriptions)
+        r.add_post("/v1/subscriptions/sync", self.h_subscriptions_sync)
+        r.add_post("/v1/subscriptions/test", self.h_subscriptions_test)
+        r.add_post("/v1/subscriptions/test/remove", self.h_subscriptions_test_remove)
+        r.add_get("/v1/votes", self.h_votes_get)
+        r.add_post("/v1/votes", self.h_votes_post)
+        r.add_get("/v1/users/{user_id}/votes", self.h_user_votes)
+        r.add_post("/v1/users/{user_id}/votes/server", self.h_user_vote_server)
+        r.add_get("/v1/guilds/{guild_id}/voters", self.h_guild_voters)
+        r.add_get("/v1/guilds/{guild_id}/plus", self.h_guild_plus)
+        r.add_get("/v1/guilds/{guild_id}/voting", self.h_guild_voting)
+        r.add_post("/v1/guilds/{guild_id}/voting/options", self.h_guild_voting_options)
+        r.add_post("/v1/guilds/{guild_id}/voting/profile", self.h_guild_voting_profile)
+        r.add_get("/v1/supporters", self.h_supporters)
         r.add_get("/v1/defaults", self.h_defaults_get)
+        r.add_get("/v1/bans", self.h_bans_get)
+        r.add_get("/v1/content-filter", self.h_content_filter_get)
+        r.add_post("/v1/bans", self.h_bans_post)
+        r.add_get("/v1/bot-settings", self.h_bot_settings_get)
+        r.add_put("/v1/bot-settings", self.h_bot_settings_put)
         r.add_put("/v1/defaults", self.h_defaults_put)
         r.add_get("/v1/music", self.h_music)
         r.add_get("/v1/users/{user_id}/guilds", self.h_user_guilds)
@@ -358,6 +438,8 @@ class PanelBridge(commands.Cog):
         r.add_post("/v1/guilds/{guild_id}/welcome/card", self.h_welcome_card)
         r.add_post("/v1/guilds/{guild_id}/welcome/background", self.h_welcome_background)
         r.add_post("/v1/guilds/{guild_id}/moderation/action", self.h_moderation_action)
+        self.add_form_routes(r)
+        self.add_automation_routes(r)
         r.add_get("/v1/guilds/{guild_id}/appeal", self.h_appeal_form)
         r.add_post("/v1/guilds/{guild_id}/appeal", self.h_appeal_submit)
         r.add_post("/v1/guilds/{guild_id}/music/action", self.h_music_action)
@@ -370,7 +452,9 @@ class PanelBridge(commands.Cog):
         r.add_post("/v1/actions/presence", self.h_presence)
         r.add_post("/v1/actions/avatar", self.h_avatar)
         r.add_post("/v1/actions/restart", self.h_restart)
+        r.add_get("/v1/busy", self.h_busy)
         r.add_post("/v1/notify", self.h_notify)
+        r.add_post("/v1/errors/take", self.h_errors_take)
         r.add_get("/v1/announce/channel/{channel_id}", self.h_announce_channel)
         r.add_post("/v1/announce", self.h_announce)
         r.add_post("/v1/data/{kind}/delete", self.h_data_delete)
@@ -393,9 +477,12 @@ class PanelBridge(commands.Cog):
         if not self._token or not hmac.compare_digest(supplied.encode(), expected.encode()):
             return web.json_response({"error": "unauthorized"}, status=401)
         try:
+            if await self._acting_user_banned(request):
+                return web.json_response({"error": "You can't use this bot.", "banned": True}, status=403)
             return await handler(request)
         except BridgeError as exc:
-            return web.json_response({"error": exc.message}, status=exc.status)
+            return web.json_response({"error": exc.message, **({"field": exc.field} if exc.field else {}),
+                                      **({"conflicts": exc.conflicts} if exc.conflicts else {})}, status=exc.status)
         except playlist_store.PlaylistError as exc:
             # The store's messages use `backticks` for Discord; plain quotes read better on a web page.
             return web.json_response({"error": str(exc).replace("`", '"')}, status=400)
@@ -405,7 +492,83 @@ class PanelBridge(commands.Cog):
             raise
         except Exception as exc:  # noqa: BLE001 - report, never crash the bot
             log.exception("Panel bridge request failed: %s %s", request.method, request.path)
-            return web.json_response({"error": f"{type(exc).__name__}: {exc}"}, status=500)
+            # the detail stays in the log: the panel shows this text to whoever is using the site
+            return web.json_response({"error": "The bot ran into a problem with that. It has been logged."}, status=500)
+
+    # Routes where a user ID is someone looked at, never someone acting.
+    BAN_EXEMPT_PREFIXES = ("/v1/bans", "/v1/users/resolve")
+    # Routes whose {user_id} in the path is someone looked up (a name in the logs, the
+    # account switch), not the person acting: a banned person's id there is fine.
+    LOOKUP_ROUTES = ("/v1/guilds/{guild_id}/members/{user_id}",)
+
+    async def _acting_user_banned(self, request: web.Request) -> bool:
+        """Whether the request is made for a banned person (owner decision
+        2026-12-03: a banned person can't use the website either). The person
+        acting is named by `user_id` or `actor_id` in the path, the query or a
+        JSON body. The bot's owner is never refused."""
+        if request.path.startswith(self.BAN_EXEMPT_PREFIXES) or not bot_bans.banned_user_ids(self.storage):
+            return False
+        route = getattr(getattr(request.match_info, "route", None), "resource", None)
+        looked_up = request.method == "GET" and getattr(route, "canonical", None) in self.LOOKUP_ROUTES
+        candidates = [None if looked_up else request.match_info.get("user_id"), request.query.get("user_id"), request.query.get("actor_id")]
+        if request.method in ("POST", "PUT", "PATCH") and request.content_type == "application/json" and request.can_read_body:
+            try:
+                body = await request.json()  # aiohttp keeps the bytes, so the handler can read it again
+            except Exception:  # noqa: BLE001 - the handler reports a bad body itself
+                body = None
+            if isinstance(body, dict):
+                candidates += [body.get("user_id"), body.get("actor_id")]
+        owner = getattr(getattr(self.bot, "config", None), "owner_id", None)
+        for raw in candidates:
+            if raw is None or not is_digits(str(raw)) or int(raw) == owner:
+                continue
+            if bot_bans.user_ban(self.storage, int(raw)):
+                return True
+        return False
+
+    async def h_bans_get(self, request: web.Request) -> web.Response:
+        rows = bot_bans.all_bans(self.storage)
+        for row in rows:
+            row["target_id"] = str(row["target_id"])
+            row["created_by"] = str(row["created_by"]) if row.get("created_by") else None
+            if row["kind"] == "server":
+                guild = self.bot.get_guild(int(row["target_id"]))
+                row["present"] = guild is not None
+            else:
+                row["owns"] = [{"id": str(g.id), "name": g.name} for g in self.bot.guilds if g.owner_id == int(row["target_id"])]
+        return web.json_response({"bans": rows, "banned_user_ids": bot_bans.banned_user_ids(self.storage)})
+
+    async def h_content_filter_get(self, request: web.Request) -> web.Response:
+        """The content filter's refusals for the owner panel: who, where, which check, never the material."""
+        rows = content_filter.recent(self.storage, 200)
+        for row in rows:
+            for key in ("guild_id", "channel_id", "user_id"):
+                row[key] = str(row[key]) if row.get(key) else None
+            guild = self.bot.get_guild(int(row["guild_id"])) if row["guild_id"] else None
+            row["guild_name"] = guild.name if guild else None
+        return web.json_response({"refusals": rows, "models_ready": content_filter.models_ready()})
+
+    async def h_bans_post(self, request: web.Request) -> web.Response:
+        body = await self._json(request)
+        action, kind, target = str(body.get("action", "")), str(body.get("kind", "")), str(body.get("target_id", "")).strip()
+        cog = self.bot.get_cog("Bans")
+        try:
+            if action == "ban":
+                if cog is None:
+                    raise BridgeError(503, "The bans part of the bot isn't running.")
+                created_by = int(body["created_by"]) if is_digits(str(body.get("created_by", ""))) else None
+                found = cog.ban_and_enforce(kind, target, reason=str(body.get("reason", "")), created_by=created_by)
+                return web.json_response({"ban": {**found, "target_id": str(found["target_id"])},
+                                          "detail": f"Banned {kind} {found['target_id']}" + (f" ({found['name']})" if found["name"] else "")})
+            if action == "lift":
+                found = bot_bans.lift(self.storage, kind, target)
+                if found is None:
+                    raise BridgeError(404, f"That {kind or 'ban'} isn't banned.")
+                log.info("Panel lifted the %s ban on %s", kind, target)
+                return web.json_response({"ban": {**found, "target_id": str(found["target_id"])}, "detail": f"Lifted the ban on {kind} {target}"})
+        except bot_bans.BanError as exc:
+            raise BridgeError(400, str(exc)) from exc
+        raise BridgeError(400, "Unknown action.")
 
     # ---------- helpers ----------
 
@@ -474,6 +637,7 @@ class PanelBridge(commands.Cog):
                 else None,
                 "latency_ms": latency_ms,
                 "started_at": _iso(bot.start_time),
+                "commit": getattr(bot, "boot_commit", None),  # the commit the bot started from (utils/boot_commit.py)
                 "guild_count": len(bot.guilds),
                 "member_total": sum(g.member_count or 0 for g in bot.guilds),
                 "cached_users": len(bot.users),
@@ -495,6 +659,9 @@ class PanelBridge(commands.Cog):
                     "giphy": bool(getattr(config, "giphy_enabled", False)),
                 },
                 "owner_id": str(config.owner_id),
+                # so a panel can tell it is talking to the bot whose data it reads (F-52)
+                "storage_path": str(Path(bot.storage_path).resolve()),
+                "beta": bool(getattr(config, "beta", False)),
                 "invite_url": self._invite_url(),
                 "support_invite": getattr(config, "support_server_invite", "") or "",
                 "time": time.time(),
@@ -574,7 +741,8 @@ class PanelBridge(commands.Cog):
         raw = request.match_info["guild_id"]
         if not is_digits(raw):
             raise BridgeError(400, "Invalid server ID.")
-        return web.json_response({"settings": get_guild_settings(self.storage, int(raw))})
+        return web.json_response({"settings": get_guild_settings(self.storage, int(raw)),
+                                  "join_role_automation": join_role_automation(self.storage, int(raw))})
 
     async def h_settings_put(self, request: web.Request) -> web.Response:
         raw = request.match_info["guild_id"]
@@ -583,14 +751,142 @@ class PanelBridge(commands.Cog):
         body = await self._json(request)
         defaults = get_default_settings(self.storage)
         before = get_guild_settings(self.storage, int(raw))
-        cleaned = sync_command_modules(before, validate_settings(body.get("settings"), defaults))
+        submitted = body.get("settings")
+        if body.get("base") is not None:
+            submitted = self._changes_since(before, submitted, body.get("base"), defaults)
+        cleaned = sync_command_modules(before, validate_settings(submitted, defaults))
+        for key in RETIRED_KEYS:
+            cleaned[key] = before.get(key, defaults.get(key))
         if cleaned.get("welcome_card_background") == "image" and welcome_card.read_background(self.storage, raw) is None:
             cleaned["welcome_card_background"] = "gradient"  # nothing was uploaded to show
+        self._ids_exist(self.bot.get_guild(int(raw)), before, cleaned)
+        if body.get("user_id") is not None:
+            self._may_change(int(raw), self._user_id(request, str(body.get("user_id", ""))), before, cleaned)
         # Goes through the bot's own save path so its in-memory cache updates
         # immediately - the change is live for the very next command.
         save_guild_settings(self.storage, int(raw), cleaned)
         log.info("Panel updated settings for guild %s", raw)
         return web.json_response({"before": before, "settings": get_guild_settings(self.storage, int(raw))})
+
+    @staticmethod
+    def _ids_exist(guild: discord.Guild | None, before: dict[str, Any], after: dict[str, Any]) -> None:
+        """A channel or role ID a save adds must be one of this server's (F-67).
+        IDs already stored are left alone, so a deleted channel never blocks a
+        save; a server the bot has left can't be checked and isn't."""
+        if guild is None:
+            return
+        for key in sorted(ID_LIST_KEYS | ID_SCALAR_KEYS | SETTING_IDS | SETTING_ID_LISTS):
+            if key in RETIRED_KEYS:
+                continue
+            if key.endswith(("channel_id", "channel_ids", "channels")):
+                kind, find = "channel", getattr(guild, "get_channel_or_thread", guild.get_channel)
+            elif key.endswith(("role_id", "roles")):
+                kind, find = "role", guild.get_role
+            else:
+                continue  # users need not be members
+            old, new = before.get(key), after.get(key)
+            known = {str(v) for v in (old if isinstance(old, list) else [old]) if v}
+            for item in new if isinstance(new, list) else [new]:
+                if item and str(item) not in known and find(int(item)) is None:
+                    raise BridgeError(400, f"{key}: there is no {kind} with ID {item} in this server.", field=key)
+
+    @staticmethod
+    def _changes_since(current: dict[str, Any], submitted: Any, base: Any, defaults: dict[str, Any]) -> dict[str, Any]:
+        """A save that names the values its page started from (`base`): apply
+        only what it changes, onto the settings as they are now, so a change
+        made elsewhere in the meantime (a Discord command, another admin)
+        survives. A setting this save changes that was also changed since the
+        page was opened is a conflict: nothing is saved (409). Keys without a
+        starting value are written as given."""
+        if not isinstance(submitted, dict) or not isinstance(base, dict):
+            raise SettingsValidationError("Settings must be an object.")
+        unknown = sorted((set(submitted) | set(base)) - set(defaults))
+        if unknown:
+            raise SettingsValidationError(f"Unknown setting(s): {', '.join(unknown)}")
+        # compare in the shapes the bot stores ("123" and 123 are the same ID)
+        wanted = validate_settings({**current, **submitted}, defaults)
+        started = validate_settings({**current, **{k: v for k, v in base.items() if k in submitted}}, defaults)
+
+        def norm(value: Any) -> Any:
+            return [str(v) for v in value] if isinstance(value, list) else value
+
+        result = dict(current)
+        conflicts = []
+        for key, value in submitted.items():
+            if key in base:
+                new, old, now = norm(wanted[key]), norm(started[key]), norm(current.get(key, defaults[key]))
+                if new == old:
+                    continue  # this save leaves it as the page showed it
+                if now != old and now != new:
+                    conflicts.append(key)
+                    continue
+            result[key] = value
+        if conflicts:
+            raise BridgeError(409, f"Someone changed {', '.join(sorted(conflicts))} since this page was opened. "
+                                   "Reload the page to see the current values, then make your change again.",
+                              conflicts=sorted(conflicts))
+        return result
+
+    def _may_change(self, guild_id: int, user_id: int, before: dict[str, Any], after: dict[str, Any]) -> None:
+        """Refuse a settings save that changes more than this person may. The
+        website names who is saving; the owner panel does not, and may change
+        anything. Who can open which page is for administrators alone to
+        decide, the command switches need the Commands area, everything else
+        the Modules area."""
+        guild = self.bot.get_guild(guild_id)
+        if guild is None:
+            raise BridgeError(404, "The bot is not in a server with that ID.")
+        changed = {key for key in after if before.get(key) != after.get(key)}
+        if not changed:
+            return
+        standing = self._member_access(guild, user_id)
+        if not standing["member"]:
+            raise BridgeError(403, "You are not a member of this server.")
+        self._check_role_settings(guild, guild.get_member(user_id), before, after, changed)
+        if standing["admin"]:
+            return
+        if any(key.startswith(site_access.PREFIX) for key in changed):
+            raise BridgeError(403, "Only an administrator can change who may open which page.")
+        # a module's switch also turns its commands on or off, so the Modules area covers that much
+        area = "commands" if changed <= {"blocked_commands"} else "modules"
+        if not standing["access"][area]["manage"]:
+            raise BridgeError(403, "You don't have the permission this server asks for to change that on the website.")
+
+    # Settings that name roles. The bot hands out the granted ones itself, so they get the same
+    # rules as a reaction role, and never a moderation role: everyone pressing a button gets it.
+    # The others are checked for rank only, so nobody picks a role above their own.
+    GRANTED_ROLE_SETTINGS = ("verify_role_id",)
+    RANKED_ROLE_SETTINGS = ("music_djadmin_role_id", "automod_exempt_roles", "honeypot_exempt_roles")
+
+    def _check_role_settings(self, guild: discord.Guild, member: discord.Member, before: dict[str, Any],
+                             after: dict[str, Any], changed: set[str]) -> None:
+        """Refuse a save that points a role setting at a role this person may
+        not pick. Only roles that are new in this save are checked, so a role
+        an owner chose earlier never blocks someone else's unrelated save."""
+        def new_roles(key: str) -> list[discord.Role]:
+            old, new = before.get(key), after.get(key)
+            old_ids = {str(v) for v in (old if isinstance(old, list) else [old]) if v}
+            new_ids = [str(v) for v in (new if isinstance(new, list) else [new]) if v]
+            roles = (guild.get_role(int(v)) for v in new_ids if v not in old_ids and is_digits(v))
+            return [role for role in roles if role is not None]
+
+        for key in self.GRANTED_ROLE_SETTINGS:
+            if key not in changed:
+                continue
+            for role in new_roles(key):
+                problem = self._rr_role_problem(guild, role, member)
+                if problem is None and role.permissions.value & discord.Permissions.elevated().value:
+                    problem = f"{role.name} carries moderation permissions, so it can't be given out automatically."
+                if problem:
+                    raise BridgeError(403, problem)
+        if member.id == guild.owner_id:
+            return
+        for key in self.RANKED_ROLE_SETTINGS:
+            if key not in changed:
+                continue
+            for role in new_roles(key):
+                if role >= member.top_role:
+                    raise BridgeError(403, f"{role.name} is at or above your own highest role.")
 
     async def h_defaults_get(self, request: web.Request) -> web.Response:
         return web.json_response({"settings": get_default_settings(self.storage)})
@@ -607,6 +903,35 @@ class PanelBridge(commands.Cog):
         clear_settings_caches()
         log.info("Panel updated the default settings template")
         return web.json_response({"before": before, "settings": get_default_settings(self.storage)})
+
+    def _bot_settings(self) -> dict[str, Any]:
+        """Settings for the whole bot (utils/bot_settings.py), with the music
+        sessions that stay in voice right now, which the first of them caps."""
+        music = self.bot.get_cog("Music")
+        staying = []
+        for guild_id, state in (getattr(music, "guild_states", {}) or {}).items():
+            session = getattr(state, "session", None)
+            guild = self.bot.get_guild(guild_id)
+            voice_client = getattr(guild, "voice_client", None)
+            if session is None or not session.stays or voice_client is None or not voice_client.is_connected():
+                continue
+            staying.append({"guild_id": str(guild_id), "guild_name": guild.name, "channel": getattr(voice_client.channel, "name", None),
+                            "automation": session.automation_name})
+        return {"settings": bot_settings.all_settings(self.storage), "stay_sessions": staying}
+
+    async def h_bot_settings_get(self, request: web.Request) -> web.Response:
+        return web.json_response(self._bot_settings())
+
+    async def h_bot_settings_put(self, request: web.Request) -> web.Response:
+        body = await self._json(request)
+        key, value = str(body.get("key", "")), body.get("value")
+        before = {s["key"]: s["value"] for s in bot_settings.all_settings(self.storage)}.get(key)
+        try:
+            bot_settings.set_value(self.storage, key, value)
+        except ValueError as exc:
+            raise BridgeError(400, str(exc)) from exc
+        log.info("Panel set the bot setting %s to %s", key, value)
+        return web.json_response({"before": before, **self._bot_settings()})
 
     def _music_session(self, guild: discord.Guild) -> dict[str, Any] | None:
         """The guild's live voice session as plain data, or None if the bot
@@ -629,6 +954,7 @@ class PanelBridge(commands.Cog):
                 "duration": track.duration,
                 "thumbnail": track.thumbnail,
                 "requested_by": track.requested_by_name,
+                "live": bool(getattr(track, "is_live", False)),
             }
 
         queue = list(state.queue) if state else []
@@ -648,7 +974,19 @@ class PanelBridge(commands.Cog):
             "current": track_dict(state.current) if state else None,
             "queue_length": len(queue),
             "queue": [track_dict(t) for t in queue[:MAX_QUEUE_ITEMS_REPORTED]],
+            # an automation started this session (its name), and whether it stays in voice on its own
+            "automation": state.session.automation_name if state and getattr(state, "session", None) else None,
+            "stays": bool(state and getattr(state, "session", None) and state.session.stays),
+            "notice": self._music_notice(state),
         }
+
+    @staticmethod
+    def _music_notice(state) -> dict[str, Any] | None:
+        """The player's last skip notice while it is fresh, for the web player to show once."""
+        notice = getattr(state, "notice", None) if state else None
+        if not notice or time.monotonic() - notice[2] > MUSIC_NOTICE_SECONDS:
+            return None
+        return {"id": notice[0], "text": notice[1]}
 
     async def h_music(self, request: web.Request) -> web.Response:
         sessions = []
@@ -689,12 +1027,14 @@ class PanelBridge(commands.Cog):
         matches the bot's /settings gate (Administrator), plus the guild owner."""
         member = guild.get_member(user_id)
         if member is None:
-            return {"member": False, "owner": False, "admin": False}
+            return {"member": False, "owner": False, "admin": False, "access": site_access.no_access()}
         is_owner = guild.owner_id == member.id
         return {
             "member": True,
             "owner": is_owner,
             "admin": bool(is_owner or member.guild_permissions.administrator),
+            # what the server lets this person open on its pages (utils/site_access.py)
+            "access": site_access.access_for(member.guild_permissions, get_guild_settings(self.storage, guild.id), is_owner=is_owner),
             "name": member.display_name,
         }
 
@@ -711,15 +1051,40 @@ class PanelBridge(commands.Cog):
         voice_client = guild.voice_client
         if voice_client is None or not voice_client.is_connected() or voice_client.channel is None:
             return False, "The bot is not in a voice channel right now."
+        if not self._can_see_voice(guild, user_id):
+            return False, HIDDEN_VOICE
         if member.voice is None or member.voice.channel != voice_client.channel:
             return False, f"Join {voice_client.channel.name} to control the music."
 
-        refusal = self._command_refusal(guild, member, command)
+        refusal = self._command_refusal(guild, member, command) or self._session_refusal(member, adds=command in ("music play", "playlist play"))
         return not refusal, refusal
 
+    def _session_refusal(self, member: discord.Member, *, adds: bool = False) -> str:
+        """An automation's music session whose author chose who may change it
+        (cogs/music.py session_refusal), or "" when this member may."""
+        music = self.bot.get_cog("Music")
+        check = getattr(music, "session_refusal", None)
+        return (check(member, adds=adds) or "") if check is not None else ""
+
+    @staticmethod
+    def _can_see_voice(guild: discord.Guild, user_id: int) -> bool:
+        """Whether this member can see the voice channel the bot is in (or the
+        bot isn't in one). Someone who can't see it doesn't learn its name,
+        who is listening or what is queued from the website either (F-53)."""
+        channel = getattr(guild.voice_client, "channel", None)
+        if channel is None:
+            return True
+        member = guild.get_member(user_id)
+        if member is None:
+            return False
+        check = getattr(channel, "permissions_for", None)
+        return True if check is None else bool(check(member).view_channel)  # every real channel has permissions_for
+
     def _autoplay_access(self, guild: discord.Guild, user_id: int) -> tuple[bool, str]:
-        """Whether this user may switch autoplay from the website: the same
-        people /music autoplay answers to, those who can manage the server."""
+        """Whether this user may switch autoplay from the website: those who
+        can manage the server. Autoplay is a server setting (the music_autoplay
+        key, on the /settings Music page), not a command, so no disabled
+        command stands in the way."""
         member = guild.get_member(user_id)
         if member is None:
             return False, "You are not a member of this server."
@@ -727,9 +1092,6 @@ class PanelBridge(commands.Cog):
             return False, WEB_PLAYER_OFF
         if not member.guild_permissions.manage_guild:
             return False, "Only people who can manage the server can change autoplay."
-        # DJ mode gates playback, not settings, so only a disabled command stands in the way.
-        if blocking_entry("music autoplay", get_guild_settings(self.storage, guild.id).get("blocked_commands")) is not None:
-            return False, "/music autoplay is disabled in this server."
         return True, ""
 
     def _web_enabled(self, guild: discord.Guild, key: str) -> bool:
@@ -778,7 +1140,7 @@ class PanelBridge(commands.Cog):
             state = getattr(music, "guild_states", {}).get(guild.id) if music else None
             if voice_client.is_playing() or voice_client.is_paused() or (state and (state.current or state.queue)):
                 return None, f"The bot is already playing music in {voice_client.channel.name}."
-        refusal = self._command_refusal(guild, member, "music join")
+        refusal = self._command_refusal(guild, member, "music join") or self._session_refusal(member)
         return (None, refusal) if refusal else (channel, "")
 
     async def _music_join(self, guild: discord.Guild, user_id: int, music: Any) -> web.Response:
@@ -808,7 +1170,8 @@ class PanelBridge(commands.Cog):
             if not access["member"]:
                 continue
             summary = self._guild_summary(guild)
-            session = self._music_session(guild) if self._web_enabled(guild, "web_player_enabled") else None
+            session = (self._music_session(guild) if self._web_enabled(guild, "web_player_enabled") and self._can_see_voice(guild, user_id)
+                       else None)
             summary["voice_active"] = session is not None
             summary.update(
                 {
@@ -824,6 +1187,12 @@ class PanelBridge(commands.Cog):
                     "join_channel": getattr(self._join_target(guild, user_id)[0], "name", None),
                 }
             )
+            try:  # the tier badge and streak on the site's server cards (owner, 2026-12-08)
+                summary["tier"] = tiers.tier(guild.id)
+                summary["tier_label"] = tiers.tier_label(guild.id)  # Free Plus, Paid Plus or Premium Plus (UX-113)
+                summary["streak"] = int(votes.server_streak(self.storage, guild.id).get("streak") or 0)
+            except Exception:  # noqa: BLE001 - the card works without them
+                log.exception("Tier or streak for guild %s", guild.id)
             guilds.append(summary)
         guilds.sort(key=lambda g: (not g["voice_active"], g["name"].lower()))
         return web.json_response({"guilds": guilds})
@@ -862,14 +1231,34 @@ class PanelBridge(commands.Cog):
         access["guild"] = self._guild_summary(guild)
         return web.json_response(access)
 
-    def _music_view(self, guild: discord.Guild, user_id: int) -> dict[str, Any]:
-        """A member's view of this server's player: what the website shows."""
+    def _shared_session(self, guild: discord.Guild) -> tuple[dict[str, Any] | None, str]:
+        """The guild's session and its change key (the session without the
+        position, which always moves), shared by every stream of the guild
+        within one tick instead of rebuilt by each."""
+        now = time.monotonic()
+        cached = self._stream_sessions.get(guild.id)
+        if cached is not None and now - cached[0] < STREAM_TICK_SECONDS * 0.8:
+            return cached[1], cached[2]
+        session = self._music_session(guild)
+        key = json.dumps({**session, "position": None} if session else None, sort_keys=True, default=str)
+        self._stream_sessions[guild.id] = (now, session, key)
+        if len(self._stream_sessions) > 1000:  # forget guilds nobody watches any more
+            self._stream_sessions = {gid: item for gid, item in self._stream_sessions.items() if now - item[0] < 60}
+        return session, key
+
+    _NO_SESSION: Any = object()
+
+    def _music_view(self, guild: discord.Guild, user_id: int, session: Any = _NO_SESSION) -> dict[str, Any]:
+        """A member's view of this server's player: what the website shows.
+        `session` is the guild's session when the caller already has it."""
         if not self._web_enabled(guild, "web_player_enabled"):
             return {"session": None, "can_control": False, "reason": WEB_PLAYER_OFF, "join_channel": None,
                     "queue_limit": self._queue_limit(guild.id), "disabled": True}
         can_control, reason = self._music_access(guild, user_id)
+        sees = self._can_see_voice(guild, user_id)
         return {
-            "session": self._music_session(guild),
+            "session": (self._music_session(guild) if session is self._NO_SESSION else session) if sees else None,
+            "hidden": not sees,  # the website leaves out this server's recent songs too (audit 5, F-236)
             "can_control": can_control,
             "can_autoplay": self._autoplay_access(guild, user_id)[0],
             "reason": reason,
@@ -906,13 +1295,19 @@ class PanelBridge(commands.Cog):
         last_key, last_sent, expected = None, 0.0, None
         try:
             while time.monotonic() - started < STREAM_MAX_SECONDS:
+                transport = request.transport
+                if transport is None or transport.is_closing():
+                    break  # the browser went away: free the slot now, not at the next write
                 guild = self.bot.get_guild(guild.id)
                 if guild is None or guild.get_member(user_id) is None:
                     break
-                view = self._music_view(guild, user_id)
+                shared, shared_key = self._shared_session(guild)
+                view = self._music_view(guild, user_id, shared)
                 session = view["session"] or {}
                 position, now = session.get("position"), time.monotonic()
-                key = json.dumps({**view, "session": {**session, "position": None} if session else None}, sort_keys=True, default=str)
+                # only this member's own part is encoded per stream; the session's key is the guild's
+                mine_key = json.dumps({k: v for k, v in view.items() if k != "session"}, sort_keys=True, default=str)
+                key = (shared_key if view["session"] is not None else None, mine_key)
                 jumped = position is not None and expected is not None and abs(position - expected(now)) > 1.5
                 if key != last_key or jumped or now - last_sent >= STREAM_HEARTBEAT_SECONDS:
                     await response.write(b"data: " + json.dumps(view, default=str).encode() + b"\n\n")
@@ -961,7 +1356,7 @@ class PanelBridge(commands.Cog):
             "toggle": "music resume" if voice_client is not None and voice_client.is_paused() else "music pause",
             "skip": "music skip", "stop": "music stop", "shuffle": "music shuffle", "loop": "music loop",
             "volume": "music volume", "remove": "music remove", "move": "music move", "play": "music play",
-            "playlist": "music playlist play", "seek": "music seek",
+            "playlist": "playlist play", "seek": "music seek",
         }.get(action)
         if command is None:
             raise BridgeError(400, "Unknown action.")
@@ -1000,6 +1395,8 @@ class PanelBridge(commands.Cog):
             state.clear_queue()
             music.stop_playback_task(guild.id)
             voice_client.stop()
+            music.queue_cleared(guild, member)
+            await music.schedule_idle_disconnect(guild.id)  # the idle rule, as for /music stop (audit 5, F-260)
             detail = "Stopped playback and cleared the queue"
         elif action == "shuffle":
             items = list(state.queue)
@@ -1054,6 +1451,11 @@ class PanelBridge(commands.Cog):
             allowed, reason = self._music_access(guild, user_id, command)
             if not allowed:
                 raise BridgeError(403, reason)
+            voice_client = guild.voice_client
+            voice_channel = getattr(voice_client, "channel", None) if voice_client else getattr(getattr(member, "voice", None), "channel", None)
+            refusal = music.adult_refusal(track, voice_channel) if hasattr(music, "adult_refusal") else None
+            if refusal:
+                raise BridgeError(409, refusal.replace("`", ""))
             _, added = await music.enqueue_tracks(guild.id, [track])
             if added == 0:
                 raise BridgeError(409, f"The queue is full. Maximum size is {music.effective_queue_limit(guild.id)}.")
@@ -1090,13 +1492,7 @@ class PanelBridge(commands.Cog):
     def _required_permissions(command) -> list[str]:
         """Member permissions a command demands, read from its has_permissions
         check (discord.py keeps them in the check's closure)."""
-        required: list[str] = []
-        for check in getattr(command, "checks", []):
-            if "has_permissions" not in getattr(check, "__qualname__", "") or "bot_has" in check.__qualname__:
-                continue
-            for cell in check.__closure__ or ():
-                if isinstance(cell.cell_contents, dict):
-                    required += [name for name, wanted in cell.cell_contents.items() if wanted]
+        required = required_permissions(command)
         return [name.replace("_", " ").replace("guild", "server").title() for name in dict.fromkeys(required)]
 
     def _command_categories(self) -> tuple[list[dict[str, str]], dict[str, str]]:
@@ -1128,7 +1524,7 @@ class PanelBridge(commands.Cog):
         unsaved card settings to try out."""
         guild = self._guild(request)
         body = await self._json(request)
-        member = self._rr_admin(guild, self._user_id(request, str(body.get("user_id", ""))))
+        member = self._site_access(guild, "modules", "manage", self._user_id(request, str(body.get("user_id", ""))))
         settings = get_guild_settings(self.storage, guild.id)
         tryout = body.get("settings")
         if isinstance(tryout, dict):
@@ -1149,7 +1545,7 @@ class PanelBridge(commands.Cog):
         it. remove: delete it and go back to the gradient."""
         guild = self._guild(request)
         body = await self._json(request)
-        self._rr_admin(guild, self._user_id(request, str(body.get("user_id", ""))))
+        self._site_access(guild, "modules", "manage", self._user_id(request, str(body.get("user_id", ""))))
         action = str(body.get("action", ""))
         before = get_guild_settings(self.storage, guild.id)
         if action == "upload":
@@ -1189,6 +1585,9 @@ class PanelBridge(commands.Cog):
                     "kind": "slash",
                     "added": command_dates.added_on(command.qualified_name),
                     "sample": samples.can_sample(command),
+                    "sample_note": samples.sample_note(command),
+                    "user_app": user_app.works_as_user_app(command.qualified_name),  # also runs for people who added the bot to their account
+                    "example": command_examples.example(command.qualified_name),  # how someone might type it
                     "requires": self._required_permissions(command),
                     "params": [
                         {"name": p.display_name, "description": p.description if p.description != "…" else "", "required": p.required}
@@ -1204,7 +1603,7 @@ class PanelBridge(commands.Cog):
                 result.append(
                     {"name": menu.name, "description": f"Right-click a {kind.name}, then Apps.", "group": None,
                      "category": "images" if "Image" in menu.name or owner.startswith("Image") else "other", "kind": "menu", "requires": [], "params": [],
-                     "added": command_dates.added_on(menu.name)}
+                     "added": command_dates.added_on(menu.name), "user_app": user_app.works_as_user_app(menu.name, menu=True)}
                 )
         result.sort(key=lambda c: (c["kind"] != "slash", c["name"]))
         return web.json_response({"commands": result, "categories": categories})
@@ -1231,6 +1630,497 @@ class PanelBridge(commands.Cog):
         return web.json_response({"users": users})
 
     # ---------- guild actions ----------
+
+    @staticmethod
+    def _guild_id(request: web.Request) -> int:
+        raw = request.match_info["guild_id"]
+        if not is_digits(raw):
+            raise BridgeError(404, "That isn't a server ID.")
+        return int(raw)
+
+    async def h_limits_get(self, request: web.Request) -> web.Response:
+        """The owner panel's limit boost for one server (owner, 2026-12-07)."""
+        return web.json_response(tiers.boost_view(self._guild_id(request)))
+
+    async def h_limits_put(self, request: web.Request) -> web.Response:
+        guild_id = self._guild_id(request)
+        body = await self._json(request)
+        try:
+            view = tiers.set_boost(self.storage, guild_id, body.get("multiplier", 1), body.get("overrides") or {}, body.get("note", ""))
+        except tiers.BoostError as exc:
+            raise BridgeError(400, str(exc)) from exc
+        return web.json_response(view)
+
+    # ---------- owner panel: messages to buyers (owner's tier controls, step 5, 2026-12-08) ----------
+
+    async def h_buyer_dms(self, request: web.Request) -> web.Response:
+        return web.json_response(buyer_dms.view(self.storage))
+
+    async def h_buyer_dms_set(self, request: web.Request) -> web.Response:
+        """{"enabled": bool}, {"kind", "text"} or {"kind", "reset": true}. Returns the view and "done" for the audit log."""
+        body = await self._json(request)
+        try:
+            if "enabled" in body:
+                buyer_dms.set_enabled(self.storage, bool(body["enabled"]))
+                done = "Turned buyer messages " + ("on" if body["enabled"] else "off")
+            else:
+                kind = str(body.get("kind") or "")
+                buyer_dms.set_text(self.storage, kind, None if body.get("reset") else str(body.get("text") or ""))
+                done = f"{'Reset' if body.get('reset') else 'Changed'} the buyer message for {buyer_dms.KINDS[kind].lower()}"
+        except buyer_dms.DMError as exc:
+            raise BridgeError(400, str(exc)) from exc
+        return web.json_response({**buyer_dms.view(self.storage), "done": done})
+
+    # ---------- owner panel: tier rules (owner's tier controls, step 3, 2026-12-08) ----------
+
+    async def h_tier_rules(self, request: web.Request) -> web.Response:
+        return web.json_response(tier_rules.view(self.storage))
+
+    async def h_tier_rules_set(self, request: web.Request) -> web.Response:
+        """Change one rule ({"key", "value"}) or put it back to the code's value ({"key", "reset": true}). Returns the
+        rule with its value before, for the website's audit log."""
+        body = await self._json(request)
+        key = str(body.get("key") or "")
+        try:
+            row = tier_rules.reset(self.storage, key) if body.get("reset") else tier_rules.set_rule(self.storage, key, body.get("value"))
+        except tier_rules.RuleError as exc:
+            raise BridgeError(400, str(exc)) from exc
+        return web.json_response(row)
+
+    async def h_tier_rules_public(self, request: web.Request) -> web.Response:
+        return web.json_response(tier_rules.public())
+
+    # ---------- owner panel: one member (owner's tier controls, step 4, 2026-12-08) ----------
+
+    def _owner_member_view(self, user_id: int) -> dict[str, Any]:
+        user = self.bot.get_user(user_id) if hasattr(self.bot, "get_user") else None
+        standing = tiers.member_standing(user_id)
+        status = votes.member_status(self.storage, user_id)
+        names = {}
+        rows = votes.member_votes(self.storage, user_id)
+        for gid in {r["guild_id"] for r in rows if r["guild_id"]} | ({status["vote_server"]} if status["vote_server"] else set()) | (
+                {str(standing["guild_id"])} if standing["guild_id"] else set()):
+            guild = self.bot.get_guild(int(gid))
+            names[gid] = guild.name if guild else None
+        subs = [{**row, "tier_name": tiers.TIER_NAMES.get(row["tier"], row["tier"]), "status": entitlements.status(row)}
+                for row in entitlements.by_user(self.storage, user_id)]
+        return {
+            "user_id": str(user_id), "name": getattr(user, "name", None), "display_name": getattr(user, "display_name", None),
+            "standing": {**standing, "guild_id": str(standing["guild_id"]) if standing["guild_id"] else None,
+                         "tier_name": tiers.TIER_NAMES[standing["tier"]]},
+            "limits": dict(tiers.MEMBER_TIERS[standing["tier"]]),
+            "own_tier": votes.member_tier(self.storage, user_id), "vote_days": votes.member_vote_days(self.storage, user_id),
+            "status": status, "votes": rows, "guild_names": names, "subscriptions": subs,
+            "grant": owner_tiers.member_granted(self.storage, user_id), "blocked": owner_tiers.votes_blocked(self.storage, user_id),
+            "tiers": {k: tiers.TIER_NAMES[k] for k in owner_tiers.MEMBER_TIERS},
+            "rules": {"plus_vote_days": votes.MEMBER_PLUS_VOTE_DAYS, "pro_streak": votes.MEMBER_PRO_STREAK},
+        }
+
+    async def h_owner_member_get(self, request: web.Request) -> web.Response:
+        return web.json_response(self._owner_member_view(self._user_id(request)))
+
+    async def h_owner_member_post(self, request: web.Request) -> web.Response:
+        """The owner's actions on one member: grant or revoke a playlist tier, remove votes, block or unblock their
+        votes. {"action": grant | revoke | votes_remove | block | unblock, ...}. Returns the view and "done"."""
+        user_id = self._user_id(request)
+        body = await self._json(request)
+        action = str(body.get("action") or "")
+        try:
+            if action == "grant":
+                given = owner_tiers.grant_member(self.storage, user_id, str(body.get("tier") or ""), body.get("until"), str(body.get("note") or ""))
+                done = f"Granted {tiers.TIER_NAMES[given['tier']]} playlists " + (f"until {_day(given['until'])}" if given["until"] else "with no end date")
+            elif action == "revoke":
+                if not owner_tiers.revoke_member(self.storage, user_id):
+                    raise BridgeError(400, "That member has no playlist tier from you.")
+                done = "Revoked the playlist tier you granted"
+            elif action == "votes_remove":
+                result = votes.remove_votes(self.storage, list(body.get("ids") or []), user_id=user_id)
+                if not result["removed"]:
+                    raise BridgeError(400, "Pick the votes to remove.")
+                for gid in result["guilds"]:
+                    tiers.forget(gid)
+                done = f"Removed {result['removed']} vote{'s' if result['removed'] != 1 else ''}"
+            elif action == "block":
+                owner_tiers.block_votes(self.storage, user_id, True, str(body.get("reason") or ""))
+                done = "Blocked their votes (new votes are refused)"
+            elif action == "unblock":
+                owner_tiers.block_votes(self.storage, user_id, False)
+                done = "Let their votes count again"
+            else:
+                raise BridgeError(400, "Unknown action.")
+        except owner_tiers.GrantError as exc:
+            raise BridgeError(400, str(exc)) from exc
+        return web.json_response({**self._owner_member_view(user_id), "done": done})
+
+    # ---------- owner panel: one server's tier (owner's tier controls, step 2, 2026-12-08) ----------
+
+    def _owner_tier_view(self, guild_id: int) -> dict[str, Any]:
+        level = tiers.tier(guild_id)
+        where = tiers.source(guild_id)
+        purchases = []
+        for row in entitlements.owned(self.storage, guild_id):
+            purchases.append({**row, "tier_name": tiers.TIER_NAMES.get(row["tier"], row["tier"]), "status": entitlements.status(row)})
+        streak = votes.server_streak(self.storage, guild_id)
+        return {
+            "tier": level, "tier_name": tiers.TIER_NAMES[level], "tier_label": tiers.tier_label(guild_id),
+            "source": where, "source_name": tiers.SOURCE_NAMES[where], "tiers": {k: tiers.TIER_NAMES[k] for k in owner_tiers.TIERS},
+            "grant": owner_tiers.granted(self.storage, guild_id), "purchases": purchases,
+            "plus": votes.plus_state(self.storage, guild_id),
+            "gift_until": vote_perks.gift_until(self.storage, guild_id), "gifts": vote_perks.gifts(self.storage, guild_id),
+            "gift_tier": tiers.TIER_NAMES.get(vote_perks.GIFT_TIER, vote_perks.GIFT_TIER),
+            "streak": {k: streak[k] for k in ("streak", "best", "bonus", "freezes_left", "extra_freezes", "set_by_owner", "voted_today")},
+            "freeze_from": votes.FREEZE_FROM,
+            "votes": votes.credited_votes(self.storage, guild_id), "sites": votes.SITES,
+            "look": {**vote_perks.profile(self.storage, guild_id), "blocked": owner_tiers.look_blocked(self.storage, guild_id),
+                     "unlocked": votes.has_perk(self.storage, guild_id, "profile")},
+        }
+
+    async def h_owner_tier_get(self, request: web.Request) -> web.Response:
+        return web.json_response(self._owner_tier_view(self._guild_id(request)))
+
+    async def _clear_look(self, guild_id: int, reason: str) -> None:
+        """Take the custom look off the bot in that server now, if it is on."""
+        guild = self.bot.get_guild(guild_id)
+        if guild is None or not vote_perks.profile(self.storage, guild_id)["applied"]:
+            return
+        try:
+            await guild.me.edit(avatar=None, banner=None, reason=reason)
+            vote_perks.mark_applied(self.storage, guild_id, False)
+        except discord.HTTPException as exc:  # the voting loop tries again
+            log.info("Could not reset the bot's look in %s: %s", guild_id, exc)
+
+    async def h_owner_tier_post(self, request: web.Request) -> web.Response:
+        """The owner's actions on one server's tier. Grants live only in this bot's database: nothing is created
+        on Discord. {"action": grant | revoke | gift_start | gift_end | streak_set | streak_clear | freeze |
+        votes_add | votes_remove | look_remove | look_block | look_unblock, ...}. Returns the view and "done", a
+        sentence for the owner's audit log."""
+        guild_id = self._guild_id(request)
+        body = await self._json(request)
+        action = str(body.get("action") or "")
+        try:
+            if action == "grant":
+                given = owner_tiers.grant(self.storage, guild_id, str(body.get("tier") or ""), body.get("until"), str(body.get("note") or ""))
+                done = f"Granted {tiers.TIER_NAMES[given['tier']]} " + (f"until {_day(given['until'])}" if given["until"] else "with no end date")
+            elif action == "revoke":
+                if not owner_tiers.revoke(self.storage, guild_id):
+                    raise BridgeError(400, "That server has no tier from you.")
+                done = "Revoked the tier you granted"
+            elif action == "gift_start":
+                ends = vote_perks.owner_start_gift(self.storage, guild_id)
+                done = f"Started a gift month of {tiers.TIER_NAMES.get(vote_perks.GIFT_TIER, vote_perks.GIFT_TIER)}, until {_day(ends)}"
+            elif action == "gift_end":
+                if not vote_perks.owner_end_gift(self.storage, guild_id):
+                    raise BridgeError(400, "No gift month is running there.")
+                done = "Ended the gift month"
+            elif action == "streak_set":
+                votes.set_streak(self.storage, guild_id, body.get("value"))
+                done = f"Set the streak to {int(body.get('value'))}"
+            elif action == "streak_clear":
+                votes.set_streak(self.storage, guild_id, None)
+                done = "Put the streak back to what the votes give"
+            elif action == "freeze":
+                extra = votes.give_freeze(self.storage, guild_id)
+                done = f"Gave a streak freeze ({extra} extra this month)"
+            elif action == "votes_add":
+                site = str(body.get("site") or "")
+                added = votes.add_owner_votes(self.storage, guild_id, site, body.get("count"))
+                done = f"Added {added} vote{'s' if added != 1 else ''} on {votes.SITES[site]}"
+            elif action == "votes_remove":
+                result = votes.remove_votes(self.storage, list(body.get("ids") or []), guild_id=guild_id)
+                if not result["removed"]:
+                    raise BridgeError(400, "Pick the votes to remove.")
+                done = f"Removed {result['removed']} vote{'s' if result['removed'] != 1 else ''}"
+            elif action in ("look_remove", "look_block"):
+                for kind in vote_perks.IMAGE_KINDS:
+                    vote_perks.save_image(self.storage, guild_id, kind, None)
+                if action == "look_block":
+                    owner_tiers.block_look(self.storage, guild_id, True, str(body.get("reason") or ""))
+                await self._clear_look(guild_id, "Custom look removed by the bot's developer")
+                done = "Removed the bot's custom look" + (" and blocked the server from setting one" if action == "look_block" else "")
+            elif action == "look_unblock":
+                owner_tiers.block_look(self.storage, guild_id, False)
+                done = "Let the server set a custom look again"
+            else:
+                raise BridgeError(400, "Unknown action.")
+        except (owner_tiers.GrantError, votes.VoteError, vote_perks.PerkError) as exc:
+            raise BridgeError(400, str(exc)) from exc
+        tiers.forget(guild_id)
+        return web.json_response({**self._owner_tier_view(guild_id), "done": done})
+
+    # ---------- owner panel: every purchase (owner, 2026-12-08) ----------
+
+    def _premium(self):
+        cog = self.bot.get_cog("Premium")
+        if cog is None:
+            raise BridgeError(503, "The paid tiers aren't loaded on this bot.")
+        return cog
+
+    async def h_subscriptions(self, request: web.Request) -> web.Response:
+        """Every purchase kept, with Discord's subscription status, for the owner panel."""
+        rows = entitlements.all_rows(self.storage)
+        cog = self.bot.get_cog("Premium")
+        now = int(time.time())
+        live = [r for r in rows if not r["deleted"] and not entitlements.is_test(r) and r["user_id"] and (not r["ends_at"] or r["ends_at"] > now - 31 * 86400)]
+        found: dict[str, dict] = {}
+        checked = False
+        if cog is not None and live:
+            by_user: dict[str, set[str]] = {}
+            for r in live:
+                by_user.setdefault(r["user_id"], set()).add(r["sku_id"])
+            checked = len(by_user) <= 100  # past 100 buyers the rest go unasked, so the page says the statuses weren't all checked (F-251)
+            for uid, sku_ids in list(by_user.items())[:100]:
+                got = await cog.subscriptions(int(uid), sorted(sku_ids))
+                if got is None:
+                    checked = False
+                    break
+                found.update(got)
+        out = []
+        for r in rows:
+            info = found.get(r["id"])
+            guild = self.bot.get_guild(int(r["guild_id"])) if r["guild_id"] else None
+            user = self.bot.get_user(int(r["user_id"])) if r["user_id"] else None
+            row = {**r, **({k: v for k, v in info.items() if k != "entitlement_ids"} if info else {}),
+                   "test": entitlements.is_test(r), "status": entitlements.status(r, now, info),
+                   "tier_name": tiers.TIER_NAMES.get(r["tier"], r["tier"].title()),
+                   "tier_label": tiers.plus_name(int(r["guild_id"]) if r["guild_id"] else None, paid=True) if r["tier"] == "plus"
+                   else tiers.TIER_NAMES.get(r["tier"], r["tier"].title()),  # UX-113
+                   "guild_name": guild.name if guild else None, "bot_in_guild": guild is not None,
+                   "user_name": (user.display_name if user else None)}
+            if r["deleted"]:
+                row["status"] = {"state": "removed", "label": "Refunded or removed", "days_left": None}
+            elif r["ends_at"] and r["ends_at"] <= now:
+                row["status"] = {"state": "ended", "label": "Ended", "days_left": None}
+            out.append(row)
+        return web.json_response({"rows": out, "totals": entitlements.summary(out, now), "checked": checked,
+                                  "app_id": cog._app_and_token()[0] if cog else None,
+                                  "selling_app_is_us": bool(cog and cog.selling_app_is_us()),
+                                  "poll_ok": getattr(cog, "poll_ok", None)})
+
+    async def h_subscriptions_sync(self, request: web.Request) -> web.Response:
+        try:
+            return web.json_response(await self._premium().sync_now())
+        except RuntimeError as exc:
+            raise BridgeError(502, str(exc)) from exc
+
+    async def h_subscriptions_test(self, request: web.Request) -> web.Response:
+        body = await self._json(request)
+        guild_id = str(body.get("guild_id") or "")
+        if not is_digits(guild_id):
+            raise BridgeError(400, "A server ID is a long number.")
+        try:
+            ent = await self._premium().give_test(int(guild_id), str(body.get("tier") or ""))
+        except ValueError as exc:
+            raise BridgeError(400, str(exc)) from exc
+        except RuntimeError as exc:
+            raise BridgeError(502, str(exc)) from exc
+        return web.json_response({"ok": True, "id": str(ent["id"])})
+
+    async def h_subscriptions_test_remove(self, request: web.Request) -> web.Response:
+        body = await self._json(request)
+        ent_id = str(body.get("entitlement_id") or "")
+        if not is_digits(ent_id):
+            raise BridgeError(400, "Pick a test entitlement.")
+        try:
+            await self._premium().remove_test(int(ent_id))
+        except ValueError as exc:
+            raise BridgeError(400, str(exc)) from exc
+        except RuntimeError as exc:
+            raise BridgeError(502, str(exc)) from exc
+        return web.json_response({"ok": True})
+
+    async def h_votes_get(self, request: web.Request) -> web.Response:
+        """The owner panel's Votes page (premium plan phase 2a, 2026-12-07)."""
+        return web.json_response(votes.overview(self.storage))
+
+    async def h_votes_post(self, request: web.Request) -> web.Response:
+        """One vote from a bot list. The website has already checked that the
+        list sent it; this keeps it (once)."""
+        body = await self._json(request)
+        try:
+            result = votes.record(self.storage, str(body.get("site") or ""), body.get("user_id"), voted_at=body.get("voted_at"),
+                                  site_vote_id=body.get("site_vote_id"), server_hint=body.get("server_hint"),
+                                  source=str(body.get("source") or "webhook"))
+        except votes.VoteError as exc:
+            raise BridgeError(400, str(exc)) from exc
+        if result["recorded"]:
+            log.info("Vote on %s from user %s (%s)", votes.SITES[body["site"]], body.get("user_id"), body.get("source") or "webhook")
+            row = votes.vote_row(self.storage, result["id"])
+            for guild_id in votes.credit_candidates(self.storage, result["id"]):
+                if row and await self._is_member(guild_id, int(row["user_id"])):
+                    votes.credit(self.storage, result["id"], guild_id)
+                    tiers.forget(guild_id)
+                    result["guild_id"] = str(guild_id)
+                    break
+            dispatch = getattr(self.bot, "dispatch", None)
+            if dispatch and row:
+                dispatch("vote_recorded", {**row, "guild_id": int(result["guild_id"]) if result.get("guild_id") else None})
+        return web.json_response(result)
+
+    async def _is_member(self, guild_id: int, user_id: int) -> bool:
+        guild = self.bot.get_guild(int(guild_id))
+        if guild is None:
+            return False
+        if guild.get_member(int(user_id)) is not None:
+            return True
+        try:
+            await guild.fetch_member(int(user_id))
+        except discord.HTTPException:
+            return False
+        return True
+
+    async def h_user_votes(self, request: web.Request) -> web.Response:
+        """A member's own votes for the website: vote server, uncredited
+        votes, streak, and the servers they can credit votes to."""
+        user_id = self._user_id(request)
+        status = votes.member_status(self.storage, user_id)
+        mutual = [{"id": str(g.id), "name": g.name} for g in self.bot.guilds if g.get_member(user_id) is not None]
+        status["servers"] = sorted(mutual, key=lambda g: g["name"].lower())
+        chosen = self.bot.get_guild(int(status["vote_server"])) if status["vote_server"] else None
+        status["vote_server_name"] = chosen.name if chosen else None
+        status["links"] = votes.vote_links(int(status["vote_server"]) if status["vote_server"] else None)
+        subs = []
+        owned = entitlements.by_user(self.storage, user_id)
+        premium_cog = self.bot.get_cog("Premium")
+        found = None
+        if owned and premium_cog is not None:
+            found = await premium_cog.subscriptions(user_id, [o["sku_id"] for o in owned if not o["test"]])
+        for sub in owned:
+            info = (found or {}).get(sub["id"])
+            if info:  # Discord's own word on cancel date, period and status (owner, 2026-12-08)
+                sub = {**sub, **{k: v for k, v in info.items() if k != "entitlement_ids"},
+                       "status": entitlements.status(sub, None, info)}
+                if info.get("renewal_tier"):
+                    sub["renewal_tier_name"] = tiers.TIER_NAMES.get(info["renewal_tier"], info["renewal_tier"].title())
+            sub["sub_checked"] = found is not None
+            guild = self.bot.get_guild(int(sub["guild_id"])) if sub["guild_id"] else None
+            gid = int(sub["guild_id"]) if sub["guild_id"] else None
+            subs.append({**sub, "tier_name": tiers.TIER_NAMES.get(sub["tier"], sub["tier"].title()),
+                         "tier_label": tiers.plus_name(gid, paid=True) if sub["tier"] == "plus" else tiers.TIER_NAMES.get(sub["tier"], sub["tier"].title()),
+                         "guild_name": guild.name if guild else None,
+                         "guild_icon": str(guild.icon.url) if guild and guild.icon else None,
+                         "voted_plus": bool(gid and votes.plus_state(self.storage, gid)["plus"])})
+        status["subscriptions"] = subs
+        return web.json_response(status)
+
+    async def h_user_vote_server(self, request: web.Request) -> web.Response:
+        user_id = self._user_id(request)
+        body = await self._json(request)
+        guild_id = str(body.get("guild_id") or "")
+        if not is_digits(guild_id) or not await self._is_member(int(guild_id), user_id):
+            raise BridgeError(400, "You can only count your votes for a server you're in that has the bot.")
+        credited = votes.set_vote_server(self.storage, user_id, int(guild_id), "manual")
+        tiers.forget(int(guild_id))
+        return web.json_response({"ok": True, "credited": credited, "name": self.bot.get_guild(int(guild_id)).name})
+
+    async def h_guild_plus(self, request: web.Request) -> web.Response:
+        """Whether a server has Plus from votes, and what it needs (phase 2c)."""
+        guild = self._guild(request)
+        state = votes.plus_state(self.storage, guild.id)
+        state["streak"] = votes.server_streak(self.storage, guild.id)["streak"]
+        state["sites"] = votes.SITES
+        state["links"] = votes.vote_links(guild.id)
+        state["tier"] = tiers.tier(guild.id)
+        # The server's current limits, so the site can show raised caps (owner, 2026-12-08).
+        state["limits"] = {key: tiers.limit(key, guild.id) for key in tiers.PLUS if key not in ("playlists", "songs")}
+        state["tier_name"] = tiers.TIER_NAMES[state["tier"]]
+        state["tier_label"] = tiers.tier_label(guild.id)  # Free Plus, Paid Plus or Premium Plus (UX-113)
+        return web.json_response(state)
+
+    async def h_guild_voting(self, request: web.Request) -> web.Response:
+        """Everything the Voting module and the Premium card show (phase 2e)."""
+        guild = self._guild(request)
+        plus = votes.plus_state(self.storage, guild.id)
+        streak = votes.server_streak(self.storage, guild.id)
+        voters = votes.server_voters(self.storage, guild.id)
+        for row in voters:
+            member = guild.get_member(int(row["user_id"]))
+            row["name"] = member.display_name if member else None
+        bought_rows = entitlements.owned(self.storage, guild.id)
+        bought_status = None
+        if bought_rows:
+            top = bought_rows[0]
+            info = None
+            premium_cog = self.bot.get_cog("Premium")
+            if premium_cog is not None and top.get("user_id") and not entitlements.status(top)["state"] == "test":
+                info = ((await premium_cog.subscriptions(int(top["user_id"]), [str(top["sku_id"])])) or {}).get(str(top["id"]))
+            bought_status = entitlements.status(top, None, info)
+        return web.json_response({
+            "tier": tiers.tier(guild.id), "tier_name": tiers.TIER_NAMES[tiers.tier(guild.id)], "tier_label": tiers.tier_label(guild.id),
+            "bonus": tiers.bonus(guild.id), "plus": plus, "streak": streak, "voters": voters, "usage": tiers.usage(guild.id), "sites": votes.SITES,
+            "links": votes.vote_links(guild.id), "profile": vote_perks.profile(self.storage, guild.id),
+            "look_unlocked": votes.has_perk(self.storage, guild.id, "profile"),
+            "look_by_tier": votes.look_by_tier(self.storage, guild.id),
+            "options": {k: v for k, v in vote_perks.options(self.storage, guild.id).items() if k != "announced"},
+            "gifts": vote_perks.gifts(self.storage, guild.id), "gift_until": vote_perks.gift_until(self.storage, guild.id),
+            "bought": entitlements.guild_tier(self.storage, guild.id),
+            "bought_status": bought_status,
+            "bought_test": any(e["test"] for e in entitlements.active(self.storage, guild.id)),
+        })
+
+    async def h_guild_voting_options(self, request: web.Request) -> web.Response:
+        guild = self._guild(request)
+        body = await self._json(request)
+        user_raw = str(body.get("user_id", ""))
+        # the Modules "manage" check the website makes, repeated here (audit 5, F-240)
+        self._site_access(guild, "modules", "manage", int(user_raw) if is_digits(user_raw) else 0)
+        key = str(body.get("key") or "")
+        if key not in ("early_access", "listed"):
+            raise BridgeError(400, "Unknown option.")
+        return web.json_response(vote_perks.set_option(self.storage, guild.id, key, bool(body.get("value"))))
+
+    async def h_guild_voting_profile(self, request: web.Request) -> web.Response:
+        """Save or remove the custom bot avatar or banner (30-day perk), and put
+        it on the bot now if the server has the perk."""
+        guild = self._guild(request)
+        body = await self._json(request)
+        user_raw = str(body.get("user_id", ""))
+        # the Modules "manage" check the website makes, repeated here (audit 5, F-240)
+        self._site_access(guild, "modules", "manage", int(user_raw) if is_digits(user_raw) else 0)
+        kind = str(body.get("kind") or "")
+        raw = body.get("data")
+        try:
+            data = base64.b64decode(raw, validate=True) if raw else None
+        except (ValueError, TypeError):
+            raise BridgeError(400, "That picture could not be read.") from None
+        if data is not None and owner_tiers.look_blocked(self.storage, guild.id):
+            raise BridgeError(403, "The bot's developer turned off the custom look for this server.")
+        if data is not None and not votes.has_perk(self.storage, guild.id, "profile"):
+            raise BridgeError(403, "A custom bot look needs a 30-day voting streak.")
+        try:
+            vote_perks.save_image(self.storage, guild.id, kind, data)
+        except vote_perks.PerkError as exc:
+            raise BridgeError(400, str(exc)) from exc
+        cog = self.bot.get_cog("Voting")
+        state = vote_perks.profile(self.storage, guild.id)
+        if cog is not None and votes.has_perk(self.storage, guild.id, "profile"):
+            try:
+                if state["avatar"] or state["banner"]:
+                    await cog.apply_profile(guild)
+                else:
+                    await guild.me.edit(avatar=None, banner=None, reason="Custom look removed")
+                    vote_perks.mark_applied(self.storage, guild.id, False)
+            except discord.HTTPException as exc:
+                raise BridgeError(400, f"Discord refused the picture: {exc.text or exc}") from exc
+        return web.json_response(vote_perks.profile(self.storage, guild.id))
+
+    async def h_supporters(self, request: web.Request) -> web.Response:
+        """The public supporters list: servers with a 100-day streak whose admins listed them."""
+        found = []
+        for guild_id in vote_perks.listed_supporters(self.storage):
+            guild = self.bot.get_guild(guild_id)
+            if guild is not None:
+                found.append({"name": guild.name, "icon": _asset_url(guild.icon) if guild.icon else None,
+                              "streak": votes.server_streak(self.storage, guild_id)["streak"]})
+        return web.json_response({"supporters": sorted(found, key=lambda g: -g["streak"])})
+
+    async def h_guild_voters(self, request: web.Request) -> web.Response:
+        """Who counted their votes for this server in the last 30 days (admins see this)."""
+        guild = self._guild(request)
+        voters = votes.server_voters(self.storage, guild.id)
+        for row in voters:
+            member = guild.get_member(int(row["user_id"]))
+            row["name"] = member.display_name if member else None
+        return web.json_response({"voters": voters})
 
     async def h_guild_leave(self, request: web.Request) -> web.Response:
         guild = self._guild(request)
@@ -1270,7 +2160,7 @@ class PanelBridge(commands.Cog):
                 except Exception:  # noqa: BLE001
                     log.exception("Panel bridge self-reload failed")
 
-            asyncio.create_task(_later())
+            restart.keep(_later())
             return web.json_response({"ok": True, "deferred": True})
         try:
             await self.bot.reload_extension(extension)
@@ -1291,10 +2181,9 @@ class PanelBridge(commands.Cog):
         level = str(body.get("level", "")).upper()
         if level not in LOG_LEVELS:
             raise BridgeError(400, "Unknown log level.")
-        root = logging.getLogger()
-        previous = logging.getLevelName(root.getEffectiveLevel())
-        root.setLevel(level)
-        return web.json_response({"ok": True, "previous": previous, "level": level})
+        previous = loglevel.set_level(level)
+        reverts = loglevel.DEBUG_MINUTES * 60 if level == "DEBUG" else None
+        return web.json_response({"ok": True, "previous": previous, "level": level, "reverts_in_seconds": reverts})
 
     async def h_presence(self, request: web.Request) -> web.Response:
         body = await self._json(request)
@@ -1326,18 +2215,36 @@ class PanelBridge(commands.Cog):
 
     async def h_restart(self, request: web.Request) -> web.Response:
         log.info("Restart requested by owner via web panel")
-
-        async def _shutdown() -> None:
-            await asyncio.sleep(0.5)  # let the HTTP response go out first
-            try:
-                await self.bot.close()
-            finally:
-                # Same as /owner restart: the unit uses Restart=on-failure, so
-                # exit non-zero to make systemd bring the bot back.
-                os._exit(1)
-
-        asyncio.create_task(_shutdown())
+        restart.restart(self.bot)  # after a moment, so the HTTP response goes out first
         return web.json_response({"ok": True})
+
+    async def h_busy(self, request: web.Request) -> web.Response:
+        """What the bot is in the middle of, for a scheduled restart that waits until it is quiet: servers where music
+        is playing (not paused), slash commands still running, and automation events being run or queued."""
+        playing = [vc.guild for vc in self.bot.voice_clients
+                   if getattr(vc, "guild", None) is not None and callable(getattr(vc, "is_playing", None)) and vc.is_playing()]
+        cog = self.bot.get_cog("Automations")
+        engine = getattr(cog, "engine", None)
+        return web.json_response({
+            "music": len(playing),
+            "music_guilds": [{"id": str(g.id), "name": g.name} for g in playing[:25]],
+            "commands": busy.commands_running(),
+            "automations": engine.busy() if engine is not None and hasattr(engine, "busy") else 0,
+        })
+
+    async def h_errors_take(self, request: web.Request) -> web.Response:
+        """Errors outside slash commands that are due for an owner alert: each
+        kind at most once an hour, with a count (utils/error_alerts.py). A caller
+        that sends "ack" (the id of the batch it got last) gets a batch it missed
+        again (audit 5, F-246); one that doesn't gets each batch once, as before."""
+        try:
+            body = await request.json() if request.can_read_body else {}
+        except ValueError:
+            body = {}
+        if isinstance(body, dict) and "ack" in body:
+            raw = str(body.get("ack") or "")
+            return web.json_response(error_alerts.HANDLER.take_batch(int(raw) if raw.isdigit() else None))
+        return web.json_response({"errors": error_alerts.HANDLER.take()})
 
     async def h_notify(self, request: web.Request) -> web.Response:
         """DM the owner an alert embed on the panel's behalf."""
@@ -1429,6 +2336,17 @@ class PanelBridge(commands.Cog):
             if not is_digits(value):
                 raise BridgeError(400, f"{name} is required.")
             return int(value)
+
+        if body.get("actor_id") is not None:
+            # The website names who is deleting (the owner panel does not): stored data is for administrators (F-48).
+            guild = self.bot.get_guild(need_int("guild_id"))
+            if guild is None:
+                raise BridgeError(404, "The bot is not in a server with that ID.")
+            standing = self._member_access(guild, self._user_id(request, str(body.get("actor_id", ""))))
+            if not standing["member"]:
+                raise BridgeError(403, "You are not a member of this server.")
+            if not standing["admin"]:
+                raise BridgeError(403, "You need the Administrator permission in this server to delete stored data.")
 
         before: Any
         if kind == "warnings":
@@ -1537,11 +2455,20 @@ class PanelBridge(commands.Cog):
                 "own": [self._playlist_view(p, user_id, with_songs=False) for p in own],
                 "liked": [self._playlist_view(p, user_id, with_songs=False) for p in liked],
                 "limits": {
-                    "playlists": playlist_store.MAX_PLAYLISTS_PER_USER, "songs": playlist_store.MAX_SONGS_PER_PLAYLIST,
+                    "playlists": tiers.member_limit("playlists", user_id), "songs": tiers.member_limit("songs", user_id),
                     "name": playlist_store.MAX_NAME_LENGTH, "description": playlist_store.MAX_DESCRIPTION_LENGTH,
                 },
+                "standing": self._member_standing_view(user_id),
             }
         )
+
+    def _member_standing_view(self, user_id: int) -> dict[str, Any]:
+        """Where the member's playlist limits come from, for the playlists page."""
+        found = tiers.member_standing(user_id)
+        guild = self.bot.get_guild(found["guild_id"]) if found.get("guild_id") else None
+        return {**found, "guild_id": str(found["guild_id"]) if found.get("guild_id") else None,
+                "tier_name": tiers.TIER_NAMES.get(found["tier"], found["tier"].title()),
+                "guild_name": guild.name if guild else None, "tiers": tiers.MEMBER_TIERS}
 
     def _shared_guilds(self, viewer_id: int) -> list[discord.Guild]:
         """Servers this user is in that let their members find each other's
@@ -1648,7 +2575,7 @@ class PanelBridge(commands.Cog):
         except playlist_store.PlaylistError:
             # Missing and private look the same from outside.
             raise BridgeError(404, "Playlist not found.") from None
-        return web.json_response({"playlist": self._playlist_view(playlist, user_id), "limits": {"songs": playlist_store.MAX_SONGS_PER_PLAYLIST}})
+        return web.json_response({"playlist": self._playlist_view(playlist, user_id), "limits": {"songs": tiers.member_limit("songs", playlist["owner_id"])}})
 
     def _add_many(self, user_id: int, name: str, songs: list[dict[str, Any]]) -> tuple[dict[str, Any], int]:
         """add_songs takes a few songs per call (the Discord command's limit);
@@ -1683,6 +2610,15 @@ class PanelBridge(commands.Cog):
                 raise BridgeError(400, "Invalid position.")
             return int(raw)
 
+        def same_song() -> None:
+            """A page that still shows an older list can't act on whatever is at that place now (audit 5, UX-115)."""
+            if "expect_title" not in body:
+                return
+            songs = (store.get_playlist(path, user_id, name) or {}).get("songs") or []
+            at = position("position")
+            if not 1 <= at <= len(songs) or str(songs[at - 1].get("title")) != str(body["expect_title"]):
+                raise BridgeError(409, "The playlist changed since the page was loaded. Reload it and try again.")
+
         detail, result = "", None
         if action == "create":
             result = store.create_playlist(path, user_id, name)
@@ -1698,9 +2634,11 @@ class PanelBridge(commands.Cog):
             result = store.delete_playlist(path, user_id, name)
             detail = f"Deleted {result['display_name']}"
         elif action == "remove_song":
+            same_song()
             result, removed = store.remove_song(path, user_id, name, position("position"))
             detail = f"Removed {removed.get('title', 'the song')}"
         elif action == "move_song":
+            same_song()
             result = store.move_song(path, user_id, name, position("position"), position("to"))
             detail = "Moved"
         elif action == "shuffle":
@@ -1725,15 +2663,16 @@ class PanelBridge(commands.Cog):
             existing = store.get_playlist(path, user_id, name)
             if existing is None:
                 raise BridgeError(404, "Playlist not found.")
-            room = store.MAX_SONGS_PER_PLAYLIST - len(existing["songs"])
+            most = tiers.member_limit("songs", user_id)
+            room = most - len(existing["songs"])
             if room <= 0:
-                raise BridgeError(409, f"That playlist is already full ({store.MAX_SONGS_PER_PLAYLIST} songs max).")
+                raise BridgeError(409, f"That playlist is already full ({most} songs max).")
             try:
                 songs = await music.extract_playlist_songs(str(body.get("url", "")), room)
             except RuntimeError as exc:
                 raise BridgeError(409, str(exc)) from exc
             result, added = self._add_many(user_id, name, songs)
-            detail = f"Imported {added} song{'s' if added != 1 else ''}" + ("" if added == len(songs) else f" (the playlist is full at {store.MAX_SONGS_PER_PLAYLIST})")
+            detail = f"Imported {added} song{'s' if added != 1 else ''}" + ("" if added == len(songs) else f" (the playlist is full at {most})")
         elif action in ("save_song", "save_queue"):
             # From the web player: copy what a server is playing into the
             # user's own playlist. Seeing the queue is all it takes.
@@ -1743,6 +2682,8 @@ class PanelBridge(commands.Cog):
                 raise BridgeError(404, "Server not found.")
             if not self._web_enabled(guild, "web_player_enabled"):
                 raise BridgeError(403, WEB_PLAYER_OFF)
+            if not self._can_see_voice(guild, user_id):  # as the player view (F-53; audit 5, F-236)
+                raise BridgeError(404, "Nothing is playing there.")
             music = self.bot.get_cog("Music")
             state = getattr(music, "guild_states", {}).get(guild.id) if music else None
             playing = ([state.current] if state and state.current else []) + (list(state.queue) if state else [])
@@ -1777,7 +2718,7 @@ class PanelBridge(commands.Cog):
         timed out right now, and whether the bot could lift it. Warnings and
         temp bans are in the bot's database, which the panel reads itself."""
         guild = self._guild(request)
-        self._rr_admin(guild, self._user_id(request, request.query.get("user_id", "")))
+        self._site_access(guild, "moderation", "view", self._user_id(request, request.query.get("user_id", "")))
         muted = [
             {"user_id": str(member.id), "name": member.display_name, "avatar": _asset_url(getattr(member, "display_avatar", None)),
              "until": _iso(member.timed_out_until)}
@@ -1799,10 +2740,13 @@ class PanelBridge(commands.Cog):
         action, name = str(body.get("action", "")), str(body.get("name", ""))
         if action == "set":
             try:
-                saved, created = tag_store.set_tag(self.storage, guild.id, name, str(body.get("content", "")), admin.id)
+                reply = body.get("reply")  # absent: keep the tag's reply switch as it is
+                saved, created = tag_store.set_tag(self.storage, guild.id, name, str(body.get("content", "")), admin.id,
+                                                   reply=None if reply is None else (reply is True or str(reply).lower() in ("1", "true", "on")),
+                                                   options=body.get("options"))  # absent: keep the tag's options
             except tag_store.TagError as exc:
                 raise BridgeError(400, str(exc)) from exc
-            return web.json_response({"ok": True, "detail": f"{'Created' if created else 'Updated'} the tag {saved['name']}", "tag": saved["name"]})
+            return web.json_response({"ok": True, "detail": f"{'Created' if created else 'Updated'} the tag {saved['name']}", "tag": saved["name"], "reply": bool(saved.get("reply", 1))})
         if action == "delete":
             removed = tag_store.delete_tag(self.storage, guild.id, name)
             if removed is None:
@@ -1811,70 +2755,18 @@ class PanelBridge(commands.Cog):
         raise BridgeError(400, "Unknown action.")
 
     async def h_schedules_action(self, request: web.Request) -> web.Response:
-        """Add or remove one of a server's scheduled actions, as one of its admins."""
-        guild = self._guild(request)
-        body = await self._json(request)
-        admin = self._rr_admin(guild, self._user_id(request, str(body.get("user_id", ""))))
-        action = str(body.get("action", ""))
-        if action == "add":
-            kind = str(body.get("kind") or "message")
-            spec = schedule_store.ACTIONS.get(kind)
-            if spec is None:
-                raise BridgeError(400, "Unknown action.")
-            options = body.get("options") if isinstance(body.get("options"), dict) else {}
-            content = str(body.get("content", ""))
-            channel = None
-            if spec["channel"]:
-                channel_raw = str(body.get("channel_id", ""))
-                channel = guild.get_channel(int(channel_raw)) if is_digits(channel_raw) else None
-                if channel is None or not hasattr(channel, "send"):
-                    raise BridgeError(400, "Choose a channel.")
-                permissions = channel.permissions_for(guild.me) if guild.me else discord.Permissions.none()
-                needed = {"message": (), "lock": ("manage_roles",), "unlock": ("manage_roles",), "slowmode": ("manage_channels",),
-                          "purge": ("manage_messages", "read_message_history")}[kind]
-                if kind == "message" or content.strip():
-                    needed += ("send_messages",)
-                missing = [name.replace("_", " ") for name in ("view_channel", *needed) if not getattr(permissions, name)]
-                if missing:
-                    raise BridgeError(409, f"The bot is missing permissions in #{channel.name}: {', '.join(missing)}.")
-            else:
-                try:
-                    cleaned = schedule_store.clean_options(kind, options)
-                except schedule_store.ScheduleError as exc:
-                    raise BridgeError(400, str(exc)) from exc
-                role = guild.get_role(cleaned["role_id"])
-                if role is None:
-                    raise BridgeError(400, "Choose a role.")
-                problem = self._rr_role_problem(guild, role, admin)
-                if problem:
-                    raise BridgeError(409, problem)
-                if guild.get_member(cleaned["user_id"]) is None:
-                    raise BridgeError(404, "That user ID isn't a member of this server.")
-            run_at = schedule_store.parse_utc(str(body.get("run_at", "")))
-            interval = str(body.get("interval_minutes", "0"))
-            if run_at is None or not is_digits(interval):
-                raise BridgeError(400, "Choose when to post it.")
-            try:
-                entry = schedule_store.add(self.storage, guild.id, channel.id if channel else 0, content, run_at, int(interval), admin.id,
-                                           action=kind, options=options)
-            except schedule_store.ScheduleError as exc:
-                raise BridgeError(400, str(exc)) from exc
-            where = f" in #{channel.name}" if channel else ""
-            return web.json_response({"ok": True, "detail": f"Scheduled: {spec['label'].lower()}{where}", "id": entry["id"]})
-        if action == "remove":
-            raw = str(body.get("id", ""))
-            removed = schedule_store.remove(self.storage, guild.id, int(raw)) if is_digits(raw) else None
-            if removed is None:
-                raise BridgeError(404, "That scheduled action no longer exists.")
-            return web.json_response({"ok": True, "detail": "Cancelled the scheduled action", "before": removed})
-        raise BridgeError(400, "Unknown action.")
+        """Scheduled actions are automations now (owner decision 2026-12-03):
+        the website no longer calls this, and an old page that still does is
+        told where they went. Nothing is changed here, so what was moved to
+        automations can't be deleted from under them."""
+        raise BridgeError(410, "Scheduled actions are now automations: use one with the \"When the schedule fires\" event.")
 
     async def h_honeypot_action(self, request: web.Request) -> web.Response:
         """create: make a honeypot channel and switch the honeypot on for it.
         notice: post (or re-post) the warning with the count in the current one."""
         guild = self._guild(request)
         body = await self._json(request)
-        admin = self._rr_admin(guild, self._user_id(request, str(body.get("user_id", ""))))
+        admin = self._site_access(guild, "modules", "manage", self._user_id(request, str(body.get("user_id", ""))))
         action = str(body.get("action", ""))
         cog = self.bot.get_cog("Honeypot")
         if cog is None:
@@ -1887,6 +2779,8 @@ class PanelBridge(commands.Cog):
                 channel = await cog.create_channel(guild, str(body.get("name", "")), f"{admin} ({admin.id}) from the website")
             except discord.HTTPException as exc:
                 raise BridgeError(409, f"Discord refused: {exc}") from exc
+            except discord.RateLimited as exc:
+                raise BridgeError(409, ratelimits.channel_limit_text(exc)) from exc
             warning = "" if permissions.ban_members else " The bot still needs the Ban Members permission to remove anyone"
             return web.json_response({"ok": True, "detail": f"Created #{channel.name} and turned the honeypot on.{warning}", "channel_id": str(channel.id)})
         if action == "notice":
@@ -1911,7 +2805,7 @@ class PanelBridge(commands.Cog):
 
     async def h_stickies_action(self, request: web.Request) -> web.Response:
         """Set, stop, start or remove a channel's sticky message, as a server
-        admin. The same steps as the /stick commands, including posting it."""
+        admin. The same steps as the /sticky commands, including posting it."""
         guild = self._guild(request)
         body = await self._json(request)
         admin = self._rr_admin(guild, self._user_id(request, str(body.get("user_id", ""))))
@@ -1973,8 +2867,9 @@ class PanelBridge(commands.Cog):
                 raise BridgeError(400, "Choose a style, a mode and the roles to offer.")
             role_ids = list(dict.fromkeys(int(r) for r in raw_roles if is_digits(str(r))))
             try:
-                if role_menu_store.count_menus(self.storage, guild.id) >= role_menu_store.MAX_MENUS_PER_GUILD:
-                    raise role_menu_store.RoleMenuError(f"This server already has {role_menu_store.MAX_MENUS_PER_GUILD} role menus. Delete one first.")
+                used, cap = role_menu_store.count_menus(self.storage, guild.id), tiers.limit("role_menus", guild.id)
+                if used >= cap:
+                    raise role_menu_store.RoleMenuError(f"This server has {used} of {cap} role menus. Delete one first." + tiers.vote_hint("role_menus", guild.id))
                 roles = cog._check_roles(guild, admin, role_ids)
             except role_menu_store.RoleMenuError as exc:
                 raise BridgeError(400, str(exc).replace("`", "")) from exc
@@ -2019,7 +2914,7 @@ class PanelBridge(commands.Cog):
         are, their roles, and how much moderation history they have. An exact
         ID also finds someone who has left, as far as the bot still knows them."""
         guild = self._guild(request)
-        self._rr_admin(guild, self._user_id(request, request.query.get("user_id", "")))
+        self._site_access(guild, ("members", "moderation"), "view", self._user_id(request, request.query.get("user_id", "")))
         query = str(request.query.get("q", "")).strip().lower()[:60]
         if not query:
             return web.json_response({"members": [], "more": False})
@@ -2059,110 +2954,95 @@ class PanelBridge(commands.Cog):
         }
 
     # ---------- ban appeals ----------
+    #
+    # A ban appeal is a form (utils/forms_service.py): the server's built-in
+    # one, which only a banned user can answer and whose approval unbans.
+    # These routes are the ones the appeal page and the Moderation tab have
+    # always used; they now read and write that form.
 
-    async def _appeal_context(self, request: web.Request, user_id: int) -> tuple[discord.Guild, dict[str, Any]]:
-        """The server and its settings, for a user who is banned there. Anyone
-        else gets the same 404 as for a server that doesn't exist or doesn't
-        take appeals, so the form can't be used to look servers up."""
+    def _appeal_preview(self, request: web.Request, user_id: int) -> discord.Guild:
+        """The server, for staff trying the appeal form out. Works whether or not appeals are switched on yet."""
+        guild = self._guild(request)
+        self._site_access(guild, ("modules", "forms", "moderation"), "view", user_id)
+        return guild
+
+    def _appeal_guild(self, request: web.Request) -> discord.Guild:
+        """The server an appeal is for. One the bot is not in, or that takes no
+        appeals, gets the same 404 as any other reason not to show the form."""
         raw = request.match_info["guild_id"]
         guild = self.bot.get_guild(int(raw)) if is_digits(raw) else None
-        settings = get_guild_settings(self.storage, guild.id) if guild else {}
-        if guild is None or not settings.get("appeals_enabled"):
+        if guild is None or not get_guild_settings(self.storage, guild.id).get("appeals_enabled"):
             raise BridgeError(404, "This server isn't taking appeals.")
-        try:
-            await guild.fetch_ban(discord.Object(id=user_id))
-        except discord.NotFound:
-            raise BridgeError(404, "This server isn't taking appeals.") from None
-        except discord.HTTPException as exc:
-            raise BridgeError(409, "The bot can't read this server's ban list right now.") from exc
-        return guild, settings
+        return guild
 
-    def _appeal_preview(self, request: web.Request, user_id: int) -> tuple[discord.Guild, dict[str, Any]]:
-        """The server and its settings for an admin trying the form out. Works
-        whether or not appeals are switched on yet."""
-        guild = self._guild(request)
-        self._rr_admin(guild, user_id)
-        return guild, get_guild_settings(self.storage, guild.id)
+    @staticmethod
+    def _appeal_questions(form: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{**item, "type": item["kind"], "options": item.get("options", [])} for item in forms_store.questions(form["items"])]
 
     async def h_appeal_form(self, request: web.Request) -> web.Response:
         user_id = self._user_id(request, request.query.get("user_id", ""))
         preview = request.query.get("preview") == "1"
+        service = self.forms_service
         if preview:
-            guild, settings = self._appeal_preview(request, user_id)
-            latest, allowed, why = None, True, ""
+            guild = self._appeal_preview(request, user_id)
+            form = service.appeal_form(guild.id)
+            standing = {"can_respond": True, "reason": "", "mine": []}
         else:
-            guild, settings = await self._appeal_context(request, user_id)
-            latest = appeal_store.latest_appeal(self.storage, guild.id, user_id)
-            allowed, why = appeal_store.can_appeal(latest, wait_days=appeal_store.reappeal_days(settings))
+            guild = self._appeal_guild(request)
+            form = service.appeal_form(guild.id)
+            try:
+                standing = await service.standing(guild, form, user_id)
+            except forms_store.FormError as exc:
+                raise BridgeError(409, str(exc)) from exc
+            if not standing["available"]:
+                raise BridgeError(404, "This server isn't taking appeals.")
+        latest = standing["mine"][0] if standing["mine"] else None
+        reason = standing["reason"].replace("Your response is waiting to be read.", "Your appeal is waiting for the moderators to read it.") \
+            .replace("Your last response was not accepted.", "Your last appeal was denied.")
         return web.json_response({
             "guild": {"id": str(guild.id), "name": guild.name, "icon": _asset_url(guild.icon)},
-            "questions": appeal_store.questions_for(settings),
-            "intro": str(settings.get("appeals_intro") or ""), "preview": preview,
-            "can_appeal": allowed, "reason": why,
+            "form": self._for_answering(form), "questions": self._appeal_questions(form),
+            "intro": form["description"], "preview": preview, "can_appeal": standing["can_respond"], "reason": reason,
             "latest": {"status": latest["status"], "created_at": latest["created_at"], "decision_note": latest["decision_note"]} if latest else None,
-            "limits": {"answer": appeal_store.MAX_ANSWER_LENGTH, "short": appeal_store.MAX_SHORT_ANSWER_LENGTH},
+            "limits": {"answer": forms_store.MAX_ANSWER, "short": forms_store.MAX_SHORT_ANSWER},
+            "pickers": {},
         })
 
     async def h_appeal_submit(self, request: web.Request) -> web.Response:
         body = await self._json(request)
         user_id = self._user_id(request, str(body.get("user_id", "")))
         test = bool(body.get("test"))
-        if test:
-            guild, settings = self._appeal_preview(request, user_id)
-        else:
-            guild, settings = await self._appeal_context(request, user_id)
+        guild = self._appeal_preview(request, user_id) if test else self._appeal_guild(request)
+        service = self.forms_service
+        form = service.appeal_form(guild.id)
         answers = body.get("answers")
-        if not isinstance(answers, list):
+        if isinstance(answers, list):  # the older shape: one answer per question, in order
+            answers = {question["id"]: answer for question, answer in zip(forms_store.questions(form["items"]), answers)}
+        if not isinstance(answers, dict):
             raise BridgeError(400, "Answers are required.")
         try:
-            appeal_id = appeal_store.submit(
-                self.storage, guild.id, user_id, str(body.get("user_name", "")), appeal_store.questions_for(settings),
-                [[str(v) for v in a] if isinstance(a, list) else str(a) for a in answers],
-                wait_days=appeal_store.reappeal_days(settings), test=test,
-            )
-        except appeal_store.AppealError as exc:
-            raise BridgeError(409, str(exc)) from exc
-        # Let the moderators know there is something to read: in the channel
-        # chosen for appeals, else the mod log.
-        raw = str(settings.get("appeals_channel_id") or "")
+            result = await service.respond(guild, form, user_id, str(body.get("user_name", "")), answers, test=test)
+        except forms_store.FormError as exc:
+            text = str(exc)
+            if text == "That form isn't available.":
+                raise BridgeError(404, "This server isn't taking appeals.") from exc
+            raise BridgeError(409, text.replace("Your response is waiting to be read.", "Your appeal is waiting for the moderators to read it.")
+                              .replace("Your last response was not accepted.", "Your last appeal was denied.")) from exc
+        raw = str(form["options"]["channel_id"] or "")
         channel_id = int(raw) if is_digits(raw) else get_mod_log_channel_id(self.storage, guild.id)
         channel = guild.get_channel(channel_id) if channel_id else None
-        notified = False
-        if channel is not None:
-            where = site_link(self.bot, "Review it on the website", f"/app/{guild.id}/moderation#appeals") or "Review it on the website's Moderation tab"
-            title = "🧪 Test Ban Appeal" if test else "📨 New Ban Appeal"
-            text = (f"<@{user_id}> sent a test appeal to try the form out. Nobody was banned or unbanned. {where}." if test
-                    else f"<@{user_id}> (`{user_id}`) appealed their ban. {where}.")
-            try:
-                await channel.send(embed=self.bot.embeds.info_embed(title, text))
-                notified = True
-            except discord.HTTPException:
-                pass
-        return web.json_response({"ok": True, "appeal_id": appeal_id, "notified": notified,
-                                  "channel": getattr(channel, "name", None) if channel is not None else None})
+        return web.json_response({"ok": True, "appeal_id": result["response_id"], "notified": result["notified"],
+                                  "channel": getattr(channel, "name", None) if channel is not None and result["notified"] else None})
 
     async def _decide_appeal(self, guild: discord.Guild, admin: discord.Member, approved: bool, appeal_raw: str, note: str, mod_log) -> web.Response:
         if not is_digits(appeal_raw):
             raise BridgeError(400, "An appeal ID is required.")
-        appeal_store.ensure_table(self.storage)
-        if approved:
-            # Unban first: if Discord refuses, the appeal stays open instead of
-            # reading "approved" while the user is still banned.
-            with connect(self.storage) as connection:
-                row = connection.execute("SELECT user_id FROM ban_appeals WHERE id = ? AND guild_id = ? AND status = 'pending'",
-                                         (int(appeal_raw), guild.id)).fetchone()
-            if row is None:
-                raise BridgeError(404, "That appeal was already decided.")
-            try:
-                await guild.unban(discord.Object(id=int(row["user_id"])), reason=f"Ban appeal approved by {admin} ({admin.id})")
-            except discord.NotFound:
-                pass  # already unbanned by hand
-            except discord.HTTPException as exc:
-                raise BridgeError(409, f"Discord refused the unban: {exc}") from exc
-            tempban_store.remove_tempban(self.storage, guild.id, int(row["user_id"]))
-        decided = appeal_store.decide(self.storage, guild.id, int(appeal_raw), approved, admin.id, note)
-        if decided is None:
-            raise BridgeError(404, "That appeal was already decided.")
+        service = self.forms_service
+        try:
+            result = await service.decide(guild, service.appeal_form(guild.id), int(appeal_raw), approved, admin, note)
+        except forms_store.FormError as exc:
+            raise BridgeError(409 if "refused" in str(exc) else 404, str(exc).replace("That response", "That appeal")) from exc
+        decided = result["response"]
         target = self.bot.get_user(decided["user_id"])
         if target is None:
             try:
@@ -2170,13 +3050,6 @@ class PanelBridge(commands.Cog):
             except discord.HTTPException:
                 target = None
         await mod_log("ban", "🔓 Ban Appeal Approved" if approved else "📪 Ban Appeal Denied", target)
-        if target is not None:
-            text = (f"Your ban appeal for **{guild.name}** was approved. You can rejoin the server." if approved
-                    else f"Your ban appeal for **{guild.name}** was denied.") + (f"\nNote from the moderators: {decided['decision_note']}" if decided["decision_note"] else "")
-            try:
-                await target.send(embed=self.bot.embeds.info_embed("Ban Appeal", text))
-            except discord.HTTPException:
-                pass  # they share no server with the bot, or have DMs closed
         return web.json_response({"ok": True, "detail": "Approved the appeal and unbanned the user" if approved else "Denied the appeal", "before": decided})
 
     async def h_moderation_action(self, request: web.Request) -> web.Response:
@@ -2184,7 +3057,7 @@ class PanelBridge(commands.Cog):
         server admin. Both are reported to the mod log like the commands."""
         guild = self._guild(request)
         body = await self._json(request)
-        admin = self._rr_admin(guild, self._user_id(request, str(body.get("user_id", ""))))
+        admin = self._site_access(guild, "moderation", "manage", self._user_id(request, str(body.get("user_id", ""))))
         action, target_raw = str(body.get("action", "")), str(body.get("target_id", ""))
         moderation = self.bot.get_cog("Moderation")
 
@@ -2203,7 +3076,11 @@ class PanelBridge(commands.Cog):
             return await self._decide_appeal(guild, admin, action == "approve_appeal", str(body.get("appeal_id", "")), str(body.get("note", "")), mod_log)
         if action == "remove_appeal":
             appeal_raw = str(body.get("appeal_id", ""))
-            removed = appeal_store.remove_test(self.storage, guild.id, int(appeal_raw)) if is_digits(appeal_raw) else None
+            removed = forms_store.get_response(self.storage, guild.id, int(appeal_raw)) if is_digits(appeal_raw) else None
+            if removed is not None and (not removed["test"] or removed["form_id"] != self.forms_service.appeal_form(guild.id)["id"]):
+                removed = None
+            if removed is not None:
+                forms_store.remove_response(self.storage, guild.id, removed["id"])
             if removed is None:
                 raise BridgeError(404, "Only test appeals can be removed, and that one no longer exists.")
             return web.json_response({"ok": True, "detail": "Removed the test appeal", "before": removed})
@@ -2222,12 +3099,23 @@ class PanelBridge(commands.Cog):
             except case_store.CaseError as exc:
                 raise BridgeError(400, str(exc)) from exc
             return web.json_response({"ok": True, "detail": "Saved the note", "note_id": note_id})
+        def outranks(target: discord.Member) -> bool:
+            # the rank rule of /unmute and /warnings clear (audit 2 F-93), on the website too (audit 5, F-225)
+            if guild.owner_id == admin.id:
+                return True
+            if target.id == guild.owner_id:
+                return False
+            own_top = getattr(admin, "top_role", None)
+            return own_top is not None and own_top > target.top_role
+
         if action == "unmute":
             member = guild.get_member(target_id)
             if member is None:
                 raise BridgeError(404, "That member is no longer in the server.")
             if not member.is_timed_out():
                 return web.json_response({"ok": True, "detail": f"{member.display_name} isn't muted"})
+            if member.id != admin.id and not outranks(member):
+                raise BridgeError(403, "You can't unmute someone at or above your highest role.")
             try:
                 await member.timeout(None, reason=f"By {admin} ({admin.id}) from the web panel")
             except discord.Forbidden:
@@ -2237,6 +3125,11 @@ class PanelBridge(commands.Cog):
             await mod_log("mute", "🔊 Member Unmuted", member)
             detail = f"Unmuted {member.display_name}"
         elif action == "clear_warnings":
+            if target_id == admin.id and guild.owner_id != admin.id:
+                raise BridgeError(403, "You can't clear your own warnings.")
+            senior = guild.get_member(target_id)
+            if senior is not None and not outranks(senior):
+                raise BridgeError(403, "You can't clear the warnings of someone at or above your highest role.")
             removed = warning_store.clear_warnings(self.storage, guild.id, target_id)
             if removed:
                 await mod_log("warn", "🧹 Warnings Cleared", guild.get_member(target_id) or self.bot.get_user(target_id))
@@ -2251,6 +3144,19 @@ class PanelBridge(commands.Cog):
 
     RR_MAX_PAIRS = 10
     RR_BOT_PERMISSIONS = ("view_channel", "send_messages", "embed_links", "add_reactions", "read_message_history")
+
+    def _site_access(self, guild: discord.Guild, areas: str | tuple[str, ...], level: str, user_id: int) -> discord.Member:
+        """The acting member, who must be allowed that much of one of these
+        areas of the server's pages (utils/site_access.py): the permission the
+        server's admins chose for it, Administrator until they choose. The
+        panel checks this too; the bot never relies on its caller for it."""
+        member = guild.get_member(user_id)
+        if member is None:
+            raise BridgeError(403, "You are not a member of this server.")
+        access = site_access.access_for(member.guild_permissions, get_guild_settings(self.storage, guild.id), is_owner=guild.owner_id == member.id)
+        if not any(access[area][level] for area in ((areas,) if isinstance(areas, str) else areas)):
+            raise BridgeError(403, "You don't have the permission this server asks for to do that on the website.")
+        return member
 
     def _rr_admin(self, guild: discord.Guild, user_id: int) -> discord.Member:
         """The acting member, who must hold Administrator (or own the server).
@@ -2274,6 +3180,10 @@ class PanelBridge(commands.Cog):
         # Discord's own rule: nobody hands out roles at or above their own rank.
         if member.id != guild.owner_id and role >= member.top_role:
             return f"{role.name} is at or above your own highest role."
+        from cogs.verification import role_is_elevated
+
+        if role_is_elevated(role):
+            return f"{role.name} has moderation permissions, so it can't be handed out by a reaction."
         return None
 
     def _rr_channel(self, guild: discord.Guild, raw: Any) -> discord.abc.GuildChannel:
@@ -2364,7 +3274,7 @@ class PanelBridge(commands.Cog):
                 "channels": channels,
                 "emojis": [self._rr_emoji_view(str(emoji)) for emoji in guild.emojis if emoji.available][:200],
                 "used": used,
-                "limit": reaction_role_store.MAX_MAPPINGS_PER_GUILD,
+                "limit": tiers.limit("reaction_roles", guild.id),
                 "max_pairs": self.RR_MAX_PAIRS,
                 "bot_can_manage_roles": bool(me.guild_permissions.manage_roles),
             }
@@ -2419,8 +3329,8 @@ class PanelBridge(commands.Cog):
             if problem:
                 raise BridgeError(403, problem)
         used = reaction_role_store.count_for_guild(self.storage, guild.id)
-        if used + len(pairs) > reaction_role_store.MAX_MAPPINGS_PER_GUILD:
-            raise BridgeError(409, f"This server can have {reaction_role_store.MAX_MAPPINGS_PER_GUILD} reaction roles; it has {used}.")
+        if used + len(pairs) > tiers.limit("reaction_roles", guild.id):
+            raise BridgeError(409, f"This server has {used} of {tiers.limit('reaction_roles', guild.id)} reaction roles." + tiers.vote_hint("reaction_roles", guild.id))
         channel = self._rr_channel(guild, body.get("channel_id"))
 
         embeds = getattr(self.bot, "embeds", None)
@@ -2559,6 +3469,11 @@ def _dm_refused(exc: discord.Forbidden) -> str:
         "Discord privacy settings. Turn on direct messages from server members for at least one server you share "
         "with the bot (right-click the server, Privacy Settings, Direct Messages), then try again."
     )
+
+
+def _day(ts: int) -> str:
+    """A UNIX time as a plain UTC date and time, for sentences in the owner's audit log."""
+    return datetime.fromtimestamp(int(ts), timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
 
 def _stringify_ids(value: Any) -> Any:

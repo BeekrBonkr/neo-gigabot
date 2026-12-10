@@ -13,4 +13,15 @@ drawn from the fallbacks, in this order, and emoji come from the emoji font.
 | `NotoSansDevanagari-Bold.ttf` | Hindi and other Devanagari languages | SIL Open Font License 1.1 | github.com/notofonts/notofonts.github.io |
 | `NotoColorEmoji.ttf` | Emoji, in color (v2.047) | SIL Open Font License 1.1 | github.com/googlefonts/noto-emoji |
 
+The quote styles (`utils/quote_styles.py`) use these, all from Google Fonts under the SIL Open Font License 1.1:
+
+| File | Used for |
+|---|---|
+| `Inter-Regular.ttf`, `Inter-SemiBold.ttf`, `Inter-Bold.ttf` | Names, bylines, message and card text, subtitles |
+| `PlayfairDisplay-MediumItalic.ttf`, `PlayfairDisplay-SemiBold.ttf`, `PlayfairDisplay-ExtraBold.ttf` | Portrait and Editorial quotes, the big quotation mark |
+| `Outfit-SemiBold.ttf` | Aura and Night Market quotes |
+| `Caveat-SemiBold.ttf` | Polaroid handwriting |
+| `Oswald-Bold.ttf` | Cinematic name label |
+| `Lora-Italic.ttf` | Editorial date |
+
 To cover another script, add its font here and to `FALLBACK_FONTS` in `utils/richtext.py`.

@@ -121,6 +121,20 @@ def mark_delivery(storage_path: Path, send_id: int, user_id: int, status: str, e
         )
 
 
+INTERRUPTED_DELIVERY = "Interrupted while sending (it may have arrived)"
+
+
+def settle_interrupted_deliveries(storage_path: Path, send_id: int) -> int:
+    """A delivery still marked 'sending' when a send (re)starts was in flight
+    when the bot stopped. It may have arrived, so it is skipped rather than
+    sent twice. Returns how many there were."""
+    with write_transaction(storage_path) as connection:
+        return connection.execute(
+            "UPDATE newsletter_deliveries SET status = 'skipped', error = ? WHERE send_id = ? AND status = 'sending'",
+            (INTERRUPTED_DELIVERY, int(send_id)),
+        ).rowcount
+
+
 def set_state(storage_path: Path, send_id: int, state: str) -> None:
     finished = state in ("done", "cancelled")
     with write_transaction(storage_path) as connection:
@@ -136,12 +150,14 @@ def mark_running_as_interrupted(storage_path: Path) -> int:
     ensure_tables(storage_path)
     with write_transaction(storage_path) as connection:
         cursor = connection.execute("UPDATE newsletter_sends SET state = 'interrupted' WHERE state = 'running'")
+        # A DM in flight when the bot stopped may have arrived: never send it again.
+        connection.execute("UPDATE newsletter_deliveries SET status = 'skipped', error = ? WHERE status = 'sending'", (INTERRUPTED_DELIVERY,))
         return cursor.rowcount
 
 
 def _with_counts(connection, row) -> dict[str, Any]:
     send = dict(row)
-    counts = {"pending": 0, "sent": 0, "failed": 0, "skipped": 0}
+    counts = {"pending": 0, "sent": 0, "failed": 0, "skipped": 0}  # plus "sending" while a DM is in flight
     for status, count in connection.execute(
         "SELECT status, COUNT(*) FROM newsletter_deliveries WHERE send_id = ? GROUP BY status", (send["id"],)
     ):

@@ -4,7 +4,10 @@ import asyncio
 import html
 import logging
 import random
+import re
 import time
+from collections import OrderedDict
+from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from typing import Any, Final
 from urllib.parse import quote
@@ -15,8 +18,11 @@ import pyfiglet
 from discord import app_commands
 from discord.ext import commands
 
+from utils import action_gifs
+from utils.automations import hooks
 from utils.modules import enabled_in
 from utils.settings import blocking_entry, get_guild_settings
+from utils.test_bots import is_bot
 
 LOGGER = logging.getLogger(__name__)
 
@@ -74,6 +80,60 @@ KILL_MESSAGES: Final[list[str]] = [
     "{author} sends {target} to the shadow realm. ☠️",
 ]
 
+SLAP_MESSAGES: Final[list[str]] = [
+    "{author} slaps {target}. 👋",
+    "{author} gives {target} a slap they'll remember. 💢",
+    "{author} slaps {target} back to reality. 😤",
+]
+
+PUNCH_MESSAGES: Final[list[str]] = [
+    "{author} punches {target}. 👊",
+    "{author} lands a clean hit on {target}. 🥊",
+    "{author} throws a dramatic punch at {target}. 💥",
+]
+
+WAVE_MESSAGES: Final[list[str]] = [
+    "{author} waves at {target}. 👋",
+    "{author} gives {target} a big friendly wave. 😄",
+    "{author} waves hello to {target}. 🙋",
+]
+
+STARE_MESSAGES: Final[list[str]] = [
+    "{author} stares at {target}. 👀",
+    "{author} gives {target} a long, judgmental stare. 😐",
+    "{author} won't stop staring at {target}. 🫣",
+]
+
+LICK_MESSAGES: Final[list[str]] = [
+    "{author} licks {target}. 👅",
+    "{author} gives {target} a big lick. 😛",
+    "{author} licks {target} for no reason at all. 🤪",
+]
+
+SQUISH_MESSAGES: Final[list[str]] = [
+    "{author} squishes {target}'s cheeks. 🥹",
+    "{author} gives {target} a good squish. 🤏",
+    "{author} squishes {target} like a stress ball. 😆",
+]
+
+TRIP_MESSAGES: Final[list[str]] = [
+    "{author} trips {target}. 🦶",
+    "{author} sticks a foot out and {target} goes flying. 😵",
+    "{author} sends {target} tumbling. 🫠",
+]
+
+MARRY_MESSAGES: Final[list[str]] = [
+    "{author} proposes to {target}. 💍",
+    "{author} and {target} are getting married! 💒",
+    "{author} drops to one knee in front of {target}. 💐",
+]
+
+DIVORCE_MESSAGES: Final[list[str]] = [
+    "{author} divorces {target}. 💔",
+    "{author} hands {target} the divorce papers. 📄",
+    "{author} and {target} are splitting up. Who gets the dog? 🐕",
+]
+
 MEME_SUBREDDITS: Final[list[str]] = [
     "memes",
     "dankmemes",
@@ -106,8 +166,67 @@ GIPHY_SEARCH_URL: Final[str] = (
 CUTE_GIF_QUERY: Final[str] = "cute animals"
 BEANS_GIF_QUERY: Final[str] = "beans"
 
+# The GIPHY key allows 100 searches an hour (and live and Beta share it), so
+# the bot counts its own searches and rests at GIPHY_HOURLY_BUDGET, and keeps
+# each search's results for an hour: /cute and /beans ask once an hour (owner, audit 5 F-205).
+GIPHY_HOURLY_BUDGET: Final[int] = 80
+GIPHY_CACHE_SECONDS: Final[int] = 3600
+GIPHY_CACHE_SIZE: Final[int] = 200
+
+
+class GiphyBudget:
+    """Bot-wide: the searches made in the last hour, when GIPHY said it was
+    used up, and each search's results for an hour."""
+
+    def __init__(self) -> None:
+        self.calls: list[float] = []
+        self.resting_until = 0.0
+        self.cache: OrderedDict[str, tuple[float, list]] = OrderedDict()
+
+    def cached(self, query: str, now: float) -> list | None:
+        found = self.cache.get(query.lower())
+        if found and now - found[0] < GIPHY_CACHE_SECONDS:
+            return found[1]
+        return None
+
+    def keep(self, query: str, results: list, now: float) -> None:
+        self.cache[query.lower()] = (now, results)
+        self.cache.move_to_end(query.lower())
+        while len(self.cache) > GIPHY_CACHE_SIZE:
+            self.cache.popitem(last=False)
+
+    def rest_until(self, now: float) -> float | None:
+        """When searching may start again, or None if it may now."""
+        self.calls = [t for t in self.calls if now - t < 3600]
+        if now < self.resting_until:
+            return self.resting_until
+        if len(self.calls) >= GIPHY_HOURLY_BUDGET:
+            return self.calls[0] + 3600
+        return None
+
+    def spend(self, now: float) -> None:
+        self.calls.append(now)
+
+    def used_up(self, now: float) -> float:
+        """GIPHY answered 429: rest until the top of the next hour."""
+        self.resting_until = (now // 3600 + 1) * 3600
+        return self.resting_until
+
+
+# Reddit's own rule for subreddit names. Anything else is refused before a URL
+# is built from it, so a name can't walk out of /r/ (like "a/../../api").
+SUBREDDIT_NAME = re.compile(r"^[A-Za-z0-9_]{2,21}$")
+SUBREDDIT_NAME_HINT = "That isn't a subreddit name. Names are 2 to 21 letters, numbers or underscores, like `aww`."
 SNIPE_MAX_AGE_SECONDS: Final[int] = 5 * 60  # don't resurrect deleted messages after they go stale
 SNIPE_MAX_CONTENT_LENGTH: Final[int] = 1000
+# /snipe keeps only what people deleted themselves. Messages the bot deleted
+# (automod, honeypot, automations, purges) are remembered by id as they go...
+SNIPE_OWN_DELETES_KEPT: Final[int] = 4096
+# ...and where the bot can read the audit log, a deletion it records (someone
+# removed another person's message) is skipped. Discord writes the entry just
+# after the delete event, and folds repeat deletes into one entry with a count.
+SNIPE_AUDIT_LOG_WAIT_SECONDS: Final[float] = 1.0
+SNIPE_AUDIT_LOG_FRESH_SECONDS: Final[float] = 20.0
 
 HOLDING_TIMES: Final[list[int]] = [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]
 HOTPOTATO_LOBBY_SECONDS: Final[int] = 30
@@ -128,9 +247,13 @@ class TriviaView(discord.ui.View):
         self.cog = cog
         self.author_id = author_id
         self.correct_answer = correct_answer
+        self.options = list(options)
+        # answers are told apart by position: a button label is cut to Discord's 80 characters
+        self.correct_index = self.options.index(correct_answer) if correct_answer in self.options else -1
         self.answered = False
+        self.message: discord.Message | None = None
 
-        for index, option in enumerate(options):
+        for index, option in enumerate(self.options):
             self.add_item(TriviaButton(index=index, label=option))
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -144,17 +267,18 @@ class TriviaView(discord.ui.View):
             return False
         return True
 
-    async def finish(self, interaction: discord.Interaction, selected_answer: str | None) -> None:
+    async def finish(self, interaction: discord.Interaction, selected_index: int | None) -> None:
         if self.answered:
             return
 
         self.answered = True
+        selected_answer = self.options[selected_index] if selected_index is not None else None
         for item in self.children:
-            if isinstance(item, discord.ui.Button):
+            if isinstance(item, TriviaButton):
                 item.disabled = True
-                if item.label == self.correct_answer:
+                if item.index == self.correct_index:
                     item.style = discord.ButtonStyle.success
-                elif selected_answer is not None and item.label == selected_answer:
+                elif selected_index is not None and item.index == selected_index:
                     item.style = discord.ButtonStyle.danger
 
         if interaction.message is not None:
@@ -166,7 +290,7 @@ class TriviaView(discord.ui.View):
                         value=f"⏰ Time's up. The correct answer was **{self.correct_answer}**.",
                         inline=False,
                     )
-                elif selected_answer == self.correct_answer:
+                elif selected_index == self.correct_index:
                     embed.add_field(
                         name="Result",
                         value=f"✅ Correct. The answer was **{self.correct_answer}**.",
@@ -189,28 +313,32 @@ class TriviaView(discord.ui.View):
 
         self.answered = True
         for item in self.children:
-            if isinstance(item, discord.ui.Button):
+            if isinstance(item, TriviaButton):
                 item.disabled = True
-                if item.label == self.correct_answer:
+                if item.index == self.correct_index:
                     item.style = discord.ButtonStyle.success
 
-        if hasattr(self, "message") and self.message is not None:
+        if self.message is not None:
             embed = self.message.embeds[0] if self.message.embeds else None
             if embed is not None:
                 embed.add_field(
                     name="Result",
-                    value=f"⏰ Time's up. The correct answer was **{self.correct_answer}**.",
+                    value=f"⏰ Time's up. The correct answer was **{self.correct_answer}**."[:1024],
                     inline=False,
                 )
-            await self.message.edit(embed=embed, view=self)
+            try:
+                await self.message.edit(embed=embed, view=self)
+            except discord.HTTPException:
+                pass  # the question was deleted meanwhile
 
 
 class TriviaButton(discord.ui.Button[TriviaView]):
     def __init__(self, *, index: int, label: str) -> None:
-        super().__init__(label=label, style=discord.ButtonStyle.secondary, row=index // 2)
+        super().__init__(label=label[:80], style=discord.ButtonStyle.secondary, row=index // 2)
+        self.index = index
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        await self.view.finish(interaction, self.label)
+        await self.view.finish(interaction, self.index)
 
 
 class TicTacToeBoardButton(discord.ui.Button["TicTacToeView"]):
@@ -228,6 +356,7 @@ class TicTacToeView(discord.ui.View):
     PLAYER_EMOJI = "⭕"
     BOT_EMOJI = "❌"
     WIN_LINES = ((0, 1, 2), (3, 4, 5), (6, 7, 8), (0, 3, 6), (1, 4, 7), (2, 5, 8), (0, 4, 8), (2, 4, 6))
+    BOT_THINK_SECONDS = 1.0
 
     def __init__(self, *, author_id: int, timeout: float = 60.0) -> None:
         super().__init__(timeout=timeout)
@@ -235,6 +364,9 @@ class TicTacToeView(discord.ui.View):
         self.board: list[str | None] = [None] * 9
         self.message: discord.Message | None = None
         self.finished = False
+        # One move at a time: a press during the bot's turn waits for it, then
+        # is checked again against the board as the bot left it.
+        self._turn_lock = asyncio.Lock()
         for i in range(9):
             self.add_item(TicTacToeBoardButton(i))
 
@@ -277,7 +409,17 @@ class TicTacToeView(discord.ui.View):
             item.disabled = True
         self.stop()
 
+    def _lock_board(self, locked: bool) -> None:
+        """Grey out the open squares while the bot takes its turn."""
+        for position, cell in enumerate(self.board):
+            if cell is None:
+                self._button_for(position).disabled = locked
+
     async def handle_move(self, interaction: discord.Interaction, position: int) -> None:
+        async with self._turn_lock:
+            await self._handle_move(interaction, position)
+
+    async def _handle_move(self, interaction: discord.Interaction, position: int) -> None:
         if self.finished or self.board[position] is not None:
             await interaction.response.defer()
             return
@@ -294,9 +436,13 @@ class TicTacToeView(discord.ui.View):
             await interaction.response.edit_message(content=self._result_message(result), view=self)
             return
 
+        self._lock_board(True)
         await interaction.response.edit_message(view=self)
-        await asyncio.sleep(1)
+        await asyncio.sleep(self.BOT_THINK_SECONDS)
+        if self.finished:  # timed out meanwhile
+            return
 
+        self._lock_board(False)
         bot_position = random.choice([i for i, cell in enumerate(self.board) if cell is None])
         self.board[bot_position] = self.BOT_EMOJI
         bot_button = self._button_for(bot_position)
@@ -330,6 +476,7 @@ class SimonView(discord.ui.View):
     """Simon Says memory game. The command coroutine drives rounds via play_round()."""
 
     COLORS: Final[list[str]] = ["🟥", "🟦", "🟨", "🟩"]
+    COLOR_NAMES: Final[list[str]] = ["Red", "Blue", "Yellow", "Green"]
     STYLES: Final[list[discord.ButtonStyle]] = [
         discord.ButtonStyle.danger,
         discord.ButtonStyle.primary,
@@ -352,7 +499,9 @@ class SimonView(discord.ui.View):
         self._round_result: str | None = None
 
         for index, (emoji, style) in enumerate(zip(self.COLORS, self.STYLES)):
-            button: discord.ui.Button[SimonView] = discord.ui.Button(emoji=emoji, style=style, row=index // 2)
+            button: discord.ui.Button[SimonView] = discord.ui.Button(
+                label=self.COLOR_NAMES[index], emoji=emoji, style=style, row=index // 2  # a name too, for screen readers
+            )
             button.callback = self._make_callback(index)
             self.add_item(button)
 
@@ -478,12 +627,84 @@ class Fun(commands.Cog):
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+        self.giphy = GiphyBudget()  # one per bot: the cog is loaded once
         self._snipes: dict[int, dict[str, Any]] = {}
         self._hotpotato_games: dict[int, HotPotatoGame] = {}
         self._reddit_token: tuple[str, float] | None = None  # (access token, time it stops being usable)
+        self._own_deletes: OrderedDict[int, None] = OrderedDict()  # ids of messages the bot deleted
+        self._audit_counts: dict[int, int] = {}  # audit log entry id -> its count when last seen
+        self._original_delete_message = None
+
+    async def cog_load(self) -> None:
+        # Every single-message delete the bot makes, from any cog, goes through
+        # this one HTTP call: note the id first (the delete event can arrive
+        # before the call returns), so /snipe never shows it.
+        http = getattr(self.bot, "http", None)
+        original = getattr(http, "delete_message", None)
+        if original is None:
+            return
+        self._original_delete_message = original
+
+        async def delete_message(channel_id, message_id, *, reason=None):
+            self.remember_own_delete(int(message_id))
+            return await original(channel_id, message_id, reason=reason)
+
+        http.delete_message = delete_message
 
     async def cog_unload(self) -> None:
         self._hotpotato_games.clear()
+        if self._original_delete_message is not None:
+            self.bot.http.delete_message = self._original_delete_message
+            self._original_delete_message = None
+
+    def remember_own_delete(self, message_id: int) -> None:
+        self._own_deletes[message_id] = None
+        while len(self._own_deletes) > SNIPE_OWN_DELETES_KEPT:
+            self._own_deletes.popitem(last=False)
+
+    async def _deleted_by_someone_else(self, message: discord.Message) -> bool:
+        """Whether the audit log says someone other than the author deleted
+        `message`. False when it can't tell (no View Audit Log permission, or
+        the log could not be read): a deletion with no entry is the author's own.
+        Deletions that arrive together share one read of the log per server
+        (audit 5, F-248), instead of one request each."""
+        guild = message.guild
+        me = getattr(guild, "me", None)
+        if me is None or not me.guild_permissions.view_audit_log:
+            return False
+        reads = self.__dict__.setdefault("_audit_reads", {})
+        pending = reads.get(guild.id)
+        if pending is None:
+            pending = reads[guild.id] = asyncio.ensure_future(self._read_deletions(guild))
+        entries = await asyncio.shield(pending)
+        if entries is None:
+            return False
+        return any(target == message.author.id and channel == message.channel.id and ((seen is None and fresh) or (seen is not None and count > seen))
+                   for target, channel, fresh, seen, count in entries)
+
+    async def _read_deletions(self, guild: discord.Guild) -> list[tuple[Any, Any, bool, int | None, int]] | None:
+        """One read of the server's recent message deletions, after the short wait for Discord to write them:
+        (target id, channel id, fresh, count when last seen, count now) for each, or None if it couldn't be read."""
+        try:
+            await asyncio.sleep(SNIPE_AUDIT_LOG_WAIT_SECONDS)
+        finally:
+            # deletions from here on wait for the next read: this one may be too early for them
+            self.__dict__.get("_audit_reads", {}).pop(guild.id, None)
+        now = discord.utils.utcnow()
+        found = []
+        try:
+            async for entry in guild.audit_logs(limit=10, action=discord.AuditLogAction.message_delete):
+                count = int(getattr(entry.extra, "count", 1) or 1)
+                seen = self._audit_counts.get(entry.id)
+                self._audit_counts[entry.id] = count
+                fresh = (now - entry.created_at).total_seconds() <= SNIPE_AUDIT_LOG_FRESH_SECONDS
+                found.append((getattr(getattr(entry, "target", None), "id", None), getattr(getattr(entry.extra, "channel", None), "id", None),
+                              fresh, seen, count))
+        except discord.HTTPException:
+            return None
+        if len(self._audit_counts) > 1024:
+            self._audit_counts = dict(list(self._audit_counts.items())[-256:])
+        return found
 
     async def _ensure_fun_command_allowed(
         self,
@@ -545,7 +766,9 @@ class Fun(commands.Cog):
         """The subreddit's hot posts: through the Reddit API when credentials are
         set, otherwise (or if that fails) through the public JSON endpoint, which
         Reddit refuses from many server addresses."""
-        name = quote(subreddit_name)
+        if not SUBREDDIT_NAME.fullmatch(subreddit_name or ""):
+            raise RuntimeError(SUBREDDIT_NAME_HINT)
+        name = subreddit_name
         for attempt in range(2):
             token = await self._reddit_access_token(fresh=attempt == 1)
             if token is None:
@@ -656,7 +879,13 @@ class Fun(commands.Cog):
             author=interaction.user.mention,
             target=user.mention,
         )
-        await self.bot.embeds.info_interaction(interaction, title, description)
+        # a GIPHY GIF from the library (owner, 2026-12-06), embedded by link
+        gif = action_gifs.pick(command_name, interaction.guild_id)
+        if gif is None:
+            await self.bot.embeds.info_interaction(interaction, title, description)
+            return
+        embed = self.bot.embeds.info_embed(title, description, image_url=action_gifs.url_of(gif), footer="Via GIPHY")
+        await self.bot.embeds.respond(interaction, embed=embed)
 
     @app_commands.command(name="ping", description="Check the bot's gateway latency.")
     @app_commands.checks.cooldown(1, 5.0)
@@ -749,15 +978,11 @@ class Fun(commands.Cog):
         if not await self._ensure_fun_command_allowed(interaction, "catfact"):
             return
 
+        await interaction.response.defer(thinking=True)  # the API may take longer than Discord's 3 seconds
         data = await self._fetch_json("https://catfact.ninja/fact")
         fact = data.get("fact") if isinstance(data, dict) else None
         if not fact:
-            await self.bot.embeds.error_interaction(
-                interaction,
-                "Cat Fact Failed",
-                "I couldn't fetch a cat fact right now.",
-                ephemeral=True,
-            )
+            await self.bot.embeds.error_after_public_defer(interaction, "Cat Fact Failed", "I couldn't fetch a cat fact right now.")
             return
 
         await self.bot.embeds.info_interaction(
@@ -772,15 +997,11 @@ class Fun(commands.Cog):
         if not await self._ensure_fun_command_allowed(interaction, "fact"):
             return
 
+        await interaction.response.defer(thinking=True)  # the API may take longer than Discord's 3 seconds
         data = await self._fetch_json("https://uselessfacts.jsph.pl/api/v2/facts/random?language=en")
         fact = data.get("text") if isinstance(data, dict) else None
         if not fact:
-            await self.bot.embeds.error_interaction(
-                interaction,
-                "Fact Failed",
-                "I couldn't fetch a fact right now.",
-                ephemeral=True,
-            )
+            await self.bot.embeds.error_after_public_defer(interaction, "Fact Failed", "I couldn't fetch a fact right now.")
             return
 
         await self.bot.embeds.info_interaction(
@@ -795,25 +1016,16 @@ class Fun(commands.Cog):
         if not await self._ensure_fun_command_allowed(interaction, "joke"):
             return
 
+        await interaction.response.defer(thinking=True)  # the API may take longer than Discord's 3 seconds
         data = await self._fetch_json("https://official-joke-api.appspot.com/random_joke")
         if not isinstance(data, dict):
-            await self.bot.embeds.error_interaction(
-                interaction,
-                "Joke Failed",
-                "I couldn't fetch a joke right now.",
-                ephemeral=True,
-            )
+            await self.bot.embeds.error_after_public_defer(interaction, "Joke Failed", "I couldn't fetch a joke right now.")
             return
 
         setup = data.get("setup")
         punchline = data.get("punchline")
         if not setup or not punchline:
-            await self.bot.embeds.error_interaction(
-                interaction,
-                "Joke Failed",
-                "I couldn't fetch a joke right now.",
-                ephemeral=True,
-            )
+            await self.bot.embeds.error_after_public_defer(interaction, "Joke Failed", "I couldn't fetch a joke right now.")
             return
 
         await self.bot.embeds.respond(
@@ -933,8 +1145,13 @@ class Fun(commands.Cog):
             return
 
         subreddit_name = subreddit.strip().replace(" ", "_")
-        if subreddit_name.lower().startswith("r/"):
+        if subreddit_name.lower().startswith("/r/"):
+            subreddit_name = subreddit_name[3:]
+        elif subreddit_name.lower().startswith("r/"):
             subreddit_name = subreddit_name[2:]
+        if not SUBREDDIT_NAME.fullmatch(subreddit_name):
+            await self.bot.embeds.error_interaction(interaction, "Not A Subreddit", SUBREDDIT_NAME_HINT, ephemeral=True)
+            return
 
         await self._reddit_flow(interaction, subreddit_name)
 
@@ -1001,20 +1218,70 @@ class Fun(commands.Cog):
     ) -> None:
         await self._send_action_response(interaction, "kill", user, KILL_MESSAGES, "Totally Fictional Violence")
 
+    @app_commands.command(name="slap", description="Slap someone.")
+    @app_commands.describe(user="Who should get slapped?")
+    @app_commands.checks.cooldown(1, 5.0)
+    async def slap(self, interaction: discord.Interaction, user: discord.Member | discord.User) -> None:
+        await self._send_action_response(interaction, "slap", user, SLAP_MESSAGES, "Slap")
+
+    @app_commands.command(name="punch", description="Punch someone (fictionally).")
+    @app_commands.describe(user="Who should get punched?")
+    @app_commands.checks.cooldown(1, 5.0)
+    async def punch(self, interaction: discord.Interaction, user: discord.Member | discord.User) -> None:
+        await self._send_action_response(interaction, "punch", user, PUNCH_MESSAGES, "Punch")
+
+    @app_commands.command(name="wave", description="Wave at someone.")
+    @app_commands.describe(user="Who are you waving at?")
+    @app_commands.checks.cooldown(1, 5.0)
+    async def wave(self, interaction: discord.Interaction, user: discord.Member | discord.User) -> None:
+        await self._send_action_response(interaction, "wave", user, WAVE_MESSAGES, "Wave")
+
+    @app_commands.command(name="stare", description="Stare at someone.")
+    @app_commands.describe(user="Who are you staring at?")
+    @app_commands.checks.cooldown(1, 5.0)
+    async def stare(self, interaction: discord.Interaction, user: discord.Member | discord.User) -> None:
+        await self._send_action_response(interaction, "stare", user, STARE_MESSAGES, "Stare")
+
+    @app_commands.command(name="lick", description="Lick someone.")
+    @app_commands.describe(user="Who should get licked?")
+    @app_commands.checks.cooldown(1, 5.0)
+    async def lick(self, interaction: discord.Interaction, user: discord.Member | discord.User) -> None:
+        await self._send_action_response(interaction, "lick", user, LICK_MESSAGES, "Lick")
+
+    @app_commands.command(name="squish", description="Squish someone's cheeks.")
+    @app_commands.describe(user="Who should get squished?")
+    @app_commands.checks.cooldown(1, 5.0)
+    async def squish(self, interaction: discord.Interaction, user: discord.Member | discord.User) -> None:
+        await self._send_action_response(interaction, "squish", user, SQUISH_MESSAGES, "Squish")
+
+    @app_commands.command(name="trip", description="Trip someone up.")
+    @app_commands.describe(user="Who should trip?")
+    @app_commands.checks.cooldown(1, 5.0)
+    async def trip(self, interaction: discord.Interaction, user: discord.Member | discord.User) -> None:
+        await self._send_action_response(interaction, "trip", user, TRIP_MESSAGES, "Trip")
+
+    @app_commands.command(name="marry", description="Propose to someone.")
+    @app_commands.describe(user="Who are you proposing to?")
+    @app_commands.checks.cooldown(1, 5.0)
+    async def marry(self, interaction: discord.Interaction, user: discord.Member | discord.User) -> None:
+        await self._send_action_response(interaction, "marry", user, MARRY_MESSAGES, "Marry")
+
+    @app_commands.command(name="divorce", description="Divorce someone.")
+    @app_commands.describe(user="Who are you divorcing?")
+    @app_commands.checks.cooldown(1, 5.0)
+    async def divorce(self, interaction: discord.Interaction, user: discord.Member | discord.User) -> None:
+        await self._send_action_response(interaction, "divorce", user, DIVORCE_MESSAGES, "Divorce")
+
     @app_commands.command(name="trivia", description="Get a multiple-choice trivia question.")
     @app_commands.checks.cooldown(1, 10.0)
     async def trivia(self, interaction: discord.Interaction) -> None:
         if not await self._ensure_fun_command_allowed(interaction, "trivia"):
             return
 
+        await interaction.response.defer(thinking=True)  # the API may take longer than Discord's 3 seconds
         data = await self._fetch_json("https://opentdb.com/api.php?amount=1&type=multiple")
         if not isinstance(data, dict) or not data.get("results"):
-            await self.bot.embeds.error_interaction(
-                interaction,
-                "Trivia Failed",
-                "I couldn't fetch a trivia question right now.",
-                ephemeral=True,
-            )
+            await self.bot.embeds.error_after_public_defer(interaction, "Trivia Failed", "I couldn't fetch a trivia question right now.")
             return
 
         result = data["results"][0]
@@ -1039,11 +1306,10 @@ class Fun(commands.Cog):
             ],
             footer="Pick an answer below. You have 30 seconds.",
         )
-        await interaction.response.send_message(embed=embed, view=view)
-        view.message = await interaction.original_response()
+        view.message = await interaction.followup.send(embed=embed, view=view, wait=True)
 
     @app_commands.command(name="wiki", description="Get a Wikipedia summary for a topic.")
-    @app_commands.describe(query="What to look up")
+    @app_commands.describe(query="What to look up.")
     @app_commands.checks.cooldown(1, 5.0)
     async def wiki(self, interaction: discord.Interaction, query: app_commands.Range[str, 1, 200]) -> None:
         if not await self._ensure_fun_command_allowed(interaction, "wiki"):
@@ -1090,7 +1356,7 @@ class Fun(commands.Cog):
             )
 
     @app_commands.command(name="weather", description="Get the current weather for a city.")
-    @app_commands.describe(city="City name, optionally 'city,country-code'")
+    @app_commands.describe(city="City name, optionally 'city,country-code'.")
     @app_commands.checks.cooldown(1, 5.0)
     async def weather(self, interaction: discord.Interaction, city: app_commands.Range[str, 1, 100]) -> None:
         if not await self._ensure_fun_command_allowed(interaction, "weather"):
@@ -1171,9 +1437,25 @@ class Fun(commands.Cog):
             return
 
         await interaction.response.defer(thinking=True)
-        url = GIPHY_SEARCH_URL.format(key=api_key, query=quote(query))
-        data = await self._fetch_json(url)
-        results = data.get("data") if isinstance(data, dict) else None
+        now = time.time()
+        results = self.giphy.cached(query, now)
+        if results is None:
+            resting = self.giphy.rest_until(now)
+            if resting is None:
+                self.giphy.spend(now)
+                url = GIPHY_SEARCH_URL.format(key=api_key, query=quote(query))
+                status, data = await self._fetch_json_with_status(url)
+                if status == 429:
+                    resting = self.giphy.used_up(time.time())
+                    LOGGER.warning("GIPHY says the hourly search quota is used up; GIF search rests until %s", int(resting))
+                results = data.get("data") if status == 200 and isinstance(data, dict) else None
+                if isinstance(results, list) and results:
+                    self.giphy.keep(query, results, now)
+            if resting is not None:
+                await interaction.followup.send(embed=self.bot.embeds.warning_embed(
+                    "GIF Search Is Resting",
+                    f"GIF search is resting, try again at {discord.utils.format_dt(datetime.fromtimestamp(resting, timezone.utc), 't')}."))
+                return
 
         if not results:
             await interaction.followup.send(
@@ -1191,7 +1473,7 @@ class Fun(commands.Cog):
         await interaction.followup.send(embed=embed)
 
     @app_commands.command(name="gif", description="Search for a GIF.")
-    @app_commands.describe(query="What kind of GIF to search for")
+    @app_commands.describe(query="What kind of GIF to search for.")
     @app_commands.checks.cooldown(1, 5.0)
     async def gif(self, interaction: discord.Interaction, query: app_commands.Range[str, 1, 100]) -> None:
         if not await self._ensure_fun_command_allowed(interaction, "gif"):
@@ -1239,7 +1521,7 @@ class Fun(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message_delete(self, message: discord.Message) -> None:
-        if message.author.bot or message.guild is None:
+        if is_bot(message.author) or message.guild is None:
             return
         # A server that turned sniping off (the module, or the command) gets
         # nothing kept, and whatever was held for the channel is dropped.
@@ -1247,6 +1529,14 @@ class Fun(commands.Cog):
         if not enabled_in(settings, "snipe") or blocking_entry("snipe", settings.get("blocked_commands")) is not None:
             self._snipes.pop(message.channel.id, None)
             return
+        # Only what people delete themselves: not what the bot removed, nor a
+        # message a moderator (or another bot) took down.
+        if message.id in self._own_deletes:
+            return
+        if await self._deleted_by_someone_else(message):
+            return
+        if not await hooks.gate(self.bot, message.guild, "snipe", member=message.author, channel=message.channel, message=message):
+            return  # the server's "don't keep it when" said so (module nodes)
 
         content = (message.content or "")[:SNIPE_MAX_CONTENT_LENGTH]
         # One entry per channel that ever saw a deletion, and expired snipes are
@@ -1393,7 +1683,7 @@ class Fun(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
-        if message.author.bot or message.guild is None:
+        if is_bot(message.author) or message.guild is None:
             return
 
         game = self._hotpotato_games.get(message.channel.id)

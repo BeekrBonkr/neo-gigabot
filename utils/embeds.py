@@ -31,6 +31,56 @@ class EmbedPayload:
     timestamp: bool = False
 
 
+# Discord's embed limits. An embed over any of them is refused with a 400, which
+# turns a finished command into "Command Failed", so every embed the bot builds
+# or sends is cut to fit (fit_embed) instead.
+TITLE_LIMIT = 256
+DESCRIPTION_LIMIT = 4096
+FIELD_COUNT_LIMIT = 25
+FIELD_NAME_LIMIT = 256
+FIELD_VALUE_LIMIT = 1024
+FOOTER_LIMIT = 2048
+AUTHOR_LIMIT = 256
+TOTAL_LIMIT = 6000
+
+
+def clip(text: str | None, limit: int) -> str | None:
+    """`text` cut to `limit` characters, ending in an ellipsis when cut."""
+    if text is None or len(text) <= limit:
+        return text
+    return text[: limit - 1] + "…"
+
+
+def fit_embed(embed: discord.Embed) -> discord.Embed:
+    """Cut an embed's text to Discord's limits, in place, and return it."""
+    if embed.title:
+        embed.title = clip(str(embed.title), TITLE_LIMIT)
+    if embed.description:
+        embed.description = clip(str(embed.description), DESCRIPTION_LIMIT)
+    fields = embed.fields[:FIELD_COUNT_LIMIT]
+    if len(embed.fields) != len(fields) or any(
+        len(f.name or "") > FIELD_NAME_LIMIT or len(f.value or "") > FIELD_VALUE_LIMIT for f in fields
+    ):
+        embed.clear_fields()
+        for f in fields:
+            embed.add_field(name=clip(f.name, FIELD_NAME_LIMIT), value=clip(f.value, FIELD_VALUE_LIMIT), inline=f.inline)
+    if embed.footer and embed.footer.text and len(embed.footer.text) > FOOTER_LIMIT:
+        embed.set_footer(text=clip(embed.footer.text, FOOTER_LIMIT), icon_url=embed.footer.icon_url)
+    if embed.author and embed.author.name and len(embed.author.name) > AUTHOR_LIMIT:
+        embed.set_author(name=clip(embed.author.name, AUTHOR_LIMIT), url=embed.author.url, icon_url=embed.author.icon_url)
+    # The whole embed is capped too: the description gives way first, then
+    # fields from the end, then the footer.
+    over = len(embed) - TOTAL_LIMIT
+    if over > 0 and embed.description:
+        embed.description = clip(embed.description, max(1, len(embed.description) - over))
+    while len(embed) > TOTAL_LIMIT and embed.fields:
+        embed.remove_field(len(embed.fields) - 1)
+    over = len(embed) - TOTAL_LIMIT
+    if over > 0 and embed.footer and embed.footer.text:
+        embed.set_footer(text=clip(embed.footer.text, max(1, len(embed.footer.text) - over)), icon_url=embed.footer.icon_url)
+    return embed
+
+
 def _home_guild_id(interaction: discord.Interaction) -> int | None:
     """The server whose accent color applies: none where the bot is used as a
     personal app in a server that never added it."""
@@ -115,7 +165,7 @@ class EmbedManager:
         if image_url:
             embed.set_image(url=image_url)
 
-        return embed
+        return fit_embed(embed)
 
     def success_embed(self, title: str, description: str, **kwargs: Any) -> discord.Embed:
         return self.create(title=title, description=description, color=self.success_color, **kwargs)
@@ -307,10 +357,29 @@ class EmbedManager:
         return await self.respond(interaction, embed=self.success_embed(title, description), **kwargs)
 
     async def error_interaction(self, interaction: discord.Interaction, title: str, description: str, **kwargs: Any) -> discord.Message | None:
+        """An error reply, private (ephemeral) unless the caller says otherwise."""
+        from utils.automations.hooks import refused  # an error reply means the command said no ("A command was used": refused)
+
+        refused(interaction, "error_reply", description or title)
+        kwargs.setdefault("ephemeral", True)
         return await self.respond(interaction, embed=self.error_embed(title, description), **kwargs)
 
     async def warning_interaction(self, interaction: discord.Interaction, title: str, description: str, **kwargs: Any) -> discord.Message | None:
         return await self.respond(interaction, embed=self.warning_embed(title, description), **kwargs)
+
+    async def error_after_public_defer(self, interaction: discord.Interaction, title: str, description: str) -> None:
+        """A private error for a command that deferred publicly ("is
+        thinking..."). Discord makes the first follow-up after a defer the
+        deferred reply itself, as public as the defer whatever it asks, so the
+        thinking message is deleted first and the error is sent on its own,
+        seen only by the person."""
+        delete = getattr(interaction, "delete_original_response", None)
+        if delete is not None:
+            try:
+                await delete()
+            except discord.HTTPException:
+                pass
+        await interaction.followup.send(embed=self.error_embed(title, description), ephemeral=True)
 
     async def info_interaction(self, interaction: discord.Interaction, title: str, description: str, **kwargs: Any) -> discord.Message | None:
         return await self.respond(interaction, embed=self.info_embed(title, description), **kwargs)
@@ -332,7 +401,7 @@ class EmbedManager:
         timestamp: bool,
     ) -> discord.Embed:
         if embed is not None:
-            return embed
+            return fit_embed(embed)
 
         if payload is not None:
             return self.create(

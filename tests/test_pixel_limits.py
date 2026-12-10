@@ -84,3 +84,39 @@ def test_the_line_for_image_work_is_short_and_says_so_when_full():
         assert await toolkit.run_cpu_bound(lambda: 7) == 7
 
     asyncio.run(scenario())
+
+
+def test_one_member_holds_at_most_two_image_jobs_and_is_refused_before_downloading():
+    # audit F-98: the line is shared bot-wide, so one member is capped.
+    import asyncio
+    from types import SimpleNamespace
+
+    toolkit = ImageToolkit(SimpleNamespace())
+    downloads: list[int] = []
+    gate: dict[str, asyncio.Event] = {}
+
+    async def find(interaction, attachment, message_link):
+        downloads.append(interaction.user.id)
+        await gate["release"].wait()
+        return b"not a video", "x.png"
+
+    toolkit._find_source_image = find
+
+    def member(user_id):
+        return SimpleNamespace(user=SimpleNamespace(id=user_id))
+
+    async def go():
+        release = gate["release"] = asyncio.Event()
+        held = [asyncio.ensure_future(toolkit.get_source_image(member(1))) for _ in range(2)]
+        await asyncio.sleep(0)
+        with pytest.raises(RuntimeError, match="two pictures"):
+            await toolkit.get_source_image(member(1))
+        other = asyncio.ensure_future(toolkit.get_source_image(member(2)))  # someone else is not held up
+        await asyncio.sleep(0)
+        release.set()
+        await asyncio.gather(*held, other)
+        assert toolkit._user_jobs == {}
+        await toolkit.get_source_image(member(1))  # free again once they finished
+
+    asyncio.run(go())
+    assert downloads.count(1) == 3 and downloads.count(2) == 1

@@ -225,3 +225,54 @@ def test_an_older_table_without_descriptions_is_upgraded(storage):
                            "created_by INTEGER NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")
         connection.execute("INSERT INTO role_menus (guild_id, channel_id, message_id, title, style, mode, role_ids, created_by) VALUES (1, 7, 900, 'Old', 'buttons', 'multiple', '[1]', 9)")
     assert store.get_by_message(storage, 900)["description"] == ""
+
+
+def test_a_menu_is_only_posted_in_a_channel_the_invoker_can_send_in(storage):
+    """F-97: the channel option can't be used to post where the invoker can't."""
+    from modfakes import make_bot, make_interaction, said
+
+    posted = []
+
+    class Channel:
+        id, mention = 8, "<#8>"
+
+        def permissions_for(self, member):
+            return discord.Permissions(view_channel=True, send_messages=member.id == 999)
+
+        async def send(self, **kwargs):
+            posted.append(kwargs)
+            return SimpleNamespace(id=1, jump_url="https://discord.com/channels/1/8/1")
+
+    roles = {1: Role(1)}
+    guild = SimpleNamespace(id=1, owner_id=999, get_role=roles.get, me=SimpleNamespace(top_role=Role(90, position=20)))
+    interaction = make_interaction(guild, SimpleNamespace(id=10, top_role=Role(91, position=5)))
+    cog = RoleMenus(make_bot(storage))
+    asyncio.run(RoleMenus.create.callback(cog, interaction, "<@&1>", channel=Channel()))
+    assert posted == [] and "isn't one" in said(interaction)
+    owner = make_interaction(guild, SimpleNamespace(id=999, top_role=Role(92, position=6)))
+    asyncio.run(RoleMenus.create.callback(cog, owner, "<@&1>", channel=Channel()))
+    assert len(posted) == 1
+    here = make_interaction(guild, SimpleNamespace(id=10, top_role=Role(91, position=5)), channel=Channel())  # audit 3: this channel too
+    asyncio.run(RoleMenus.create.callback(cog, here, "<@&1>"))
+    assert len(posted) == 1 and "isn't one" in said(here)
+
+
+def test_a_menu_role_that_later_gained_moderation_permissions_is_not_given(storage, monkeypatch):
+    """Audit 3 F-130: the menu was fine when made; pressing rechecks the role."""
+    monkeypatch.setattr(discord, "Member", SimpleNamespace)
+    store.add_menu(storage, 1, 7, 900, "Colors", "buttons", "multiple", [1, 2], 9)
+    roles = {1: Role(1), 2: Role(2, kick_members=True)}
+    added, replies = [], []
+
+    async def add_roles(*given, reason=None):
+        added.extend(r.id for r in given)
+
+    async def send_message(text, **_):
+        replies.append(text)
+
+    guild = SimpleNamespace(id=1, get_role=roles.get, me=SimpleNamespace(top_role=Role(90, position=20)))
+    member = SimpleNamespace(id=5, roles=[], add_roles=add_roles, remove_roles=add_roles)
+    press = SimpleNamespace(guild=guild, user=member, message=SimpleNamespace(id=900), data={"custom_id": f"{BUTTON_PREFIX}2"},
+                            response=SimpleNamespace(send_message=send_message))
+    asyncio.run(RoleMenus(SimpleNamespace(storage_path=storage)).handle_press(press, f"{BUTTON_PREFIX}2"))
+    assert added == [] and "moderation permissions" in replies[-1]

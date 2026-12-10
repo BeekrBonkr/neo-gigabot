@@ -9,7 +9,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from discord import app_commands
 
 from cogs.panel_bridge import PanelBridge, SettingsValidationError, _stringify_ids, validate_settings
-from utils.settings import DEFAULT_GUILD_SETTINGS, get_default_settings, get_guild_settings
+from utils.settings import DEFAULT_GUILD_SETTINGS, get_default_settings, get_guild_settings, update_guild_settings
 from utils.warnings import add_warning, list_warnings
 
 TOKEN = "t" * 40
@@ -85,11 +85,14 @@ def test_requests_without_the_token_are_rejected(storage):
 
 
 def test_settings_round_trip_updates_the_bot_cache(storage):
+    update_guild_settings(storage, 42, {"autoroles": [5]})  # from before auto roles moved to Automations
+
     async def run():
         async with _client(storage) as client:
             current = (await (await client.get("/v1/guilds/42/settings", headers=AUTH)).json())["settings"]
             current["music_default_volume"] = 80
-            current["autoroles"] = ["1108208007449423885"]
+            current["welcome_channel_ids"] = ["1108208007449423885"]
+            current["autoroles"] = ["1108208007449423886"]  # retired: the stored value stays
             response = await client.put("/v1/guilds/42/settings", headers=AUTH, json={"settings": current})
             assert response.status == 200
             body = await response.json()
@@ -102,7 +105,8 @@ def test_settings_round_trip_updates_the_bot_cache(storage):
     asyncio.run(run())
     saved = get_guild_settings(storage, 42)
     assert saved["music_default_volume"] == 80
-    assert saved["autoroles"] == [1108208007449423885]
+    assert saved["welcome_channel_ids"] == [1108208007449423885]
+    assert saved["autoroles"] == [5]
     assert saved["warn_action"] == "none"
 
 
@@ -208,7 +212,7 @@ def _music_world(storage, *, dj_mode=False, blocked=()):
     stopped = []
     music = SimpleNamespace(
         guild_states={77: state}, get_state=lambda gid: state, stop_playback_task=stopped.append,
-        effective_queue_limit=lambda gid: 4,
+        effective_queue_limit=lambda gid: 4, queue_cleared=lambda guild, member=None: None,
     )
 
     async def enqueue(gid, tracks):
@@ -489,7 +493,7 @@ def test_music_actions_do_what_the_commands_do(storage):
 
 
 def test_autoplay_is_switched_from_the_web_by_those_who_manage_the_server(storage):
-    from utils.settings import get_guild_settings
+    from utils.settings import get_guild_settings, update_guild_settings
 
     make_client, _, _ = _music_world(storage)
 
@@ -506,6 +510,10 @@ def test_autoplay_is_switched_from_the_web_by_those_who_manage_the_server(storag
             done = await (await _act(client, 4, "autoplay", enabled="false")).json()
             assert done["session"]["autoplay"] is False and get_guild_settings(storage, 77)["music_autoplay"] is False
             assert (await _act(client, 999, "autoplay", enabled="true")).status == 403
+            # /music autoplay is gone (it is a /settings switch now): an old disabled-list entry for it changes nothing
+            update_guild_settings(storage, 77, {"blocked_commands": ["music autoplay"]})
+            done = await (await _act(client, 4, "autoplay", enabled="true")).json()
+            assert done["session"]["autoplay"] is True
 
     asyncio.run(run())
 
@@ -562,7 +570,11 @@ def test_command_catalogue_has_categories_parameters_and_permissions(storage):
     assert by_name["ping"]["category"] == "fun" and by_name["ping"]["requires"] == []
     assert by_name["owner restart"]["category"] == "owner"
     assert by_name["Set Image Source"]["kind"] == "menu" and by_name["Set Image Source"]["category"] == "images"
-    assert [c["key"] for c in body["categories"]][:3] == ["fun", "images", "music"]
+    # which commands also work for people who added the bot to their own account
+    assert by_name["ping"]["user_app"] is True and by_name["kick"]["user_app"] is False and by_name["owner restart"]["user_app"] is False
+    assert by_name["Set Image Source"]["user_app"] is True
+    assert by_name["kick"]["example"].startswith("/kick user:@") and by_name["owner restart"]["example"] is None
+    assert [c["key"] for c in body["categories"]][:4] == ["fun", "images", "audio", "music"]
 
 
 async def _menu_callback(interaction, message: "discord.Message") -> None: ...
@@ -581,7 +593,7 @@ def test_moderation_tab_lists_timeouts_and_lifts_them_for_admins_only(storage):
             member.muted = False
 
         member = SimpleNamespace(id=uid, display_name=f"m{uid}", display_avatar=None, muted=muted, timeout=timeout, mention=f"<@{uid}>",
-                                 timed_out_until=None, guild_permissions=SimpleNamespace(administrator=uid == 4))
+                                 timed_out_until=None, guild_permissions=SimpleNamespace(administrator=uid == 4), top_role=10 if uid == 4 else 1)
         member.is_timed_out = lambda: member.muted
         return member
 
@@ -839,3 +851,66 @@ def test_an_announcement_is_posted_with_its_sample_and_published(storage):
 def test_oversized_and_lookalike_values_are_refused_not_stored(key, value):
     with pytest.raises(SettingsValidationError):
         validate_settings({**DEFAULT_GUILD_SETTINGS, key: value}, DEFAULT_GUILD_SETTINGS)
+
+
+def test_the_web_player_refuses_age_restricted_tracks_and_shows_skips(storage):
+    import time as _time
+
+    from cogs.music import Music
+
+    make_client, state, voice = _music_world(storage)
+    music = voice.guild.music
+    music.adult_refusal = Music.adult_refusal
+    voice.channel.guild, voice.channel.is_nsfw = voice.guild, (lambda: False)
+    plain_extract = music.extract_track
+
+    async def extract(query, requester=None, guild_id=None):
+        track = await plain_extract(query, requester, guild_id)
+        track.adult, track.requested_in_nsfw = query.startswith("adult"), None
+        return track
+
+    music.extract_track = extract
+
+    state.queue.clear()
+
+    async def run():
+        async with make_client() as client:
+            refused = await _act(client, 1, "play", query="adult-song")
+            assert refused.status == 409
+            assert (await refused.json())["error"] == "adult-song is age-restricted. It only plays in a voice channel marked age-restricted."
+            assert "adult-song" not in [t.title for t in state.queue]
+            assert (await _act(client, 1, "play", query="fine")).status == 200
+            voice.channel.is_nsfw = lambda: True
+            assert (await _act(client, 1, "play", query="adult-ok")).status == 200
+
+            view = lambda: client.get("/v1/guilds/77/music", headers=AUTH, params={"user_id": "1"})
+            assert (await (await view()).json())["session"]["notice"] is None
+            state.notice = (123, "Skipped: x is age-restricted.", _time.monotonic())
+            assert (await (await view()).json())["session"]["notice"] == {"id": 123, "text": "Skipped: x is age-restricted."}
+            state.notice = (123, "old", _time.monotonic() - 60)
+            assert (await (await view()).json())["session"]["notice"] is None
+
+    asyncio.run(run())
+
+
+def test_settings_say_whether_an_automation_gives_new_members_a_role(storage):
+    """Getting started on the panel marks "Give new members a role" done from this (audit 4 F-177)."""
+    from utils.automations import builtins, store
+
+    def flag():
+        async def run():
+            async with _client(storage) as client:
+                return (await (await client.get("/v1/guilds/42/settings", headers=AUTH)).json())["join_role_automation"]
+        return asyncio.run(run())
+
+    give = {"type": "add_role", "options": {"role": "5"}}
+    assert flag() is False
+    store.save(storage, 42, "Talker role", {"trigger": {"type": "message_sent"}, "steps": [give]}, 7)
+    store.save(storage, 42, "Hello", {"trigger": {"type": "member_join"}, "steps": [{"type": "send_message", "options": {"channel": "70", "content": "hi"}}]}, 7)
+    store.save(storage, 42, builtins.addon_name("welcome", "after"), {"trigger": {"type": builtins.socket_trigger("welcome", "after")}, "steps": [give]}, 7)
+    assert flag() is False  # a role for talking, a join without a role, a module customization
+    saved = store.save(storage, 42, "Auto role", {"trigger": {"type": "member_join"}, "steps": [give]}, 7)
+    assert flag() is True
+    store.set_enabled(storage, 42, saved["id"], False)
+    assert flag() is False
+

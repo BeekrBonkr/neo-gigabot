@@ -7,6 +7,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from utils.automations import hooks
 from utils.numbers import is_digits
 from utils.modules import enabled_in
 from utils.settings import get_guild_settings, update_guild_settings
@@ -14,6 +15,27 @@ from utils.website import site_link
 
 LOGGER = logging.getLogger(__name__)
 VERIFY_BUTTON_ID = "verification:verify"
+
+
+def role_is_elevated(role: discord.Role) -> bool:
+    """Roles with any 2FA-gated moderation permission (Administrator, Manage
+    Roles, Kick or Ban Members, ...). Same rule as cogs/moderation.py."""
+    return (role.permissions.value & discord.Permissions.elevated().value) != 0
+
+
+def setter_problem(guild: discord.Guild, role: discord.Role, member: discord.Member) -> str | None:
+    """Why this member may not make `role` the verification role, or None.
+    The same rules as a reaction role, plus no moderation roles: everyone who
+    presses the button gets it."""
+    if role.is_default() or role.managed:
+        return f"{role.name} can't be given out by a bot."
+    if guild.me is not None and role >= guild.me.top_role:
+        return f"{role.name} is at or above my highest role, so I can't give it out."
+    if member.id != guild.owner_id and role >= member.top_role:
+        return f"{role.name} is at or above your own highest role."
+    if role_is_elevated(role):
+        return f"{role.name} carries moderation permissions, so it can't be given out by a button."
+    return None
 
 
 def verification_problem(settings: dict, member_created_at, now=None) -> str | None:
@@ -64,6 +86,8 @@ class Verification(commands.Cog):
             return None, f"The verification role ({role.name}) can't be given out by a bot."
         if guild.me is None or not guild.me.guild_permissions.manage_roles or role >= guild.me.top_role:
             return None, f"I can't give out {role.name}: it has to be below my highest role, and I need Manage Roles."
+        if role_is_elevated(role):
+            return None, f"The verification role ({role.name}) carries moderation permissions, so it can't be given out by a button."
         return role, ""
 
     async def handle_verify(self, interaction: discord.Interaction) -> None:
@@ -82,17 +106,25 @@ class Verification(commands.Cog):
         if role in member.roles:
             await interaction.response.send_message("You're already verified.", ephemeral=True)
             return
+        if not await hooks.gate(self.bot, guild, "verification", member=member, channel=getattr(interaction, "channel", None)):  # the server's own conditions
+            await interaction.response.send_message("You can't be verified right now. Please ask a moderator.", ephemeral=True)
+            return
         try:
             await member.add_roles(role, reason="Passed the verification button")
         except discord.HTTPException:
             await interaction.response.send_message("I couldn't give you the role. Please tell a moderator.", ephemeral=True)
             return
         await interaction.response.send_message(f"You're verified. Welcome to **{guild.name}**!", ephemeral=True)
+        hooks.after(self.bot, guild, "verification", member=member, channel=getattr(interaction, "channel", None))
 
     @verification.command(name="role", description="Choose the role members get when they verify.")
-    @app_commands.describe(role="The role to grant", min_account_age_days="Refuse accounts younger than this many days (0 for no limit)")
+    @app_commands.describe(role="The role to grant.", min_account_age_days="Refuse accounts younger than this many days (0 for no limit).")
     @app_commands.checks.has_permissions(administrator=True)
     async def set_role(self, interaction: discord.Interaction, role: discord.Role, min_account_age_days: app_commands.Range[int, 0, 365] = 0) -> None:
+        refused = setter_problem(interaction.guild, role, interaction.user)
+        if refused:
+            await self.bot.embeds.error_interaction(interaction, "Not Allowed", refused, ephemeral=True)
+            return
         update_guild_settings(self.bot.storage_path, interaction.guild.id, {"verify_role_id": str(role.id), "verify_min_account_age_days": min_account_age_days})
         _, problem = self._role(interaction.guild, get_guild_settings(self.bot.storage_path, interaction.guild.id))
         text = f"Members who verify get {role.mention}." + (f" Accounts younger than {min_account_age_days} day(s) are refused." if min_account_age_days else "")
@@ -102,7 +134,7 @@ class Verification(commands.Cog):
         await self.bot.embeds.success_interaction(interaction, "Verification Role Set", text, ephemeral=True)
 
     @verification.command(name="post", description="Post the verification message with its button.")
-    @app_commands.describe(channel="Where to post it (defaults to this channel)")
+    @app_commands.describe(channel="Where to post it (defaults to this channel).")
     @app_commands.checks.has_permissions(administrator=True)
     async def post(self, interaction: discord.Interaction, channel: discord.TextChannel | None = None) -> None:
         target = channel or interaction.channel
@@ -113,7 +145,9 @@ class Verification(commands.Cog):
             return
         embed = self.bot.embeds.info_embed("✅ Verification", str(settings.get("verify_message") or "Press the button below to verify."))
         try:
-            await target.send(embed=embed, view=VerifyView(self))
+            view = VerifyView(self)
+            view.stop()  # the persistent registration (bot.add_view) answers its buttons; a live copy per message would never be released
+            await target.send(embed=embed, view=view)
         except (discord.HTTPException, AttributeError):
             await self.bot.embeds.error_interaction(interaction, "Could Not Post", "I can't send messages in that channel.", ephemeral=True)
             return

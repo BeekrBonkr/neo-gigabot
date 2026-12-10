@@ -6,10 +6,13 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from utils import ratelimits
+from utils.automations import hooks
 from utils.numbers import is_digits
 from utils import honeypot as store
 from utils.modules import enabled_in
 from utils.settings import get_guild_settings, update_guild_settings
+from utils.test_bots import is_bot
 
 LOGGER = logging.getLogger(__name__)
 ACTIONS = {
@@ -58,8 +61,10 @@ class Honeypot(commands.Cog):
         raw = str(settings.get("honeypot_channel_id") or "")
         if not enabled_in(settings, "honeypot") or not is_digits(raw) or message.channel.id != int(raw):
             return False
+        if getattr(message, "type", discord.MessageType.default) not in (discord.MessageType.default, discord.MessageType.reply):
+            return False  # Discord's own notices (a join, a boost, a pin) aren't the member posting (audit 5, F-230)
         author = message.author
-        if not isinstance(author, discord.Member) or author.bot:
+        if not isinstance(author, discord.Member) or is_bot(author):
             return False  # other bots are added by admins on purpose; webhooks aren't members at all
         if author.id == message.guild.owner_id:
             return False
@@ -78,6 +83,8 @@ class Honeypot(commands.Cog):
         settings = get_guild_settings(self.bot.storage_path, message.guild.id)
         if not self._trapped(message, settings):
             return
+        if not await hooks.gate(self.bot, message.guild, "honeypot", member=message.author, channel=message.channel, message=message):
+            return  # the server's "leave them alone if" said so (module nodes)
         try:
             await self.spring(message, str(settings.get("honeypot_action", "ban")))
         except Exception:  # noqa: BLE001 - never let one message stop the listener
@@ -86,6 +93,10 @@ class Honeypot(commands.Cog):
     async def spring(self, message: discord.Message, action: str) -> None:
         guild, member = message.guild, message.author
         outcome, title, event = ACTIONS.get(action, ACTIONS["ban"])
+        automod = self.bot.get_cog("Automod")
+        if automod is not None:  # what lands here is as sure a scam as the bot ever sees
+            await automod.learn_scam_post(message, "honeypot")
+            await automod.flag_scam_account(message, "honeypot")
         reason = f"Posted in the honeypot channel #{getattr(message.channel, 'name', message.channel.id)}"
         try:
             await message.delete()
@@ -106,6 +117,7 @@ class Honeypot(commands.Cog):
             return
         LOGGER.info("Honeypot: %s was %s in guild %s", member.id, outcome, guild.id)
         store.record_catch(self.bot.storage_path, guild.id)
+        hooks.after(self.bot, guild, "honeypot", member=member, channel=message.channel)
         try:
             await self.refresh_notice(guild, action)
         except discord.HTTPException as exc:
@@ -150,6 +162,7 @@ class Honeypot(commands.Cog):
     async def create_channel(self, guild, name: str, created_by: str) -> discord.TextChannel:
         """Make a honeypot channel at the top of the server, switch the honeypot
         on for it and post the notice. Raises discord.HTTPException on failure."""
+        hooks.bot_channel(guild.id, name=clean_channel_name(name))  # automations count it as the bot's own (audit 3 F-147)
         channel = await guild.create_text_channel(
             clean_channel_name(name), topic=CHANNEL_TOPIC, position=0, reason=f"Honeypot channel created by {created_by}",
         )
@@ -158,7 +171,7 @@ class Honeypot(commands.Cog):
         return channel
 
     @honeypot.command(name="create", description="Create a honeypot channel at the top of the server and turn the honeypot on.")
-    @app_commands.describe(name="Name of the new channel (default: do-not-post-here)")
+    @app_commands.describe(name="Name of the new channel (default: do-not-post-here).")
     @app_commands.checks.has_permissions(administrator=True)
     @app_commands.checks.bot_has_permissions(ban_members=True, manage_messages=True, manage_channels=True)
     async def create(self, interaction: discord.Interaction, name: app_commands.Range[str, 1, 90] = DEFAULT_CHANNEL_NAME) -> None:
@@ -168,12 +181,15 @@ class Honeypot(commands.Cog):
         except discord.HTTPException as exc:
             await interaction.followup.send(embed=self.bot.embeds.error_embed("Not Created", f"Discord refused: {exc}"), ephemeral=True)
             return
+        except discord.RateLimited as exc:
+            await interaction.followup.send(embed=self.bot.embeds.error_embed("Not Created", ratelimits.channel_limit_text(exc)), ephemeral=True)
+            return
         await interaction.followup.send(embed=self.bot.embeds.success_embed(
             "Honeypot Created", f"{channel.mention} is the honeypot now, with a warning posted in it. Anyone who posts there is removed; "
             "moderators, admins and bots are exempt."), ephemeral=True)
 
     @honeypot.command(name="set", description="Make a channel the honeypot. Anyone who posts in it is removed.")
-    @app_commands.describe(channel="The trap channel (use one nobody needs)", action="What happens to whoever posts there (default: ban)")
+    @app_commands.describe(channel="The trap channel (use one nobody needs).", action="What happens to whoever posts there (default: ban).")
     @app_commands.choices(action=[
         app_commands.Choice(name="Ban", value="ban"),
         app_commands.Choice(name="Softban (kick and delete their messages)", value="softban"),
@@ -193,7 +209,9 @@ class Honeypot(commands.Cog):
             interaction, "Honeypot Set",
             f"Anyone who posts in {channel.mention} will be **{ACTIONS[chosen][0]}**. Moderators, admins and bots are exempt.\n"
             + ("I posted a warning there so real members know to stay out." if posted else "⚠️ I couldn't post the warning there. Add one yourself so real members stay out.")
-            + "\nPut the channel near the top of the list: spam bots post in the first channels they see.",
+            + "\nPut the channel near the top of the list: spam bots post in the first channels they see."
+            + ("\n\n**Note:** this is also the channel where Discord posts join and boost notices. Those never trigger it, "
+               "but members who see them may chat there. Pick a channel nobody needs." if getattr(interaction.guild, "system_channel", None) == channel else ""),
             ephemeral=True,
         )
 

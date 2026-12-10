@@ -152,3 +152,140 @@ def test_panel_cannot_save_an_unknown_action_or_a_bad_duration(storage):
                 {"automod_banned_words": "x" * 2001}, {"automod_exempt_channels": ["abc"]}):
         with pytest.raises(SettingsValidationError):
             validate_settings({**defaults, **bad}, defaults)
+
+
+def test_rules_applied_to_everyone_reach_moderators_but_not_exempt_roles(storage, monkeypatch):
+    cog, _, _ = _cog(storage, monkeypatch)
+    update_guild_settings(storage, 1, {"automod_invites_action": "delete", "automod_words_action": "delete", "automod_banned_words": "heck",
+                                       "automod_staff_rules": ["invites", "nonsense"], "automod_exempt_roles": [77]})
+    assert rules.staff_rules({"automod_staff_rules": ["invites", "nonsense"]}) == {"invites"}
+    message, deleted, _ = _message(storage, "discord.gg/x", manage=True)
+    assert asyncio.run(cog.check(message)) == "invites" and deleted == [True]
+    message, deleted, _ = _message(storage, "heck", manage=True)          # a rule that is not applied to everyone
+    assert asyncio.run(cog.check(message)) is None and deleted == []
+    message, deleted, _ = _message(storage, "discord.gg/x", manage=True, roles=(77,))
+    assert asyncio.run(cog.check(message)) is None and deleted == []     # an exempt role is still exempt
+    owner, deleted, _ = _message(storage, "discord.gg/x")
+    owner.guild.owner_id = owner.author.id
+    assert asyncio.run(cog.check(owner)) == "invites" and deleted == [True]
+
+
+def test_fingerprint_ignores_case_and_spacing_and_skips_slight_messages():
+    same = rules.message_fingerprint("Free  Nitro for everyone\nhere!")
+    assert same == rules.message_fingerprint("free nitro for everyone here!") != rules.message_fingerprint("free nitro for everyone there")
+    assert rules.message_fingerprint("lol") is None and rules.message_fingerprint("") is None
+    assert rules.message_fingerprint("evil.example/x") is not None           # short, but a link
+    image = rules.message_fingerprint("", [("1.png", 500), ("2.png", 700)])
+    assert image is not None and image == rules.message_fingerprint("", [("2.PNG", 700), ("1.png", 500)]) != rules.message_fingerprint("", [("1.png", 501)])
+
+
+def test_crosspost_is_the_same_message_in_several_channels_within_the_window():
+    tracker = rules.CrosspostTracker()
+    assert tracker.hit(1, 5, "a", 10, 100, 3, now=0) is None
+    assert tracker.hit(1, 5, "a", 10, 101, 3, now=1) is None                # the same channel again is not another channel
+    assert tracker.hit(1, 5, "b", 11, 102, 3, now=2) is None                # a different message
+    assert tracker.hit(1, 6, "a", 11, 103, 3, now=2) is None                # another member
+    assert tracker.hit(1, 5, "a", 11, 104, 3, now=3) is None
+    assert tracker.hit(1, 5, "a", 12, 105, 3, now=4) == rules.Crosspost([(10, 100), (10, 101), (11, 104)], False)
+    assert tracker.hit(1, 5, "a", 13, 106, 3, now=30) == rules.Crosspost([], True)   # still going: removed, not counted again
+    assert tracker.hit(1, 5, "a", 13, 107, 3, now=30 + rules.CROSSPOST_WINDOW_SECONDS) is None  # a minute of quiet starts over
+    slow = rules.CrosspostTracker()
+    assert [slow.hit(1, 5, "a", channel, channel, 3, now=channel * 40) for channel in (1, 2, 3, 4)] == [None] * 4
+
+
+def test_crosspost_rule_removes_every_copy_and_acts_once(storage, monkeypatch):
+    cog, logged, _ = _cog(storage, monkeypatch)
+    update_guild_settings(storage, 1, {"automod_crosspost_action": "warn", "automod_crosspost_limit": 3})
+    removed = []
+
+    def channel(channel_id):
+        async def delete_copy(message_id):
+            removed.append((channel_id, message_id))
+        return SimpleNamespace(get_partial_message=lambda message_id: SimpleNamespace(delete=lambda: delete_copy(message_id)))
+
+    def post(channel_id, message_id, content="", files=()):
+        message, deleted, _ = _message(storage, content, channel_id=channel_id)
+        message.id = message_id
+        message.attachments = [SimpleNamespace(filename=name, size=size) for name, size in files]
+        message.guild.get_channel_or_thread = lambda wanted: channel(wanted) if wanted != 99 else None
+        return asyncio.run(cog.check(message)), deleted
+
+    files = [("win.png", 4000)]
+    assert post(7, 1, files=files) == (None, []) and post(8, 2, files=files) == (None, [])
+    assert post(9, 3, files=files) == ("crosspost", [True]) and removed == [(7, 1), (8, 2)]
+    assert post(10, 4, files=files) == ("crosspost", [True])                 # later copies go too
+    assert len(list_warnings(storage, 1, 5)) == 1 and logged == ["⚠️ Automod Warning"]  # but one warning for the burst
+    assert post(7, 5, "hi") == (None, []) and post(8, 6, "hi") == (None, []) and post(9, 7, "hi") == (None, [])  # chatter is left alone
+
+
+# ---------- "Let it through if" is asked before automod learns, flags or deletes anything ----------
+
+def _gated_cog(storage, monkeypatch):
+    from utils.automations import hooks
+
+    async def let_through(*args, **kwargs):
+        return False  # the server's "Let it through if" said yes: automod stands down
+
+    cog, _, _ = _cog(storage, monkeypatch)
+    monkeypatch.setattr(hooks, "gate", let_through)
+    update_guild_settings(storage, 1, {"automod_crosspost_action": "warn", "automod_crosspost_limit": 3})
+    return cog
+
+
+def _crosspost_poster(storage, cog):
+    """Three copies of one picture post in three channels (the crosspost rule)."""
+    removed = []
+
+    def channel(channel_id):
+        async def delete_copy(message_id):
+            removed.append((channel_id, message_id))
+        return SimpleNamespace(get_partial_message=lambda message_id: SimpleNamespace(delete=lambda: delete_copy(message_id)))
+
+    def post(channel_id, message_id):
+        message, deleted, _ = _message(storage, "", channel_id=channel_id)
+        message.id = message_id
+        message.attachments = [SimpleNamespace(filename="win.png", size=4000)]
+        message.guild.get_channel_or_thread = channel
+        return asyncio.run(cog.check(message)), deleted
+
+    return post, removed
+
+
+def test_automod_let_it_through_also_keeps_the_earlier_crosspost_copies(storage, monkeypatch):
+    cog = _gated_cog(storage, monkeypatch)
+    post, removed = _crosspost_poster(storage, cog)
+    post(7, 1), post(8, 2)
+    _, deleted = post(9, 3)
+    assert deleted == [] and removed == []
+
+
+def test_automod_let_it_through_does_not_flag_the_member_to_other_servers(storage, monkeypatch):
+    cog = _gated_cog(storage, monkeypatch)
+    learned, flagged = [], []
+
+    async def learn(message, source, settings=None):
+        learned.append(source)
+
+    async def flag(message, source):
+        flagged.append(source)
+
+    cog.learn_scam_post, cog.flag_scam_account = learn, flag
+    post, _ = _crosspost_poster(storage, cog)
+    post(7, 1), post(8, 2), post(9, 3)
+    assert learned == [] and flagged == []
+
+
+def test_the_after_spot_says_what_automod_really_did(storage, monkeypatch):
+    from utils.automations import hooks
+
+    cog, logged, _ = _cog(storage, monkeypatch)
+    afters = []
+    monkeypatch.setattr(hooks, "after", lambda bot, guild, key, *a, values=None, **k: afters.append(values["automod.action"]))
+    update_guild_settings(storage, 1, {"automod_mentions_action": "mute", "automod_mention_limit": 3})
+    message, deleted, _ = _message(storage, "hey", mentions=3)
+    message.author.top_role = 20  # above the bot: it can't mute them
+    asyncio.run(cog.check(message))
+    assert deleted == [True] and message.author.timed_out is None and afters == ["delete"]
+    message, _, _ = _message(storage, "hey", mentions=3)
+    asyncio.run(cog.check(message))
+    assert afters == ["delete", "mute"]

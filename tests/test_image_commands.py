@@ -206,6 +206,43 @@ def test_text_commands_draw_text_no_single_font_could(command, options):
     assert result.size[0] >= 400 and (result.size != plain.size or result.tobytes() != plain.tobytes())
 
 
+@pytest.mark.parametrize("key", sorted(__import__("utils.quote_styles", fromlist=["STYLES"]).STYLES))
+def test_every_quote_style_draws_short_and_long_quotes(key):
+    """Each style copes with one word and with the longest quote (cut short to fit),
+    with emoji, Korean and a name that is too long, and shows a picture or a GIF."""
+    import datetime
+
+    from utils import quote_styles
+    from utils.richtext import RichText
+
+    avatar = io.BytesIO()
+    Image.new("RGBA", (96, 96), (30, 120, 200, 255)).save(avatar, "PNG")
+    for text in ("ok", "ça marche 😀 안녕 " + "word " * 120):
+        quote = quote_styles.Quote(
+            text=RichText(text, {}), display_name="A very long display name " * 3, username="someone", server="Server " * 8,
+            channel="general", when=datetime.datetime(2026, 12, 4), avatar=avatar.getvalue(), color=(200, 40, 90),
+        )
+        data, name = quote_styles.STYLES[key].render(quote)
+        picture = Image.open(io.BytesIO(data))
+        assert name == ("quote.gif" if quote_styles.STYLES[key].animated else "quote.png")
+        assert picture.width >= 600 or quote_styles.STYLES[key].animated
+        if quote_styles.STYLES[key].animated:
+            assert getattr(picture, "n_frames", 1) > 30
+
+
+def test_quote_style_autocomplete_lists_every_style_and_filters():
+    from cogs.images import QUOTE_STYLE_CHOICES, Images
+    from utils import quote_styles
+
+    assert len(QUOTE_STYLE_CHOICES) <= 25 and QUOTE_STYLE_CHOICES[0].value == "random"
+    assert {choice.value for choice in QUOTE_STYLE_CHOICES[1:]} == set(quote_styles.STYLES)
+    cog = Images.__new__(Images)
+    complete = Images.quote._params["style"].autocomplete
+    assert [choice.value for choice in asyncio.run(complete(cog, None, "pola"))] == ["polaroid"]
+    assert len(asyncio.run(complete(cog, None, ""))) == len(QUOTE_STYLE_CHOICES)
+    assert Images.quote_style("no such style") in quote_styles.STYLES.values()  # anything typed that isn't a style: random
+
+
 def test_quote_image_handles_markdown_mentions_and_emoji():
     harness = Harness()
     cog = images_cog(harness)
@@ -214,7 +251,7 @@ def test_quote_image_handles_markdown_mentions_and_emoji():
     )
     author = types.SimpleNamespace(display_name="Zoë 🌸", display_avatar=FakeAvatar())
     message = types.SimpleNamespace(content="**bold** claim by <@111111111111111111>: ça marche 😀 " + "long " * 150, guild=guild, author=author)
-    data, name = asyncio.run(cog.build_quote_image(message))
-    assert name == "quote.png" and Image.open(io.BytesIO(data)).size == (400, 400)
+    data, name = asyncio.run(cog.build_quote_image(message, "portrait"))
+    assert name == "quote.png" and Image.open(io.BytesIO(data)).size == (1200, 630)
     with pytest.raises(ValueError, match="any text"):
         asyncio.run(cog.build_quote_image(types.SimpleNamespace(content="   ", guild=guild, author=author)))

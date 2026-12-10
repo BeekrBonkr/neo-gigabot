@@ -21,15 +21,16 @@ old bot's data (see [Migrating from legacy gigabot](#migrating-from-legacy-gigab
 ### 🎵 Music — `/music …`
 - Playback from YouTube / SoundCloud / Bandcamp / Vimeo (URL-allowlisted) or search:
   `play`, `search`, `join`, `skip`, `seek`, `pause`, `resume`, `stop`, `leave`, `volume`, `nowplaying`
-- Queue management: `queue`, `remove`, `move`, `shuffle`, `loop` (track / queue / off), `resetq`
+- Queue management: `queue`, `remove`, `move`, `shuffle`, `loop` (track / queue / off), `clear`
 - An interactive **remote** (`/music remote`) with buttons for pause/skip/volume — every press
   re-checks that the presser is actually in the voice channel
-- **Playlists** (`/music playlist …`): create, add/remove songs, rename, public/private,
-  like/unlike, browse other users' profiles, and `savenow` to capture the playing track
-- Optional **autoplay** (`/music autoplay`): when the queue runs out, similar tracks keep playing
+- **Playlists** (`/playlist …`): create, add/remove songs, rename, public/private,
+  like/unlike, browse other users' profiles, and `/music savenow` to capture the playing track.
+  `/playlist` also works as a personal app and in DMs; `/music` only works in a server
+- Optional **autoplay** (`/settings` → Music, or the dashboard): when the queue runs out, similar tracks keep playing
   until `/music stop` or everyone leaves
 - Per-server DJ mode (role-gated playback control), DJ-admin override role, default volume,
-  and queue/track-length caps — all from the dashboard
+  and queue/track-length caps — all from `/settings` → Music or the dashboard
 - Commands that alter live playback require you to be in the bot's voice channel
 
 ### 🖼️ Images — `/image …`, `/filter …`, `/animate …`, `/memegen …`, `/edit …`
@@ -75,7 +76,7 @@ old bot's data (see [Migrating from legacy gigabot](#migrating-from-legacy-gigab
   and `into`, a second clip whose motion drags the first one's picture around. Right-click a message, then
   Apps → Datamosh, for a private panel with all of those but `into`: set it up, press Mosh, change
   something and go again
-- **Bit crush** (`/animate bitcrush`): crushes the sound of a video or an audio file (MP3, WAV, OGG, FLAC,
+- **Bit crush** (`/audio bitcrush`): crushes the sound of a video or an audio file (MP3, WAV, OGG, FLAC,
   M4A) with `bits`, `downsample`, `mix`, `shape` and `drive`. A video keeps its picture untouched, whole
   and at full size; only the sound is made again. `/animate datamosh` has a `bitcrush` option (light,
   heavy, destroyed) that does the same to its video's sound
@@ -93,10 +94,21 @@ old bot's data (see [Migrating from legacy gigabot](#migrating-from-legacy-gigab
 - **Warnings** with history (`/warnings view|remove|clear`) and optional auto-escalation
   (mute/kick/ban at N warnings, optionally only counting recent ones)
 - Role hierarchy enforced everywhere: mods can't act on (or warn) members ranked at/above them
-- Mass tools: `/role` (add/remove for everyone), `/autorole` (+ apply now), `/prune`
-- Channel tools: `/purge`, `/clean`, `/lock`, `/unlock`, `/say`, `/nick`
-- **Automod**: invite links, banned words, mass mentions and message spam, each with its own
-  action (delete, warn or mute); automatic warnings feed the same escalation
+- Mass tools: `/role` (add/remove for everyone), `/prune`. Auto roles for new members are automations (the "Give new members a role" template); `/autorole` only points there now
+- Channel tools: `/purge`, `/clean`, `/lockchannel`, `/unlockchannel`, `/say`, `/nick`
+- **Automod**: known scam links, known scam messages, invite links, banned words, mass mentions, the same message
+  posted in several channels (every copy is removed) and message spam, each
+  with its own action (delete, warn or mute); automatic warnings feed the same escalation. Scam
+  links come from a shared list of phishing domains that is refreshed every 6 hours
+  (`SCAM_FEED_URL`) and that the owner can correct with `/owner scamlinks`
+  Known scam messages are fingerprints of what those rules and the honeypot caught, shared by
+  the servers that turn the rule on: one becomes active once two servers caught the same text
+  or picture (reworded text and re-saved pictures still match) or the owner approves it with
+  `/owner scamposts`.
+  Scam account alerts tell a server's moderators when one of its members (or someone joining)
+  was caught by another server's scam rules in the last 30 days. They are information only:
+  the bot never acts on them (`/owner scamflags show|forget`).
+  Moderators are left alone unless a server applies a rule to everyone
 - **Anti-raid**: a burst of joins starts a lockdown (`/lockdown on|off|status`), plus a minimum
   account age for new members
 - **Verification gate** (`/verification …`): a Verify button that grants a role, with an optional
@@ -125,9 +137,9 @@ old bot's data (see [Migrating from legacy gigabot](#migrating-from-legacy-gigab
   only-one-of-these mode
 - **Suggestions** (`/suggest`, `/suggestion approve|deny`): numbered suggestions with vote buttons
 - **Tags** (`/tag`, `/tags set|delete|list`): custom canned replies
-- **Sticky messages** (`/stick`, `/stickembed`, `/stickslow`, `/stickstop`, `/stickstart`,
-  `/stickremove`, `/getstickies`): a message kept at the bottom of a channel
-- **Scheduled messages** (`/schedule add|list|remove`): announcements at a set time, once or on repeat
+- **Sticky messages** (`/sticky add|edit|pause|resume|remove|list`): a message kept at the bottom of a channel
+- **Scheduled messages**: now automations with the "When the schedule fires" event (every few minutes, daily, weekly, monthly or once); `/schedule` only points there
+- **Automations** (`/automation list|toggle|log|test`, built on the website): when something happens (a message, a join, a role change, a reaction), check some conditions and do a list of steps. Off until a server turns the module on; steps run with the permissions of whoever last saved them
 - **Temporary voice channels**: joining a hub channel creates a voice channel of your own
 - **Activity log**: message edits/deletes, joins/leaves, role/channel/voice changes to a
   log channel, with per-channel and per-user ignores
@@ -135,12 +147,12 @@ old bot's data (see [Migrating from legacy gigabot](#migrating-from-legacy-gigab
 ### 🎉 Fun
 `/meme`, `/reddit`, `/cursed`, `/trivia`, `/joke`, `/fact`, `/catfact`, `/wiki`, `/weather`,
 `/gif`, `/cute`, `/beans`, games (`/simon`, `/tictactoe`, `/hotpotato`),
-`/poll` (yes/no or up to 5 options), `/snipe`, `/ascii`, `/hug`, `/kiss`, `/kill`, `/insult`,
+`/poll` (yes/no or up to 5 options), `/snipe`, `/ascii`, `/hug`, `/kiss`, `/kill`, `/slap`, `/punch`, `/wave`, `/stare`, `/lick`, `/squish`, `/trip`, `/marry`, `/divorce` (with GIFs), `/insult`,
 `/coinflip`, `/roll`, `/ping`, `/server`, `/userinfo`, `/about`, `/whatsnew` (commands added in the last month, with examples), `/feedback`
 
 ### ⚙️ Per-server configuration — `/settings`
 One admin-only interactive dashboard (no memorizing subcommands) covering:
-bot channels, disabled commands, activity log, moderation (autoroles, sticky roles,
+bot channels, disabled commands, activity log, moderation (sticky roles,
 warning escalation), mod log, welcome/leave, starboard, and music. Settings live in SQLite
 and survive the bot being kicked and re-invited.
 
@@ -150,8 +162,8 @@ bot to their own account and use part of it in servers that never added it, in D
 - Every image command (`/image`, `/filter`, `/animate`, `/memegen`, `/edit`) and the right-click menus
   (Edit Image, Quote Message, Datamosh, Set Image Source, Clear Image Source)
 - The fun commands that need no server: `/8ball`, `/roll`, `/coinflip`, `/trivia`, `/wiki`, `/weather`,
-  `/gif`, `/meme`, `/hug`, `/tictactoe`, `/simon` and the like, plus `/about` and `/feedback`
-- A person's own playlists (`/music playlist …`, apart from `play`)
+  `/gif`, `/meme`, `/hug`, `/tictactoe`, `/simon` and the like, plus `/about`, `/feedback`, `/help` and `/whatsnew`
+- A person's own playlists (`/playlist …`, apart from `play`)
 - **Only for people who share a server with the bot**: anyone else is told to join one first
 - Everything else answers "Server Only" there. The list of what is opened lives in `utils/user_app.py`
 - Away from the bot's servers it cannot look back through a channel for an image: attach one, or use
@@ -162,6 +174,8 @@ bot to their own account and use part of it in servers that never added it, in D
 | --- | --- |
 | `system` | Host/process CPU, RAM, disk, uptime, latency |
 | `servers list/info/channels/invite/leave` | Multi-server inspection and management |
+| `bans server/user/lift/list` | Ban a server or a person from the bot: it leaves their servers (and leaves again if re-added), keeps their data, and ignores them everywhere |
+| `safety debug <picture>` | Run the content filter's models on a picture or GIF and show each frame's score, the faces and guessed ages, and what would happen in each kind of channel (nothing is logged or kept) |
 | `commandlog [day]` | Download the raw command log for a date |
 | `commandstats [day]` | Usage summary: totals, statuses, top commands/users/servers |
 | `errors [day]` | Failed commands for a date, with exception types |
@@ -187,7 +201,8 @@ Every command execution (with options, status, and errors) is logged to a daily 
 - A Discord application with a bot token, **Message Content** and **Server Members**
   privileged intents enabled (Developer Portal → Bot → Privileged Gateway Intents)
 
-The face-detection model files are bundled in `assets/models/` — nothing to download.
+The face-detection model files are bundled in `assets/models/`. The content filter's two larger
+models are downloaded once after installing (next section).
 
 ### Install
 
@@ -198,7 +213,12 @@ python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 cp .env.example .env   # then edit it
 chmod 600 .env
+.venv/bin/python scripts/fetch_safety_models.py   # the content filter's models, into storage/models/
 ```
+
+Without those models the bot still runs, but pictures sent to image commands aren't checked
+(an error is logged at start). The content filter refuses sexual pictures outside age-restricted
+channels and anything that looks minors-related everywhere; see `utils/content_filter.py`.
 
 ### Configure `.env`
 
@@ -266,6 +286,7 @@ Everything lives under `storage/` (gitignored except the settings schema):
 | `settings/default.yml` | The default per-guild settings schema; guild rows are synced to it on read |
 | `logs/commands-YYYY-MM-DD.log` | Daily command usage logs (30-day retention) |
 | `backups/` | Rotated `settings.db` snapshots from `/owner backup` |
+| `models/` | The content filter's models, from `scripts/fetch_safety_models.py` |
 
 Treat `settings.db` as live production data. Prefer `/owner backup` and `/owner settings`
 over opening it with the sqlite3 CLI while the bot is running.

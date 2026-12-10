@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
+from cogs.verification import role_is_elevated
 from utils.checks import server_permissions
 from utils.website import site_link
 from utils.discord_links import fetch_message_from_link
@@ -23,6 +25,8 @@ from utils.reactionroles import (
     remove_mapping,
     remove_role_mappings,
 )
+
+LOGGER = logging.getLogger(__name__)
 
 MAX_BATCH_PAIRS = 10
 BUILDER_REACTION_TIMEOUT_SECONDS = 30.0
@@ -143,7 +147,7 @@ class ReactionRoleBuilderView(discord.ui.View):
             self._build_idle_items()
             await cancel_interaction.response.edit_message(
                 embed=self.cog.bot.embeds.info_embed(
-                    "Reaction Role Builder", "Cancelled that mapping. Press **Add Mapping** to try again, or **Done** to finish."
+                    "Reaction Role Builder", "Canceled that mapping. Press **Add Mapping** to try again, or **Done** to finish."
                 ),
                 view=self,
             )
@@ -157,6 +161,8 @@ class ReactionRoleBuilderView(discord.ui.View):
         )
 
 
+@app_commands.default_permissions(manage_roles=True)
+@app_commands.guild_only()
 class ReactionRoles(
     commands.GroupCog,
     group_name="reactionrole",
@@ -205,6 +211,10 @@ class ReactionRoles(
         if invoker.id != guild.owner_id and role >= invoker.top_role:
             return f"❌ `{emoji_text}` → {role.mention}: that role is above (or equal to) your highest role."
 
+        # Anyone who can see the message can react, so a moderation role would go to everyone.
+        if role_is_elevated(role):
+            return f"❌ `{emoji_text}` → {role.mention}: that role has moderation permissions, so it can't be handed out by a reaction."
+
         parsed_emoji = _parse_emoji(emoji_text)
         try:
             await message.add_reaction(parsed_emoji)
@@ -224,9 +234,9 @@ class ReactionRoles(
 
     @app_commands.command(name="create", description="Post a new reaction-role message and configure it step by step.")
     @app_commands.describe(
-        title="Embed title",
-        description="Embed description",
-        color="Optional hex color, e.g. #5865F2",
+        title="Embed title.",
+        description="Embed description.",
+        color="Hex color, like #5865F2 (optional).",
     )
     @server_permissions(manage_roles=True)
     @app_commands.checks.bot_has_permissions(manage_roles=True, add_reactions=True)
@@ -248,6 +258,14 @@ class ReactionRoles(
                 return
             parsed_color = discord.Color(color_value)
 
+        permissions_for = getattr(interaction.channel, "permissions_for", None)
+        if permissions_for is not None:  # a command can be run where its user can't post
+            own = permissions_for(interaction.user)
+            if not (own.view_channel and own.send_messages):
+                await self.bot.embeds.error_interaction(
+                    interaction, "Not Created", "You can only post a reaction-role message in a channel you can send messages in.", ephemeral=True)
+                return
+
         embed = self.bot.embeds.create(title=title, description=description, color=parsed_color)
         try:
             message = await interaction.channel.send(embed=embed)
@@ -268,7 +286,7 @@ class ReactionRoles(
         view.message = await interaction.original_response()
 
     @app_commands.command(name="add", description="Map an emoji reaction on a message to a role.")
-    @app_commands.describe(message_link="Link to the message", emoji="The emoji to react with", role="Role to grant")
+    @app_commands.describe(message_link="Link to the message.", emoji="The emoji to react with.", role="Role to grant.")
     @server_permissions(manage_roles=True)
     @app_commands.checks.bot_has_permissions(manage_roles=True, add_reactions=True)
     @app_commands.guild_only()
@@ -282,7 +300,7 @@ class ReactionRoles(
         await interaction.followup.send(embed=self.bot.embeds.info_embed("Reaction Role", result))
 
     @app_commands.command(name="batch", description="Add multiple emoji->role mappings to one message at once.")
-    @app_commands.describe(message_link="Link to the message", pairs="e.g. 👍=@Role1, 🎮=@Role2 (max 10, comma-separated)")
+    @app_commands.describe(message_link="Link to the message.", pairs="Pairs like 👍=@Role1, 🎮=@Role2, separated by commas (up to 10).")
     @server_permissions(manage_roles=True)
     @app_commands.checks.bot_has_permissions(manage_roles=True, add_reactions=True)
     @app_commands.guild_only()
@@ -315,7 +333,7 @@ class ReactionRoles(
         await interaction.followup.send(embed=self.bot.embeds.info_embed("Reaction Roles (Batch)", "\n".join(results)))
 
     @app_commands.command(name="remove", description="Remove one emoji->role mapping from a message.")
-    @app_commands.describe(message_link="Link to the message", emoji="The emoji to unmap")
+    @app_commands.describe(message_link="Link to the message.", emoji="The emoji to unmap.")
     @server_permissions(manage_roles=True)
     @app_commands.checks.bot_has_permissions(manage_roles=True)
     @app_commands.guild_only()
@@ -339,7 +357,7 @@ class ReactionRoles(
         await self.bot.embeds.success_interaction(interaction, "Mapping Removed", f"Removed the mapping for {parsed_emoji}.", ephemeral=True)
 
     @app_commands.command(name="clear", description="Remove every reaction-role mapping from a message.")
-    @app_commands.describe(message_link="Link to the message")
+    @app_commands.describe(message_link="Link to the message.")
     @server_permissions(manage_roles=True)
     @app_commands.checks.bot_has_permissions(manage_roles=True)
     @app_commands.guild_only()
@@ -363,7 +381,7 @@ class ReactionRoles(
         await self.bot.embeds.success_interaction(interaction, "Cleared", f"Removed {len(removed)} mapping(s) from that message.", ephemeral=True)
 
     @app_commands.command(name="list", description="List reaction-role mappings for this server, or one message.")
-    @app_commands.describe(message_link="Optional: limit to one message")
+    @app_commands.describe(message_link="Limit the list to one message (optional).")
     @server_permissions(manage_roles=True)
     @app_commands.guild_only()
     async def list_mappings(self, interaction: discord.Interaction, message_link: str | None = None) -> None:
@@ -406,6 +424,10 @@ class ReactionRoles(
             return
         role = guild.get_role(role_id)
         if role is None or role >= guild.me.top_role:
+            return
+        if role_is_elevated(role):  # gained moderation permissions after it was mapped
+            LOGGER.warning("Reaction role %s in guild %s has moderation permissions now; not giving it to %s",
+                           role.id, guild.id, payload.member.id)
             return
 
         try:

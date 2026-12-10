@@ -78,7 +78,7 @@ def test_playlist_lifecycle_through_the_bridge(storage):
 
     listing, view = asyncio.run(run())
     assert [(p["display_name"], p["status"], p["song_count"], p["mine"]) for p in listing["own"]] == [("Car_Mix", "private", 2, True)]
-    assert listing["limits"]["playlists"] == 5 and listing["liked"] == []
+    assert listing["limits"]["playlists"] == store.MAX_PLAYLISTS_PER_USER and listing["liked"] == []
     assert sorted(s["title"] for s in view["playlist"]["songs"]) == ["three", "two"]
     assert view["playlist"]["description"] == "For the car" and view["playlist"]["owner_name"] == "me#0"
 
@@ -271,8 +271,9 @@ def test_importing_a_playlist_link_fills_up_to_the_cap(storage):
             failed = await _act(client, ME, action="import", name="big", url="https://youtube.com/bad")
             assert failed.status == 409 and "public playlist" in (await failed.json())["error"]
             done = await (await _act(client, ME, action="import", name="big", url="https://youtube.com/playlist?list=x")).json()
-            assert done["detail"] == "Imported 45 songs" and done["playlist"]["song_count"] == 50
-            assert asked[-1] == ("https://youtube.com/playlist?list=x", 45)  # only asks for what fits
+            room = store.MAX_SONGS_PER_PLAYLIST - 5
+            assert done["detail"] == f"Imported {room} songs" and done["playlist"]["song_count"] == store.MAX_SONGS_PER_PLAYLIST
+            assert asked[-1] == ("https://youtube.com/playlist?list=x", room)  # only asks for what fits
             assert (await _act(client, ME, action="import", name="big", url="https://youtube.com/playlist?list=x")).status == 409  # full
 
     asyncio.run(run())
@@ -285,7 +286,7 @@ def test_saving_from_the_player_needs_only_membership(storage):
     track = lambda title: SimpleNamespace(title=title, to_storage_dict=lambda: _song(1) | {"title": title})  # noqa: E731
     state = SimpleNamespace(current=track("now"), queue=deque([track("next"), track("later")]))
     cog.bot.get_cog("Music").guild_states = {77: state}
-    guild = SimpleNamespace(id=77, get_member=lambda uid: object() if uid == ME else None)
+    guild = SimpleNamespace(id=77, get_member=lambda uid: object() if uid == ME else None, voice_client=None)  # not in voice: nothing hidden (F-236)
     cog.bot.get_guild = lambda gid: guild if gid == 77 else None
     store.create_playlist(storage, ME, "keep")
     store.create_playlist(storage, OTHER, "keep")
@@ -308,3 +309,20 @@ def test_saving_from_the_player_needs_only_membership(storage):
     assert [s["title"] for s in store.get_playlist(storage, ME, "keep")["songs"]] == ["now", "later"]
     assert [s["title"] for s in store.get_playlist(storage, ME, "tonight")["songs"]] == ["now", "next", "later"]
     assert store.get_playlist(storage, ME, "nothing") is None and store.get_playlist(storage, OTHER, "keep")["songs"] == []
+
+
+def test_a_stale_playlist_page_cannot_act_on_the_wrong_song(storage):
+    """Audit 5, UX-115: remove and move carry the title the page showed; if another song is there now, nothing changes."""
+    cog = _cog(storage)
+    store.create_playlist(storage, ME, "mix")
+    store.add_songs(storage, ME, "mix", [_song(1), _song(2), _song(3)])
+
+    async def run():
+        async with TestClient(TestServer(cog.build_app())) as client:
+            stale = await _act(client, ME, action="remove_song", name="mix", position="2", expect_title="Song 3")
+            assert stale.status == 409 and "Reload" in (await stale.json())["error"]
+            assert (await _act(client, ME, action="move_song", name="mix", position="2", to="1", expect_title="Song 1")).status == 409
+            assert (await _act(client, ME, action="remove_song", name="mix", position="2", expect_title="Song 2")).status == 200
+
+    asyncio.run(run())
+    assert [s["title"] for s in store.get_playlist(storage, ME, "mix")["songs"]] == ["Song 1", "Song 3"]

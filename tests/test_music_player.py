@@ -42,11 +42,14 @@ class FakeEmbeds:
         self.sent: list[str] = []
         self.errors: list[str] = []
         self.fail_send_with: Exception | None = None
+        self.send_attempts = 0
+        self.info_sent: list[str] = []
 
     def field(self, name: str, value: str, inline: bool = False):
         return (name, value, inline)
 
     async def send(self, target, *, title: str, **_):
+        self.send_attempts += 1
         if self.fail_send_with is not None:
             raise self.fail_send_with
         self.sent.append(title)
@@ -54,8 +57,13 @@ class FakeEmbeds:
     async def error(self, target, title: str, description: str, **_):
         self.errors.append(description)
 
+    async def warning(self, target, title: str, description: str, **_):
+        self.errors.append(description)
+
     async def info(self, target, title: str, description: str, **_):
-        pass
+        if self.fail_send_with is not None:
+            raise self.fail_send_with
+        self.info_sent.append(title)
 
 
 class FakeSource:
@@ -103,6 +111,7 @@ class Harness:
         channel = FakeChannel()
         bot = SimpleNamespace(
             loop=loop,
+            storage_path=None,  # no settings: every server's defaults
             embeds=self.embeds,
             get_guild=lambda gid: guild if gid == GUILD_ID else None,
             get_channel=lambda cid: channel if cid == CHANNEL_ID else None,
@@ -162,6 +171,42 @@ def test_announce_failure_does_not_kill_playback() -> None:
     # With it, both still play; only the announcement is lost.
     assert len(h2.voice.played) == 2 and h2.embeds.sent == []
     assert h2.state.playback_task is None
+
+
+def test_a_forbidden_announcement_stops_posting_to_that_channel_for_the_session() -> None:
+    def setup(h: Harness) -> None:
+        h.embeds.fail_send_with = _forbidden()
+
+    h = _run([0, 0, 0], [_track("a"), _track("b"), _track("c")], setup)
+    # Three tracks play, but only the first one tries to post: the channel is dropped after the 403.
+    assert len(h.voice.played) == 3 and h.embeds.send_attempts == 1
+    assert h.state.text_channel_id is None
+
+
+def test_an_idle_disconnect_survives_losing_access_to_the_text_channel(monkeypatch) -> None:
+    import cogs.music as music_module
+
+    monkeypatch.setattr(music_module, "IDLE_DISCONNECT_SECONDS", 0)
+
+    async def go() -> Harness:
+        h = Harness(asyncio.get_running_loop(), [])
+        h.embeds.fail_send_with = _forbidden()
+        disconnected = []
+
+        async def _disconnect(force: bool = False) -> None:
+            disconnected.append(force)
+
+        h.voice.is_playing = lambda: False
+        h.voice.is_paused = lambda: False
+        h.voice.disconnect = _disconnect
+        h.cog.reset_session_volume = lambda gid: None  # type: ignore[method-assign]
+        await Music.schedule_idle_disconnect(h.cog, GUILD_ID)
+        task = h.state.idle_disconnect_task
+        await asyncio.wait_for(task, timeout=2)
+        assert task.exception() is None and disconnected == [False]
+        return h
+
+    asyncio.run(go())
 
 
 def test_orphaned_player_is_stopped_and_track_retried() -> None:
@@ -340,3 +385,75 @@ def test_playlist_entries_become_songs_and_unsafe_links_are_dropped() -> None:
     assert flat_entry_to_song({"url": "https://evil.example/x", "title": "x"}) is None
     assert flat_entry_to_song({"url": "file:///etc/passwd"}) is None
     assert track_key("https://youtu.be/abc?t=3") == track_key("https://music.youtube.com/watch?v=abc") == "yt:abc"
+
+
+def _voice_channel(*, view=True, connect=True, move=False, limit=0, members=0):
+    permissions = SimpleNamespace(view_channel=view, connect=connect, move_members=move)
+    return SimpleNamespace(
+        mention="#General", user_limit=limit, members=[object()] * members, permissions_for=lambda _me: permissions
+    )
+
+
+def test_join_is_refused_with_a_reason_when_the_bot_lacks_permission_or_the_channel_is_full() -> None:
+    guild = SimpleNamespace(me=object())
+    Music.check_can_join(guild, _voice_channel())
+    Music.check_can_join(guild, _voice_channel(limit=2, members=1))
+    Music.check_can_join(guild, _voice_channel(limit=2, members=2, move=True))
+    with pytest.raises(RuntimeError, match="I need Connect there"):
+        Music.check_can_join(guild, _voice_channel(connect=False))
+    with pytest.raises(RuntimeError, match="View Channel and Connect"):
+        Music.check_can_join(guild, _voice_channel(view=False, connect=False))
+    with pytest.raises(RuntimeError, match="is full"):
+        Music.check_can_join(guild, _voice_channel(limit=2, members=2))
+
+
+def test_a_join_that_times_out_clears_the_unfinished_connection(monkeypatch) -> None:
+    import cogs.music as music_module
+
+    monkeypatch.setattr(music_module, "VOICE_CONNECT_TIMEOUT_SECONDS", 0.01)
+    cleared = []
+
+    async def disconnect(force=False):
+        cleared.append(force)
+        guild.voice_client = None
+
+    async def connect(self_deaf=False):
+        guild.voice_client = SimpleNamespace(disconnect=disconnect)
+        await asyncio.get_running_loop().create_future()  # Discord never answers
+
+    guild = SimpleNamespace(id=GUILD_ID, me=object(), voice_client=None)
+    channel = _voice_channel()
+    channel.connect = connect
+
+    async def scenario():
+        cog = Music.__new__(Music)
+        cog._connect_locks = {}
+        cog._get_connect_lock = lambda _gid: asyncio.Lock()
+        cog.get_state = lambda _gid: SimpleNamespace(text_channel_id=None)
+        cog.reset_session_volume = lambda _gid: None
+        with pytest.raises(RuntimeError, match="Timed out"):
+            await cog.connect_to_channel(guild, channel)
+
+    asyncio.run(scenario())
+    assert cleared == [True] and guild.voice_client is None
+
+
+def test_a_stored_track_that_turns_out_live_is_skipped_where_livestreams_are_off(storage) -> None:
+    from utils.settings import update_guild_settings
+
+    update_guild_settings(storage, GUILD_ID, {"music_allow_live": False})
+
+    def setup(h: Harness) -> None:
+        h.cog.bot.storage_path = storage
+        original = h.cog.create_source
+
+        async def create_source(track, volume, *, start_at=0.0):
+            track.is_live = True  # what refresh_stream_url learns from yt-dlp for a saved playlist entry
+            return await original(track, volume, start_at=start_at)
+
+        h.cog.create_source = create_source  # type: ignore[method-assign]
+
+    stored = _track("radio")
+    stored.stream_url = None  # a stored track: no link and no is_live until it is fetched
+    h = _run([0], [stored], setup)
+    assert h.voice.played == [] and "livestream" in h.state.notice[1]

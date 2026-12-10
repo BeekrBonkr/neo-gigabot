@@ -47,10 +47,10 @@ def test_the_opened_commands_are_the_agreed_ones(tmp_path):
         return opened, slash, {name for name in menus if user_app.works_as_user_app(name, menu=True)}
 
     opened, slash, menus = loaded_tree(tmp_path, body)
-    assert len(opened) == 95 + 20 + 13 and menus == {"Edit Image", "Quote Message", "Datamosh", "Set Image Source", "Clear Image Source"}
-    assert {"filter invert", "image effects deepfry", "memegen drake", "trivia", "hug", "music playlist create", "music playlist liked"} <= opened
-    closed = {"image text quote", "image misc clearimagesource", "music play", "music playlist play", "music savenow", "insult", "kiss", "kill",
-              "reddit", "cursed", "help", "whatsnew", "server", "snipe", "userinfo", "kick", "settings", "owner restart", "tag"}
+    assert len(opened) == 95 + 22 + 13 and menus == {"Edit Image", "Quote Message", "Datamosh", "Set Image Source", "Clear Image Source"}
+    assert {"filter invert", "image effects deepfry", "memegen drake", "trivia", "hug", "playlist create", "playlist liked", "help", "whatsnew"} <= opened
+    closed = {"image text quote", "image misc clearimagesource", "music play", "playlist play", "music savenow", "insult", "kiss", "kill",
+              "reddit", "cursed", "server", "snipe", "userinfo", "kick", "settings", "owner restart", "tag"}
     assert closed <= slash and not closed & opened
 
 
@@ -62,11 +62,12 @@ def test_marking_opens_whole_top_level_commands_and_nothing_else(tmp_path):
         return {name: (entry.get("integration_types"), entry.get("contexts")) for name, entry in payload.items()}
 
     marked = loaded_tree(tmp_path, body)
-    for name in ("image", "filter", "edit", "animate", "memegen", "music", "ping", "about", "Edit Image", "Quote Message", "Set Image Source"):
+    for name in ("image", "filter", "edit", "animate", "memegen", "playlist", "ping", "about", "help", "whatsnew", "Edit Image", "Quote Message", "Set Image Source"):
         assert marked[name] == ([0, 1], [0, 1, 2]), name
-    for name in ("kick", "owner", "help", "reddit", "insult", "settings", "tag"):
+    for name in ("kick", "owner", "music", "reddit", "insult", "settings", "tag"):
         assert marked[name][0] is None and 2 not in (marked[name][1] or []), name  # server installs only, as before
-    assert sum(1 for installs, _ in marked.values() if installs) == 20 + 5 + 1 + 5
+    assert sum(1 for installs, _ in marked.values() if installs) == 22 + 7 + 5
+    assert marked["music"][1] == [0]  # /music is server-only: not even listed in DMs
 
 
 class Refusals:
@@ -81,7 +82,7 @@ def make_bot(storage=None):
     home = types.SimpleNamespace(id=HOME, chunked=True, get_member=lambda user_id: object() if user_id == MEMBER else None)
     return types.SimpleNamespace(
         guilds=[home], embeds=Refusals(), storage_path=storage, application_id=77, config=None,
-        user=types.SimpleNamespace(name="Neo-GigaBot"),
+        user=types.SimpleNamespace(name="Neo-GigaBot"), get_cog=lambda name: None,
     )
 
 
@@ -123,17 +124,28 @@ def test_gate():
     for where in ({"guild_id": FOREIGN}, {"private": True}, {}):
         assert allowed(STRANGER, "filter invert", **where) == (False, ["Join A Server First"])
         assert allowed(MEMBER, "filter invert", **where) == (True, [])
-        assert allowed(MEMBER, "music playlist view", **where) == (True, [])
+        assert allowed(MEMBER, "playlist view", **where) == (True, [])
         assert allowed(MEMBER, "Edit Image", menu=True, **where) == (True, [])
     # and outside the bot's own DMs, only the commands opened for it
-    for name in ("music play", "music playlist play", "image text quote", "insult", "help", "owner restart"):
+    for name in ("music play", "playlist play", "image text quote", "insult", "owner restart"):
         assert allowed(MEMBER, name, guild_id=FOREIGN) == (False, ["Server Only"]), name
         assert allowed(MEMBER, name, private=True) == (False, ["Server Only"]), name
-        assert allowed(MEMBER, name) == (True, []), name  # the bot's DMs work as they always have
+    # the bot's DMs work as they always have, apart from what needs a server
+    for name in ("image text quote", "insult", "owner restart", "playlist view", "help"):
+        assert allowed(MEMBER, name) == (True, []), name
+    for name in ("music play", "music queue", "playlist play"):
+        assert allowed(MEMBER, name) == (False, ["Server Only"]), name
 
     bot = make_bot()
     asyncio.run(user_app.gate(bot, interaction(STRANGER, guild_id=FOREIGN), command("ping")))
     assert "discord.com/oauth2/authorize?client_id=77" in bot.embeds.sent[0][1] and "Neo-GigaBot" in bot.embeds.sent[0][1]
+
+
+def test_a_subcommand_marked_guild_only_is_refused_in_the_bots_dms():
+    group = app_commands.Group(name="things", description="d")
+    marked = types.SimpleNamespace(qualified_name="things stuff", guild_only=True, parent=group)
+    unmarked = types.SimpleNamespace(qualified_name="things other", guild_only=False, parent=group)
+    assert user_app.needs_server(marked) and not user_app.needs_server(unmarked)
 
 
 def test_a_member_list_that_is_not_loaded_is_asked_about():

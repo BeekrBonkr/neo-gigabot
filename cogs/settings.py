@@ -7,7 +7,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from utils.modules import enabled_in
+from utils import bans
+from utils.modules import MODULES, enabled_in
 from utils.numbers import is_digits
 from utils.durations import parse_duration
 from utils.website import site_link
@@ -26,11 +27,32 @@ CATEGORIES: list[tuple[str, str, str, str]] = [
     ("general", "General", "⚙️", "Where the bot listens, who it listens to, and how it looks."),
     ("commands", "Commands", "🧩", "Disable commands you don't want on this server."),
     ("logging", "Activity Log", "📝", "Post message, member, and server changes to a log channel."),
-    ("moderation", "Moderation", "🛡️", "Autoroles, sticky roles, and automatic warning escalation."),
+    ("moderation", "Moderation", "🛡️", "Sticky roles and automatic warning escalation."),
     ("modlog", "Mod Log", "📋", "Where moderation actions get posted, which ones, and member DMs."),
     ("welcome", "Welcome", "👋", "Greet new members and announce departures."),
     ("starboard", "Starboard", "🌟", "Repost popular messages that collect enough star reactions."),
-    ("music", "Music", "🎵", "DJ restrictions, playback defaults, and queue limits."),
+    ("music", "Music", "🎵", "DJ mode, default volume, autoplay, and queue limits."),
+    ("modules", "More Modules", "🧭", "Every other module: whether it is on, and where to set it up."),
+]
+
+# The modules the pages above don't cover: (module, emoji, how to set it up in
+# Discord or None when only the website can, website path under /app/<guild>).
+MORE_MODULES: list[tuple[str, str, str | None, str]] = [
+    ("automod", "🛡️", None, "/settings/automod"),
+    ("antiraid", "🚨", "`/lockdown` starts or ends a lockdown by hand; the automatic limits are on the website.", "/settings/antiraid"),
+    ("verification", "✅", "`/verification role`, then `/verification post`.", "/settings/verification"),
+    ("honeypot", "🍯", "`/honeypot create` or `/honeypot set`.", "/settings/honeypot"),
+    ("appeals", "📨", None, "/settings/appeals"),
+    ("suggestions", "💡", "`/suggestion channel`.", "/settings/suggestions"),
+    ("tempvoice", "🔊", None, "/settings/tempvoice"),
+    ("tags", "🏷️", "`/tags set`, `/tags list`.", "/tags"),
+    ("stickies", "📌", "`/sticky add`, `/sticky list`.", "/stickies"),
+    ("rolemenus", "🎭", "`/rolemenu create`.", "/rolemenus"),
+    ("reactionroles", "😀", "`/reactionrole create`.", "/reactions"),
+    ("schedules", "⏰", "Moved to Automations: use the **When the schedule fires** event.", "/automations"),
+    ("snipe", "👀", "`/snipe`. Nothing to set up.", "/settings/snipe"),
+    ("forms", "📝", "Built on the website; members fill them in with `/form`.", "/forms"),
+    ("automations", "⚙️", "Built on the website; `/automation new` makes one from a template, `/automation list` shows them.", "/automations"),
 ]
 
 # A join event only earns a greeting in a known guild when the bot joined this
@@ -131,6 +153,26 @@ def _format_commands(names: list) -> str:
     return ", ".join(f"`{name}`" for name in names)
 
 
+GREETING_PLACEHOLDERS = "Placeholders: {mention} {user} {name} {server} {count}"  # what cogs/welcome.py _substitute fills in
+
+
+class TryAgainView(discord.ui.View):
+    """Sent with a settings modal's validation error: a modal closes when it is
+    submitted, so this reopens it with what was typed still in it."""
+
+    def __init__(self, reopen: Callable[[], discord.ui.Modal]) -> None:
+        super().__init__(timeout=300.0)
+        self.reopen = reopen
+
+    @discord.ui.button(label="Try Again", emoji="✏️", style=discord.ButtonStyle.primary)
+    async def try_again(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
+        await interaction.response.send_modal(self.reopen())
+
+
+async def refuse_input(interaction: discord.Interaction, error: str, reopen: Callable[[], discord.ui.Modal]) -> None:
+    await interaction.response.send_message(error, view=TryAgainView(reopen), ephemeral=True)
+
+
 class SingleFieldModal(discord.ui.Modal):
     """Generic "edit one text field, save it under one settings key" modal.
     Covers join / leave message / DJ role name / default volume -
@@ -150,21 +192,29 @@ class SingleFieldModal(discord.ui.Modal):
         validator: Callable[[str], str | None] | None = None,
         transform: Callable[[str], Any] | None = None,
         required: bool = True,
+        description: str | None = None,
     ) -> None:
         super().__init__(title=title)
         self.parent_view = parent_view
         self.key = key
         self.validator = validator
         self.transform = transform
-        self.field = discord.ui.TextInput(label=label, default=default, max_length=max_length, style=style, required=required)
-        self.add_item(self.field)
+        self._options = dict(title=title, label=label, key=key, max_length=max_length, style=style, validator=validator,
+                             transform=transform, required=required, description=description)
+        if description:
+            self.field = discord.ui.TextInput(default=default, max_length=max_length, style=style, required=required)
+            self.add_item(discord.ui.Label(text=label, description=description, component=self.field))
+        else:
+            self.field = discord.ui.TextInput(label=label, default=default, max_length=max_length, style=style, required=required)
+            self.add_item(self.field)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
         value = self.field.value.strip()
         if self.validator:
             error = self.validator(value)
             if error:
-                await interaction.response.send_message(error, ephemeral=True)
+                typed = self.field.value
+                await refuse_input(interaction, error, lambda: SingleFieldModal(self.parent_view, default=typed, **self._options))
                 return
 
         final_value = self.transform(value) if self.transform else value
@@ -173,7 +223,7 @@ class SingleFieldModal(discord.ui.Modal):
 
 
 class WarnEscalationModal(discord.ui.Modal, title="Warning Escalation"):
-    def __init__(self, parent_view: "SettingsDashboardView", threshold: int, mute_duration: str, window_days: int) -> None:
+    def __init__(self, parent_view: "SettingsDashboardView", threshold: int | str, mute_duration: str, window_days: int | str) -> None:
         super().__init__()
         self.parent_view = parent_view
         self.threshold_input = discord.ui.TextInput(
@@ -183,26 +233,29 @@ class WarnEscalationModal(discord.ui.Modal, title="Warning Escalation"):
             label="Auto-mute duration (e.g. 1h, 1d12h)", default=mute_duration, max_length=20, required=True
         )
         self.window_input = discord.ui.TextInput(
-            label="Only count warnings from last N days (0=all)", default=str(window_days), max_length=4, required=True
+            label="Count warnings from the last N days (0 = all)", default=str(window_days), max_length=4, required=True
         )
         self.add_item(self.threshold_input)
         self.add_item(self.duration_input)
         self.add_item(self.window_input)
 
+    def _typed_again(self) -> "WarnEscalationModal":
+        return WarnEscalationModal(self.parent_view, self.threshold_input.value, self.duration_input.value, self.window_input.value)
+
     async def on_submit(self, interaction: discord.Interaction) -> None:
         threshold_text = self.threshold_input.value.strip()
         if not is_digits(threshold_text):
-            await interaction.response.send_message("Threshold must be a whole number (0 or more).", ephemeral=True)
+            await refuse_input(interaction, "Threshold must be a whole number (0 or more).", self._typed_again)
             return
 
         duration_text = self.duration_input.value.strip()
         if parse_duration(duration_text) is None:
-            await interaction.response.send_message("Use something like `10m`, `2h`, `1d`, or `1d12h`.", ephemeral=True)
+            await refuse_input(interaction, "Use something like `10m`, `2h`, `1d`, or `1d12h`.", self._typed_again)
             return
 
         window_text = self.window_input.value.strip()
         if not is_digits(window_text):
-            await interaction.response.send_message("The warning window must be a whole number of days (0 or more).", ephemeral=True)
+            await refuse_input(interaction, "The warning window must be a whole number of days (0 or more).", self._typed_again)
             return
 
         update_guild_settings(
@@ -218,7 +271,7 @@ class WarnEscalationModal(discord.ui.Modal, title="Warning Escalation"):
 
 
 class StarboardThresholdModal(discord.ui.Modal, title="Starboard Threshold"):
-    def __init__(self, parent_view: "SettingsDashboardView", threshold: int) -> None:
+    def __init__(self, parent_view: "SettingsDashboardView", threshold: int | str) -> None:
         super().__init__()
         self.parent_view = parent_view
         self.threshold_input = discord.ui.TextInput(
@@ -229,7 +282,8 @@ class StarboardThresholdModal(discord.ui.Modal, title="Starboard Threshold"):
     async def on_submit(self, interaction: discord.Interaction) -> None:
         text = self.threshold_input.value.strip()
         if not is_digits(text) or int(text) < 1:
-            await interaction.response.send_message("The threshold must be a whole number of 1 or more.", ephemeral=True)
+            typed = self.threshold_input.value
+            await refuse_input(interaction, "The threshold must be a whole number of 1 or more.", lambda: StarboardThresholdModal(self.parent_view, typed))
             return
 
         update_guild_settings(self.parent_view.bot.storage_path, self.parent_view.guild_id, {"starboard_threshold": int(text)})
@@ -251,6 +305,7 @@ class SettingsDashboardView(discord.ui.View):
         self.command_page = 0
         self.message: discord.InteractionMessage | None = None
         self._confirming_reset = False
+        self._notice: str | None = None  # a one-time line at the top of the next embed
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.author_id:
@@ -273,8 +328,17 @@ class SettingsDashboardView(discord.ui.View):
         embed = self._build_embed(settings)
         if interaction.response.is_done():
             await interaction.edit_original_response(embed=embed, view=self)
-        else:
-            await interaction.response.edit_message(embed=embed, view=self)
+            return
+        clicked = getattr(interaction, "message", None)
+        if self.message is not None and clicked is not None and clicked.id != self.message.id:
+            # A "Try Again" modal: it belongs to the error message, so update the panel itself and close the error.
+            try:
+                await self.message.edit(embed=embed, view=self)
+            except discord.HTTPException:
+                pass
+            await interaction.response.edit_message(content="✅ Saved.", embed=None, view=None)
+            return
+        await interaction.response.edit_message(embed=embed, view=self)
 
     # ---------- item construction ----------
 
@@ -301,6 +365,7 @@ class SettingsDashboardView(discord.ui.View):
             "welcome": self._build_welcome_items,
             "starboard": self._build_starboard_items,
             "music": self._build_music_items,
+            "modules": self._build_modules_items,
         }
         builders[self.category](settings)
 
@@ -337,7 +402,7 @@ class SettingsDashboardView(discord.ui.View):
 
         listen_enabled = bool(settings.get("listen_to_bots"))
         listen_btn = discord.ui.Button(
-            label=f"Listen To Bots: {'On' if listen_enabled else 'Off'}",
+            label=f"Respond To Other Bots: {'On' if listen_enabled else 'Off'}",
             emoji="🤖",
             style=discord.ButtonStyle.success if listen_enabled else discord.ButtonStyle.secondary,
         )
@@ -479,40 +544,6 @@ class SettingsDashboardView(discord.ui.View):
         self.add_item(ignored_users_select)
 
     def _build_moderation_items(self, settings: dict) -> None:
-        autorole_ids = [int(r) for r in (settings.get("autoroles") or [])]
-        autorole_select = discord.ui.RoleSelect(
-            placeholder="Autoroles (given to new members on join)",
-            min_values=0,
-            max_values=25,
-            default_values=[discord.Object(id=rid) for rid in autorole_ids],
-        )
-
-        async def _on_autoroles(interaction: discord.Interaction) -> None:
-            # the rules /autorole add applies: nothing at or above the admin's own rank or the bot's,
-            # nothing managed, and nothing that carries moderation permissions
-            guild, user = interaction.guild, interaction.user
-            elevated = discord.Permissions.elevated().value
-            allowed = [
-                r for r in autorole_select.values
-                if not r.is_default() and not r.managed and not (r.permissions.value & elevated)
-                and r < guild.me.top_role and (guild.owner_id == user.id or r < user.top_role)
-            ]
-            update_guild_settings(self.bot.storage_path, self.guild_id, {"autoroles": [r.id for r in allowed]})
-            await self.refresh(interaction)
-            refused = len(autorole_select.values) - len(allowed)
-            if refused:
-                await interaction.followup.send(
-                    embed=self.bot.embeds.warning_embed(
-                        "Some Roles Were Left Out",
-                        f"{refused} role(s) can't be autoroles: they are at or above your highest role or mine, "
-                        "are managed by an integration, or carry moderation permissions.",
-                    ),
-                    ephemeral=True,
-                )
-
-        autorole_select.callback = _on_autoroles
-        self.add_item(autorole_select)
-
         warn_action = settings.get("warn_action", "none")
         action_select = discord.ui.Select(
             placeholder="Action when a member hits the warning threshold",
@@ -540,8 +571,9 @@ class SettingsDashboardView(discord.ui.View):
         sticky_btn.callback = self._on_toggle_sticky_roles
         self.add_item(sticky_btn)
 
+        threshold = int(settings.get("warn_threshold", 0) or 0)
         warn_settings_btn = discord.ui.Button(
-            label=f"Warn Threshold/Duration ({settings.get('warn_threshold', 0)} / {settings.get('warn_mute_duration', '1h')})",
+            label=f"Warning Escalation ({f'After {threshold} Warnings' if threshold else 'Off'})",
             emoji="⚖️",
             style=discord.ButtonStyle.secondary,
         )
@@ -714,6 +746,15 @@ class SettingsDashboardView(discord.ui.View):
         nsfw_btn.callback = self._on_toggle_starboard_nsfw
         self.add_item(nsfw_btn)
 
+        include_private = bool(settings.get("starboard_include_private", False))
+        private_btn = discord.ui.Button(
+            label=f"Private Channels: {'Included' if include_private else 'Ignored'}",
+            emoji="🔒",
+            style=discord.ButtonStyle.success if include_private else discord.ButtonStyle.secondary,
+        )
+        private_btn.callback = self._on_toggle_starboard_private
+        self.add_item(private_btn)
+
     def _build_music_items(self, settings: dict) -> None:
         dj_enabled = bool(settings.get("music_dj_enabled"))
         dj_btn = discord.ui.Button(
@@ -773,6 +814,47 @@ class SettingsDashboardView(discord.ui.View):
         length_btn.callback = self._on_edit_max_track_minutes
         self.add_item(length_btn)
 
+        autoplay = bool(settings.get("music_autoplay"))
+        autoplay_btn = discord.ui.Button(
+            label=f"Autoplay: {'On' if autoplay else 'Off'}",
+            emoji="🔁",
+            style=discord.ButtonStyle.success if autoplay else discord.ButtonStyle.secondary,
+        )
+        autoplay_btn.callback = self._on_toggle_autoplay
+        self.add_item(autoplay_btn)
+
+        live = bool(settings.get("music_allow_live", True))
+        live_btn = discord.ui.Button(
+            label=f"Livestreams: {'Allowed' if live else 'Off'}",
+            emoji="📡",
+            style=discord.ButtonStyle.success if live else discord.ButtonStyle.secondary,
+        )
+        live_btn.callback = self._on_toggle_live
+        self.add_item(live_btn)
+
+    def _build_modules_items(self, settings: dict) -> None:
+        switches = discord.ui.Select(
+            placeholder="Modules that are on (deselect to turn one off)",
+            min_values=0,
+            max_values=len(MORE_MODULES),
+            options=[
+                discord.SelectOption(label=MODULES[module][1], value=module, emoji=emoji, default=enabled_in(settings, module))
+                for module, emoji, _discord, _path in MORE_MODULES
+            ],
+        )
+
+        async def _on_switches(interaction: discord.Interaction) -> None:
+            chosen = set(switches.values)
+            update_guild_settings(
+                self.bot.storage_path,
+                self.guild_id,
+                {MODULES[module][0]: module in chosen for module, *_ in MORE_MODULES},
+            )
+            await self.refresh(interaction)
+
+        switches.callback = _on_switches
+        self.add_item(switches)
+
     # ---------- button/modal callbacks ----------
 
     async def _on_toggle_listen_to_bots(self, interaction: discord.Interaction) -> None:
@@ -786,7 +868,7 @@ class SettingsDashboardView(discord.ui.View):
         self._rebuild_items(settings)
         embed = self.bot.embeds.warning_embed(
             "Reset To Defaults?",
-            "This will erase every setting for this server (logging, welcome, autoroles, moderation - everything) "
+            "This will erase every setting for this server (logging, welcome, moderation - everything) "
             "and restore the defaults. This cannot be undone.",
         )
         await interaction.response.edit_message(embed=embed, view=self)
@@ -795,6 +877,7 @@ class SettingsDashboardView(discord.ui.View):
         self._confirming_reset = False
         self.category = "general"
         create_guild_settings(self.bot.storage_path, self.guild_id)
+        self._notice = "✅ All settings were reset to their defaults."
         await self.refresh(interaction)
 
     async def _on_cancel_reset(self, interaction: discord.Interaction) -> None:
@@ -829,7 +912,8 @@ class SettingsDashboardView(discord.ui.View):
             SingleFieldModal(
                 self,
                 title="Edit Join Message",
-                label="Placeholders: {mention} {user} {server}",
+                label="Join message",
+                description=GREETING_PLACEHOLDERS,
                 key="join_message",
                 default=str(settings.get("join_message", "")),
                 max_length=500,
@@ -843,7 +927,8 @@ class SettingsDashboardView(discord.ui.View):
             SingleFieldModal(
                 self,
                 title="Edit Leave Message",
-                label="Placeholders: {mention} {user} {server}",
+                label="Leave message",
+                description=GREETING_PLACEHOLDERS,
                 key="leave_message",
                 default=str(settings.get("leave_message", "")),
                 max_length=500,
@@ -854,6 +939,16 @@ class SettingsDashboardView(discord.ui.View):
     async def _on_toggle_dj_mode(self, interaction: discord.Interaction) -> None:
         settings = get_guild_settings(self.bot.storage_path, self.guild_id)
         update_guild_settings(self.bot.storage_path, self.guild_id, {"music_dj_enabled": not settings.get("music_dj_enabled", False)})
+        await self.refresh(interaction)
+
+    async def _on_toggle_live(self, interaction: discord.Interaction) -> None:
+        settings = get_guild_settings(self.bot.storage_path, self.guild_id)
+        update_guild_settings(self.bot.storage_path, self.guild_id, {"music_allow_live": not settings.get("music_allow_live", True)})
+        await self.refresh(interaction)
+
+    async def _on_toggle_autoplay(self, interaction: discord.Interaction) -> None:
+        settings = get_guild_settings(self.bot.storage_path, self.guild_id)
+        update_guild_settings(self.bot.storage_path, self.guild_id, {"music_autoplay": not settings.get("music_autoplay", False)})
         await self.refresh(interaction)
 
     async def _on_edit_dj_role_name(self, interaction: discord.Interaction) -> None:
@@ -933,6 +1028,13 @@ class SettingsDashboardView(discord.ui.View):
         settings = get_guild_settings(self.bot.storage_path, self.guild_id)
         update_guild_settings(
             self.bot.storage_path, self.guild_id, {"starboard_ignore_nsfw": not settings.get("starboard_ignore_nsfw", False)}
+        )
+        await self.refresh(interaction)
+
+    async def _on_toggle_starboard_private(self, interaction: discord.Interaction) -> None:
+        settings = get_guild_settings(self.bot.storage_path, self.guild_id)
+        update_guild_settings(
+            self.bot.storage_path, self.guild_id, {"starboard_include_private": not settings.get("starboard_include_private", False)}
         )
         await self.refresh(interaction)
 
@@ -1029,7 +1131,7 @@ class SettingsDashboardView(discord.ui.View):
     @staticmethod
     def _on_off(enabled: bool, detail: str | None = None) -> str:
         if enabled:
-            return f"🟢 On — {detail}" if detail else "🟢 On"
+            return f"🟢 On: {detail}" if detail else "🟢 On"
         return "⚫ Off"
 
     def _module_state(self, settings: dict, module: str, configured: bool, detail: str | None = None) -> str:
@@ -1049,15 +1151,18 @@ class SettingsDashboardView(discord.ui.View):
         label, emoji, blurb = next(
             (label, emoji, blurb) for value, label, emoji, blurb in CATEGORIES if value == self.category
         )
-        embed = self.bot.embeds.create(title=f"{emoji} Server Settings — {label}", color=self.bot.embeds.default_color)
+        embed = self.bot.embeds.create(title=f"{emoji} Server Settings: {label}", color=self.bot.embeds.default_color)
         embed.description = blurb
+        if self._notice:
+            embed.description = f"{self._notice}\n\n{blurb}"
+            self._notice = None
         website = site_link(self.bot, "website", f"/app/{self.guild_id}/settings")
-        if website:
+        if website and self.category != "modules":
             embed.description += f"\n🌐 Prefer a browser? Every setting here is also on the {website}, with previews and a change history."
         embed.set_footer(text="Changes save instantly • Only you can see this panel")
 
         if self.category == "general":
-            embed.add_field(name="Listen To Bots", value=self._on_off(bool(settings.get("listen_to_bots"))), inline=True)
+            embed.add_field(name="Respond To Other Bots", value=self._on_off(bool(settings.get("listen_to_bots"))), inline=True)
             embed_color = str(settings.get("embed_color") or "")
             embed.add_field(name="Embed Color", value=f"`{embed_color.upper()}`" if embed_color else "Default", inline=True)
             bot_channels = settings.get("bot_channels") or []
@@ -1073,6 +1178,12 @@ class SettingsDashboardView(discord.ui.View):
                 blocked.pop()
                 value = _format_commands(blocked) + " …"
             embed.add_field(name=f"Disabled Commands ({len(settings.get('blocked_commands') or [])})", value=value, inline=False)
+            embed.add_field(
+                name="Who Can Use A Command",
+                value="Disabling a command here turns it off for everyone. To choose which roles, members or channels may use one, "
+                      f"open **Server Settings > Integrations > {self.bot.user.name if self.bot.user else 'this bot'}** in Discord.",
+                inline=False,
+            )
         elif self.category == "logging":
             logging_enabled = bool(settings.get("logging_enabled")) and bool(settings.get("logging_channel_id"))
             detail = f"<#{int(settings['logging_channel_id'])}>" if logging_enabled else None
@@ -1081,7 +1192,7 @@ class SettingsDashboardView(discord.ui.View):
             embed.add_field(name="Ignored Users", value=_format_users(settings.get("ignored_users") or []), inline=True)
         elif self.category == "moderation":
             embed.add_field(name="Sticky Roles", value=self._on_off(bool(settings.get("sticky_roles"))), inline=True)
-            embed.add_field(name="Autoroles", value=_format_roles(settings.get("autoroles") or []), inline=False)
+            embed.add_field(name="Auto Roles", value="Moved to Automations: `/automation list`, or `/automation new` with \"Give new members a role\".", inline=False)
             threshold = int(settings.get("warn_threshold", 0) or 0)
             if threshold > 0:
                 escalation = f"After **{threshold}** warning(s): **{settings.get('warn_action', 'none')}**" + (
@@ -1090,7 +1201,7 @@ class SettingsDashboardView(discord.ui.View):
                 if int(settings.get("warn_window_days", 0) or 0) > 0:
                     escalation += f"\nOnly counting warnings from the last **{settings.get('warn_window_days')}** day(s)"
             else:
-                escalation = "⚫ Off — no automatic action on warnings"
+                escalation = "⚫ Off: no automatic action on warnings"
             embed.add_field(name="Warning Escalation", value=escalation, inline=False)
         elif self.category == "modlog":
             mod_log_enabled = bool(settings.get("mod_log_enabled")) and bool(settings.get("mod_log_channel_id"))
@@ -1149,6 +1260,11 @@ class SettingsDashboardView(discord.ui.View):
                 value="Ignored" if settings.get("starboard_ignore_nsfw", False) else "Included",
                 inline=True,
             )
+            embed.add_field(
+                name="Private Channels",
+                value="Included" if settings.get("starboard_include_private", False) else "Ignored",
+                inline=True,
+            )
         elif self.category == "music":
             embed.add_field(name="DJ Mode", value=self._on_off(bool(settings.get("music_dj_enabled"))), inline=True)
             embed.add_field(name="DJ Role Name", value=f"`{settings.get('music_dj_role_name', 'dj')}`", inline=True)
@@ -1161,8 +1277,29 @@ class SettingsDashboardView(discord.ui.View):
             embed.add_field(
                 name="Max Track Length", value=f"{max_minutes} minute(s)" if max_minutes else "Default (3h)", inline=True
             )
+            embed.add_field(
+                name="Autoplay",
+                value="On: similar tracks keep playing when the queue runs out" if settings.get("music_autoplay") else "Off",
+                inline=True,
+            )
+            embed.add_field(
+                name="Livestreams",
+                value="Allowed: they play until someone skips them" if settings.get("music_allow_live", True) else "Not allowed",
+                inline=True,
+            )
+        elif self.category == "modules":
+            embed.description += "\n" + "\n".join(self._module_line(settings, *entry) for entry in MORE_MODULES)
 
         return embed
+
+    def _module_line(self, settings: dict, module: str, emoji: str, in_discord: str | None, path: str) -> str:
+        state = "🟢 On" if enabled_in(settings, module) else "⚫ Off"
+        website = site_link(self.bot, "website", f"/app/{self.guild_id}{path}")
+        if in_discord:
+            where = in_discord + (f" More on the {website}." if website else "")
+        else:
+            where = f"Set up on the {website}." if website else "Set up on the website."
+        return f"{emoji} **{MODULES[module][1]}**: {state}. {where}"
 
 
 class Settings(commands.Cog):
@@ -1178,6 +1315,8 @@ class Settings(commands.Cog):
         # seed defaults for guilds we've truly never stored. A known guild is
         # greeted again only if the bot really just joined, which rules out a
         # join event replayed after an outage.
+        if bans.server_ban(self.bot.storage_path, guild.id, getattr(guild, "owner_id", None)):
+            return  # banned: the Bans cog leaves at once, with no greeting first
         if guild_settings_exists(self.bot.storage_path, guild.id):
             if not self._just_joined(guild):
                 return
@@ -1214,11 +1353,12 @@ class Settings(commands.Cog):
         thanks = f"Thanks for adding me to **{guild.name}**!" if dm else "Thanks for adding me!"
         start = site_link(self.bot, "getting started page", f"/app/{guild.id}/start")
         if not start:
-            return f"{thanks} Admins can set everything up with `/settings`, and `/help` lists what I can do."
+            return f"{thanks} Admins can set up the basics with `/settings`, and `/help` lists what I can do."
         website = site_link(self.bot, "website", f"/app/{guild.id}")
         return (
-            f"{thanks} The server's {start} walks admins through setting me up, "
-            f"and `/settings` does the same in Discord. `/help` lists what I can do.\n"
+            f"{thanks} The server's {start} walks admins through setting me up. "
+            f"`/settings` covers the basics in Discord and says where everything else is set up; "
+            f"automations, forms, automod and appeals are built on the website. `/help` lists what I can do.\n"
             f"The {website} also has a web music player and playlists for everyone."
         )
 
@@ -1261,6 +1401,7 @@ class Settings(commands.Cog):
 
     @app_commands.command(name="settings", description="Open the interactive server settings dashboard.")
     @app_commands.checks.has_permissions(administrator=True)
+    @app_commands.default_permissions(administrator=True)
     @app_commands.guild_only()
     async def settings_dashboard(self, interaction: discord.Interaction) -> None:
         if interaction.guild is None:

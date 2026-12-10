@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
+import discord
 from discord import app_commands
 
 import main
@@ -20,7 +21,7 @@ def handle(error, monkeypatch, tmp_path):
         said.append(("LOG", kwargs.get("status"), None))
 
     monkeypatch.setattr(main, "record_command", record)
-    bot = SimpleNamespace(embeds=SimpleNamespace(error_interaction=error_interaction), storage_path=tmp_path, logger=SimpleNamespace(exception=lambda *a, **k: None))
+    bot = SimpleNamespace(embeds=SimpleNamespace(error_interaction=error_interaction), storage_path=tmp_path, logger=SimpleNamespace(exception=lambda *a, **k: None, warning=lambda *a, **k: None))
     handler = next(getattr(main.GigaBot, name) for name in dir(main.GigaBot) if "error" in name.lower() and asyncio.iscoroutinefunction(getattr(main.GigaBot, name)))
     asyncio.run(handler(bot, SimpleNamespace(command=None), error))
     return said
@@ -42,3 +43,10 @@ def test_permissions_are_named_the_way_discord_names_them(monkeypatch, tmp_path)
 def test_server_only_commands_say_so(monkeypatch, tmp_path):
     title, text, _ = handle(app_commands.NoPrivateMessage(), monkeypatch, tmp_path)[-1]
     assert title == "Server Only"
+
+
+def test_an_expired_interaction_is_logged_and_not_answered_again(monkeypatch, tmp_path):
+    # A network blip let Discord's 3 seconds run out: the command's own reply raised "Unknown interaction".
+    expired = discord.NotFound(SimpleNamespace(status=404, reason="Not Found"), {"message": "Unknown interaction", "code": 10062})
+    said = handle(app_commands.CommandInvokeError(SimpleNamespace(name="play", qualified_name="playlist play"), expired), monkeypatch, tmp_path)
+    assert said == [("LOG", "EXPIRED", None)]  # no second reply, which would fail the same way

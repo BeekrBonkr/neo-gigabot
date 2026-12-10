@@ -162,6 +162,7 @@ def test_tree_check_blocks_disabled_command(storage: Path) -> None:
     stub.storage_path = storage
     stub.embeds.error_interaction = AsyncMock()
     stub.command_gate = lambda *args, **kwargs: GigaBot.command_gate(stub, *args, **kwargs)
+    stub.get_cog = lambda name: None  # no Automations cog: nothing blocks before a command
 
     def _interaction(command_name: str, qualified: str | None = None) -> MagicMock:
         interaction = MagicMock()
@@ -187,3 +188,19 @@ def test_tree_check_blocks_disabled_command(storage: Path) -> None:
     # /settings can never be locked out, even if it somehow lands in the list
     update_guild_settings(storage, GUILD_ID, {"blocked_commands": ["settings"]})
     assert asyncio.run(GigaBot.on_tree_interaction_check(stub, _interaction("settings"))) is True
+
+
+def test_the_dont_log_when_gate_gets_the_thread_an_event_happened_in(cog: Logging, guild: MagicMock, monkeypatch) -> None:
+    from utils.automations import hooks
+
+    thread = SimpleNamespace(id=99, parent_id=77)
+    guild.get_channel_or_thread = lambda cid: thread if cid == 99 else None
+    seen = []
+
+    async def gate(bot, guild, key, *, channel=None, **kwargs):
+        seen.append(channel)
+        return True
+
+    monkeypatch.setattr(hooks, "gate", gate)
+    asyncio.run(cog.on_message_delete(_message(_user(NORMAL_USER_ID), guild, channel_id=99, parent_id=77)))
+    assert seen == [thread]

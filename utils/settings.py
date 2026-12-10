@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -8,6 +9,10 @@ from typing import Any
 import yaml
 
 from utils.db import connect as _db_connect
+from utils.db import write_transaction
+from utils import site_access
+
+LOGGER = logging.getLogger(__name__)
 
 DEFAULT_GUILD_SETTINGS: dict[str, Any] = {
     "bot_channels": [],
@@ -39,24 +44,40 @@ DEFAULT_GUILD_SETTINGS: dict[str, Any] = {
     "starboard_emoji": "⭐",
     "starboard_allow_selfstar": True,
     "starboard_ignore_nsfw": False,
+    "starboard_include_private": False,   # repost from channels @everyone can't see
     "welcome_delete_after": 0,
     "leave_channel_ids": [],
     "embed_color": "",
     "music_max_queue_length": 0,
     "music_max_track_minutes": 0,
     "music_autoplay": False,
+    "music_allow_live": True,   # livestreams (they have no length, so the track-length caps never apply)
+    "content_filter_images": True,  # refuse sexual pictures outside NSFW channels (the minors check can't be switched off)
     "web_player_enabled": True,
     "web_join_enabled": True,
     "web_discovery_enabled": True,
     # Automod: each rule is off, or deletes the message and optionally warns or mutes.
+    "automod_scam_action": "off",
+    "automod_scam_allowed_domains": "",
+    # Messages matching a scam other servers caught (utils/scamposts.py). A server
+    # with this on also adds what its own rules catch to that shared list.
+    "automod_scampost_action": "off",
+    # Tell this server's moderators when another server's scam rules caught one of its
+    # members (utils/scamflags.py). A server with this on also reports its own catches.
+    "automod_scam_alerts": False,
     "automod_invites_action": "off",
     "automod_words_action": "off",
     "automod_banned_words": "",
     "automod_mentions_action": "off",
     "automod_mention_limit": 6,
+    # The same message in several channels within a minute: what a hacked account does.
+    "automod_crosspost_action": "off",
+    "automod_crosspost_limit": 3,
     "automod_spam_action": "off",
     "automod_spam_limit": 6,
     "automod_mute_duration": "10m",
+    # Rules that moderators and the owner have to follow too.
+    "automod_staff_rules": [],
     "automod_exempt_roles": [],
     "automod_exempt_channels": [],
     # Anti-raid: a burst of joins starts a lockdown, during which new joiners are kicked.
@@ -83,8 +104,13 @@ DEFAULT_GUILD_SETTINGS: dict[str, Any] = {
     "appeals_channel_id": "",
     # How long the website's searchable copy of the activity log is kept. 0 keeps no copy.
     "logging_keep_days": 30,
+    # Which Discord permission opens each part of the server's pages on the website (utils/site_access.py).
+    **{key: site_access.DEFAULT_PERMISSION for key in site_access.KEYS},
     # Where /suggest posts. Empty turns suggestions off.
     "suggestions_channel_id": "",
+    # Voting module (premium plan 2e): where vote thank-yous, "got Plus" and
+    # streak milestones are posted. Empty: thank-yous are private.
+    "vote_channel_id": "",
     # Richer welcomes: which forms the join greeting takes (any of text,
     # embed, image; all that are listed are posted), and an optional DM.
     "welcome_styles": ["text"],
@@ -107,6 +133,8 @@ DEFAULT_GUILD_SETTINGS: dict[str, Any] = {
     "tempvoice_hub_channel_id": "",
     "tempvoice_name": "{name}'s channel",
     "tempvoice_user_limit": 0,
+    # Seconds an empty room waits before it is deleted, and an owner who left has before the room passes to someone in it.
+    "tempvoice_grace_seconds": 120,
     # Module switches (utils/modules.py). Features that work from commands are
     # on by default; features that need setting up start off.
     "welcome_enabled": False,
@@ -122,11 +150,14 @@ DEFAULT_GUILD_SETTINGS: dict[str, Any] = {
     "starboard_enabled": False,
     "music_enabled": True,
     "tags_enabled": True,
+    "forms_enabled": True,
     "stickies_enabled": True,
     "rolemenus_enabled": True,
     "reactionroles_enabled": True,
     "schedules_enabled": True,
     "snipe_enabled": True,
+    # Automations (utils/automations/) start off: they act on their own.
+    "automations_enabled": False,
 }
 
 # Modules that are a single command: module switch -> that command.
@@ -139,8 +170,8 @@ COMMAND_MODULE_FLAGS: dict[str, str] = {"snipe": "snipe_enabled"}
 MODULE_TRIGGERS: dict[str, tuple[str, ...]] = {
     "welcome_enabled": ("welcome_channel_ids", "welcome_dm_message"),
     "leave_enabled": ("leave_channel_ids", "leave_message"),
-    "member_roles_enabled": ("autoroles", "sticky_roles"),
-    "automod_enabled": ("automod_invites_action", "automod_words_action", "automod_mentions_action", "automod_spam_action"),
+    "member_roles_enabled": ("autoroles", "sticky_roles"),  # autoroles: retired, kept so old servers keep their switch
+    "automod_enabled": ("automod_scam_action", "automod_scampost_action", "automod_scam_alerts", "automod_invites_action", "automod_words_action", "automod_mentions_action", "automod_crosspost_action", "automod_spam_action"),
     "raid_protection_enabled": ("antiraid_enabled", "antiraid_min_account_age_days"),
     "verify_enabled": ("verify_role_id",),
     "honeypot_enabled": ("honeypot_channel_id",),
@@ -179,26 +210,32 @@ def derive_module_flags(data: dict[str, Any]) -> dict[str, Any]:
 # (cogs/panel_bridge.py validate_settings). Declared here, next to the
 # defaults, so adding a setting is one edit in one file.
 AUTOMOD_ACTIONS = ("off", "delete", "warn", "mute")
+AUTOMOD_RULES = ("scam", "scampost", "invites", "words", "mentions", "crosspost", "spam")  # utils/automod.py RULES
 WELCOME_STYLES = ("text", "embed", "image")
 SETTING_CHOICES: dict[str, tuple[str, ...]] = {
+    **{key: site_access.PERMISSIONS for key in site_access.KEYS},
+    "automod_scam_action": AUTOMOD_ACTIONS,
+    "automod_scampost_action": AUTOMOD_ACTIONS,
     "automod_invites_action": AUTOMOD_ACTIONS,
     "automod_words_action": AUTOMOD_ACTIONS,
     "automod_mentions_action": AUTOMOD_ACTIONS,
+    "automod_crosspost_action": AUTOMOD_ACTIONS,
     "automod_spam_action": AUTOMOD_ACTIONS,
     "honeypot_action": ("ban", "softban", "kick"),
     "welcome_card_background": ("gradient", "image"),
     "welcome_card_gradient": ("horizontal", "vertical", "diagonal", "radial", "solid"),
 }
 # Lists that hold any of a fixed set of values, kept in this order.
-SETTING_MULTI_CHOICES: dict[str, tuple[str, ...]] = {"welcome_styles": WELCOME_STYLES}
+SETTING_MULTI_CHOICES: dict[str, tuple[str, ...]] = {"welcome_styles": WELCOME_STYLES, "automod_staff_rules": AUTOMOD_RULES}
 # Hex colors ("" for none) and https links ("" for none).
 SETTING_COLORS: set[str] = {"welcome_embed_color", "welcome_card_color_start", "welcome_card_color_end", "welcome_card_text_color"}
 SETTING_URLS: set[str] = {"welcome_embed_image_url"}
 SETTING_DURATIONS: set[str] = {"automod_mute_duration"}
 SETTING_ID_LISTS: set[str] = {"automod_exempt_roles", "automod_exempt_channels", "honeypot_exempt_roles", "honeypot_exempt_users"}
-SETTING_IDS: set[str] = {"verify_role_id", "honeypot_channel_id", "suggestions_channel_id", "tempvoice_hub_channel_id", "appeals_channel_id"}
+SETTING_IDS: set[str] = {"verify_role_id", "honeypot_channel_id", "suggestions_channel_id", "tempvoice_hub_channel_id", "appeals_channel_id", "vote_channel_id"}
 SETTING_INT_RANGES: dict[str, tuple[int, int]] = {
     "automod_mention_limit": (2, 50),
+    "automod_crosspost_limit": (2, 10),
     "automod_spam_limit": (3, 30),
     "antiraid_join_limit": (3, 100),
     "antiraid_window_seconds": (5, 600),
@@ -208,10 +245,11 @@ SETTING_INT_RANGES: dict[str, tuple[int, int]] = {
     "logging_keep_days": (0, 90),
     "appeals_reappeal_days": (0, 365),
     "tempvoice_user_limit": (0, 99),
+    "tempvoice_grace_seconds": (0, 3600),
     "welcome_card_dim": (0, 90),
 }
 # Text settings that may be longer than the usual 1000 characters.
-SETTING_TEXT_LIMITS: dict[str, int] = {"automod_banned_words": 2000, "welcome_card_title": 40, "welcome_card_subtitle": 80}
+SETTING_TEXT_LIMITS: dict[str, int] = {"automod_banned_words": 2000, "automod_scam_allowed_domains": 2000, "welcome_card_title": 40, "welcome_card_subtitle": 80}
 
 WARN_ACTION_CHOICES = ("none", "mute", "kick", "ban")
 MOD_LOG_EVENT_KINDS = ("warn", "mute", "kick", "ban")
@@ -346,11 +384,35 @@ def _serialize(data: dict[str, Any]) -> str:
     return json.dumps(data, sort_keys=True, separators=(",", ":"))
 
 
-def _deserialize(payload: str) -> dict[str, Any]:
-    loaded = json.loads(payload)
+def _deserialize(payload: str) -> dict[str, Any] | None:
+    """A stored settings blob, or None when it is not valid JSON."""
+    try:
+        loaded = json.loads(payload)
+    except (TypeError, ValueError):
+        return None
     if isinstance(loaded, dict):
         return loaded
     return {}
+
+
+CREATE_DAMAGED_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS guild_settings_damaged (
+    guild_id INTEGER NOT NULL,
+    data TEXT NOT NULL,
+    found_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+)
+"""
+
+
+def _set_aside(connection, storage_path: Path, guild_id: int, payload: str) -> None:
+    """Move a settings row that cannot be read into guild_settings_damaged
+    (kept for a manual look) so the server starts again from the defaults
+    instead of stopping the bot. Logged at ERROR, which alerts the owner."""
+    connection.execute(CREATE_DAMAGED_TABLE_SQL)
+    connection.execute("INSERT INTO guild_settings_damaged (guild_id, data) VALUES (?, ?)", (int(guild_id), str(payload)))
+    connection.execute("DELETE FROM guild_settings WHERE guild_id = ?", (int(guild_id),))
+    _GUILD_CACHE.pop((str(storage_path), int(guild_id)), None)
+    LOGGER.error("The stored settings of server %s were damaged; they were moved to guild_settings_damaged and the server starts from the defaults", guild_id)
 
 
 def _fetch_raw_guild_settings(storage_path: Path, guild_id: int | str) -> dict[str, Any] | None:
@@ -364,7 +426,11 @@ def _fetch_raw_guild_settings(storage_path: Path, guild_id: int | str) -> dict[s
     if row is None:
         return None
 
-    return _deserialize(row["data"])
+    loaded = _deserialize(row["data"])
+    if loaded is None:
+        with write_transaction(storage_path) as connection:
+            _set_aside(connection, storage_path, int(guild_id), row["data"])
+    return loaded
 
 
 def _upsert_guild_settings(storage_path: Path, guild_id: int | str, data: dict[str, Any]) -> None:
@@ -458,15 +524,36 @@ def update_guild_settings(
     guild_id: int | str,
     patch: dict[str, Any],
 ) -> dict[str, Any]:
-    current = get_guild_settings(storage_path, guild_id)
-    updated = apply_patch(current, patch)
-    # Setting a module up (choosing its channel, say) turns it on.
-    for flag, triggers in MODULE_TRIGGERS.items():
-        if flag not in patch and any(_in_use(patch.get(key)) for key in triggers if key in patch):
-            updated[flag] = True
-    updated = sync_command_modules(current, updated)
-    save_guild_settings(storage_path, guild_id, updated)
-    return get_guild_settings(storage_path, guild_id)
+    """Apply `patch` to a server's settings. The read and the write happen in
+    one BEGIN IMMEDIATE transaction, from the database rather than the cache,
+    so two callers (threads, scripts, the panel bridge) never lose each
+    other's changes."""
+    defaults = get_default_settings(storage_path)
+    ensure_settings_database(storage_path)
+    with write_transaction(storage_path) as connection:
+        row = connection.execute("SELECT data FROM guild_settings WHERE guild_id = ?", (int(guild_id),)).fetchone()
+        loaded = _deserialize(row["data"]) if row else None
+        if row and loaded is None:
+            _set_aside(connection, storage_path, int(guild_id), row["data"])
+        current = sync_with_default(derive_module_flags(loaded), defaults) if loaded is not None else deepcopy(defaults)
+        updated = apply_patch(current, patch)
+        # Setting a module up (choosing its channel, say) turns it on.
+        for flag, triggers in MODULE_TRIGGERS.items():
+            if flag not in patch and any(_in_use(patch.get(key)) for key in triggers if key in patch):
+                updated[flag] = True
+        updated = sync_with_default(sync_command_modules(current, updated), defaults)
+        connection.execute(
+            """
+            INSERT INTO guild_settings (guild_id, data, updated_at)
+            VALUES (?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(guild_id) DO UPDATE SET
+                data = excluded.data,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (int(guild_id), _serialize(updated)),
+        )
+    _GUILD_CACHE[(str(storage_path), int(guild_id))] = deepcopy(updated)
+    return deepcopy(updated)
 
 
 def sync_all_guild_settings(storage_path: Path) -> int:
@@ -480,12 +567,54 @@ def sync_all_guild_settings(storage_path: Path) -> int:
     for row in rows:
         guild_id = int(row["guild_id"])
         loaded = _deserialize(row["data"])
+        if loaded is None:  # one damaged row must not stop the bot from starting
+            with write_transaction(storage_path) as connection:
+                _set_aside(connection, storage_path, guild_id, row["data"])
+            continue
         synced = sync_with_default(derive_module_flags(loaded), defaults)
         if synced != loaded:
             _upsert_guild_settings(storage_path, guild_id, synced)
             updated_count += 1
 
     return updated_count
+
+
+# Commands that were renamed: a blocked old name blocks the new one (audit UX-24, 2026-12-03).
+RENAMED_COMMANDS: dict[str, list[str]] = {
+    "stick": ["sticky add"], "stickembed": ["sticky add"], "stickslow": ["sticky add"], "stickstop": ["sticky pause"],
+    "stickstart": ["sticky resume"], "stickremove": ["sticky remove"], "getstickies": ["sticky list"],
+    "lock": ["lockchannel"], "unlock": ["unlockchannel"], "resetq": ["music clear"],
+}
+# Renamed commands and groups by qualified name: an entry that is the old name,
+# or starts with it, takes the new one ("music playlist add" -> "playlist add").
+RENAMED_PREFIXES: dict[str, str] = {
+    **{old: new[0] for old, new in RENAMED_COMMANDS.items()},
+    "music playlist": "playlist", "music resetq": "music clear",
+}
+# Commands that were removed with no replacement (their settings moved to /settings).
+REMOVED_COMMANDS = frozenset({
+    "music musicdj", "music musicdjrole", "music musicdefaultvolume", "music autoplay",
+    "musicdj", "musicdjrole", "musicdefaultvolume", "autoplay",
+})
+
+
+def current_command_name(name: str) -> str | None:
+    """A stored command name as it is called now: renamed if it was renamed,
+    None if the command was removed, otherwise unchanged (lowercased)."""
+    name = " ".join(str(name).lower().split())
+    if name in REMOVED_COMMANDS:
+        return None
+    for old, new in RENAMED_PREFIXES.items():
+        if name == old or name.startswith(old + " "):
+            return new + name[len(old):]
+    return name
+
+
+CREATE_SETTINGS_MIGRATIONS_SQL = "CREATE TABLE IF NOT EXISTS settings_migrations (key TEXT PRIMARY KEY, at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+# /music used to hold the playlist commands, so a server that disabled all of
+# /music had disabled playlists too. Applied once (it can't tell apart a
+# server that later re-enabled /playlist on purpose).
+MUSIC_COVERS_PLAYLIST_KEY = "blocked-music-covers-playlist"
 
 
 def migrate_blocked_command_names(storage_path: Path, leaf_to_qualified: dict[str, list[str]]) -> int:
@@ -496,15 +625,24 @@ def migrate_blocked_command_names(storage_path: Path, leaf_to_qualified: dict[st
     which preserves the old matching behavior exactly (leaf-name matching
     blocked all of them); admins can then unblock the unintended ones
     individually from the dashboard. Entries containing a space are already
-    qualified and pass through; unknown names are kept as-is. Returns the
-    number of guild rows rewritten."""
+    qualified and pass through; renamed commands (RENAMED_COMMANDS,
+    RENAMED_PREFIXES) get their new names, removed ones (REMOVED_COMMANDS)
+    are dropped; unknown names are kept as-is. Once, a list holding "music"
+    also gets "playlist" (MUSIC_COVERS_PLAYLIST_KEY). Returns the number of
+    guild rows rewritten."""
     ensure_settings_database(storage_path)
     with _connect(storage_path) as connection:
         rows = connection.execute("SELECT guild_id, data FROM guild_settings").fetchall()
+        connection.execute(CREATE_SETTINGS_MIGRATIONS_SQL)
+        music_covers_playlist = connection.execute(
+            "SELECT 1 FROM settings_migrations WHERE key = ?", (MUSIC_COVERS_PLAYLIST_KEY,)
+        ).fetchone() is None
 
     migrated = 0
     for row in rows:
         data = _deserialize(row["data"])
+        if data is None:
+            continue  # set aside by sync_all_guild_settings at startup
         blocked = data.get("blocked_commands")
         if not blocked:
             continue
@@ -512,10 +650,14 @@ def migrate_blocked_command_names(storage_path: Path, leaf_to_qualified: dict[st
         expanded: list[str] = []
         for name in blocked:
             name = str(name).lower()
-            if " " in name:
-                expanded.append(name)
-            else:
-                expanded.extend(leaf_to_qualified.get(name, [name]))
+            if " " not in name and name in leaf_to_qualified:
+                expanded.extend(leaf_to_qualified[name])
+                continue
+            current = current_command_name(name)
+            if current is not None:
+                expanded.append(current)
+        if music_covers_playlist and "music" in expanded:
+            expanded.append("playlist")
 
         new_blocked = sorted(set(expanded))
         if new_blocked != blocked:
@@ -523,6 +665,9 @@ def migrate_blocked_command_names(storage_path: Path, leaf_to_qualified: dict[st
             _upsert_guild_settings(storage_path, int(row["guild_id"]), data)
             migrated += 1
 
+    if music_covers_playlist:
+        with _connect(storage_path) as connection:
+            connection.execute("INSERT OR IGNORE INTO settings_migrations (key) VALUES (?)", (MUSIC_COVERS_PLAYLIST_KEY,))
     return migrated
 
 
@@ -630,6 +775,11 @@ def starboard_ignores_nsfw(storage_path: Path, guild_id: int | str) -> bool:
     return bool(settings.get("starboard_ignore_nsfw", False))
 
 
+def starboard_includes_private(storage_path: Path, guild_id: int | str) -> bool:
+    settings = get_guild_settings(storage_path, guild_id)
+    return bool(settings.get("starboard_include_private", False))
+
+
 # ==============================
 # moderation log helpers
 # ==============================
@@ -708,6 +858,14 @@ def get_music_max_track_seconds(storage_path: Path, guild_id: int | str) -> int:
         return 0
 
 
+def music_allows_live(storage_path: Path, guild_id: int | str) -> bool:
+    """Whether this server lets music play livestreams (on unless it was turned off)."""
+    try:
+        return bool(get_guild_settings(storage_path, guild_id).get("music_allow_live", True))
+    except Exception:  # noqa: BLE001 - a settings read must not stop the music
+        return True
+
+
 def get_music_djadmin_role_id(storage_path: Path, guild_id: int | str) -> int | None:
     """Role whose members may always control music playback, even with DJ
     mode on. Empty/invalid means no such role is configured."""
@@ -730,3 +888,8 @@ def get_mod_log_channel_id(storage_path: Path, guild_id: int | str) -> int | Non
         return int(channel_id)
     except (TypeError, ValueError):
         return None
+
+
+def content_filter_images_on(storage_path: Path, guild_id: int) -> bool:
+    """Whether image commands refuse sexual pictures outside NSFW channels here (utils/content_filter.py)."""
+    return bool(get_guild_settings(storage_path, guild_id).get("content_filter_images", True))

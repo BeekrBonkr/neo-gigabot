@@ -8,11 +8,17 @@ from discord.ext import commands
 
 from utils.numbers import is_digits
 from utils import rolemenus as store
+from utils import tiers
 from utils.checks import server_permissions
 from utils.modules import module_enabled
 
 LOGGER = logging.getLogger(__name__)
 BUTTON_PREFIX, SELECT_ID = "rolemenu:btn:", "rolemenu:select"
+
+
+def _elevated(role: discord.Role) -> bool:
+    """Moderation or admin permissions, which members must not give themselves."""
+    return any(getattr(role.permissions, name) for name in store.ELEVATED)
 
 
 def build_view(roles: list[discord.Role], style: str, mode: str) -> discord.ui.View:
@@ -61,7 +67,7 @@ class RoleMenus(commands.Cog):
                 raise store.RoleMenuError("One of those roles doesn't exist here.")
             if role.managed:
                 raise store.RoleMenuError(f"{role.name} is managed by an integration and can't be handed out.")
-            if any(getattr(role.permissions, name) for name in store.ELEVATED):
+            if _elevated(role):
                 raise store.RoleMenuError(f"{role.name} has moderation or admin permissions, so members can't give it to themselves.")
             if me is None or role >= me.top_role:
                 raise store.RoleMenuError(f"{role.name} is above my highest role, so I can't give it out. Move my role above it.")
@@ -72,12 +78,12 @@ class RoleMenus(commands.Cog):
 
     @rolemenu.command(name="create", description="Post a message members use to give themselves roles.")
     @app_commands.describe(
-        roles="The roles to offer: mention them, like @Red @Blue @Green",
-        title="Heading of the message",
-        style="Buttons (one per role) or a dropdown",
-        mode="Whether members can hold several of these roles or only one",
-        description="Optional text under the heading",
-        channel="Where to post it (defaults to this channel)",
+        roles="The roles to offer: mention them, like @Red @Blue @Green.",
+        title="Heading of the message.",
+        style="Buttons (one per role) or a dropdown.",
+        mode="Whether members can hold several of these roles or only one.",
+        description="Text under the heading (optional).",
+        channel="Where to post it (defaults to this channel).",
     )
     @app_commands.choices(
         style=[app_commands.Choice(name="Buttons", value="buttons"), app_commands.Choice(name="Dropdown", value="dropdown")],
@@ -90,9 +96,18 @@ class RoleMenus(commands.Cog):
                      description: app_commands.Range[str, 1, 1000] | None = None, channel: discord.TextChannel | None = None) -> None:
         style_value, mode_value = (style.value if style else "buttons"), (mode.value if mode else "multiple")
         target = channel or interaction.channel
+        if hasattr(target, "permissions_for"):  # the channel given, or this one: a command can be run where its user can't post
+            own = target.permissions_for(interaction.user)
+            if not (own.view_channel and own.send_messages):
+                await self.bot.embeds.error_interaction(
+                    interaction, "Role Menu Not Created", f"You can only post a role menu in a channel you can send messages in, and {target.mention} isn't one.",
+                    ephemeral=True,
+                )
+                return
         try:
-            if store.count_menus(self.bot.storage_path, interaction.guild.id) >= store.MAX_MENUS_PER_GUILD:
-                raise store.RoleMenuError(f"This server already has {store.MAX_MENUS_PER_GUILD} role menus. Delete one with `/rolemenu delete`.")
+            used, cap = store.count_menus(self.bot.storage_path, interaction.guild.id), tiers.limit("role_menus", interaction.guild.id)
+            if used >= cap:
+                raise store.RoleMenuError(f"This server has {used} of {cap} role menus. Delete one with `/rolemenu delete`." + tiers.vote_hint("role_menus", interaction.guild.id))
             chosen = self._check_roles(interaction.guild, interaction.user, store.parse_role_ids(roles))
         except store.RoleMenuError as exc:
             await self.bot.embeds.error_interaction(interaction, "Role Menu Not Created", str(exc), ephemeral=True)
@@ -146,10 +161,10 @@ class RoleMenus(commands.Cog):
 
     @rolemenu.command(name="edit", description="Change a role menu in place. Leave an option out to keep it as it is.")
     @app_commands.describe(
-        menu_id="The menu's number, shown in /rolemenu list",
-        roles="The full new list of roles: mention them, like @Red @Blue @Green",
-        title="New heading", description="New text under the heading (type none to clear it)",
-        style="Buttons or a dropdown", mode="Whether members can hold several of these roles or only one",
+        menu_id="The menu's number, shown in /rolemenu list.",
+        roles="The full new list of roles: mention them, like @Red @Blue @Green.",
+        title="New heading.", description="New text under the heading (type none to clear it).",
+        style="Buttons or a dropdown.", mode="Whether members can hold several of these roles or only one.",
     )
     @app_commands.choices(
         style=[app_commands.Choice(name="Buttons", value="buttons"), app_commands.Choice(name="Dropdown", value="dropdown")],
@@ -187,7 +202,7 @@ class RoleMenus(commands.Cog):
         await self.bot.embeds.respond(interaction, embed=self.bot.embeds.info_embed(f"Role Menus ({len(menus)})", "\n".join(lines)[:4000]), ephemeral=True)
 
     @rolemenu.command(name="delete", description="Delete a role menu and its message.")
-    @app_commands.describe(menu_id="The menu's number, shown in /rolemenu list")
+    @app_commands.describe(menu_id="The menu's number, shown in /rolemenu list.")
     @server_permissions(manage_roles=True)
     async def delete(self, interaction: discord.Interaction, menu_id: int) -> None:
         menu = store.delete_menu(self.bot.storage_path, interaction.guild.id, menu_id)
@@ -233,7 +248,15 @@ class RoleMenus(commands.Cog):
             role = guild.get_role(role_id)
             return role if role is not None and not role.managed and guild.me is not None and role < guild.me.top_role else None
 
-        to_add, to_remove = [r for r in map(usable, add_ids) if r], [r for r in map(usable, remove_ids) if r]
+        def grantable(role_id: int) -> discord.Role | None:
+            role = usable(role_id)
+            if role is not None and _elevated(role):  # gained moderation permissions after the menu was made
+                LOGGER.warning("Role menu %s in guild %s offers role %s, which has moderation permissions now; not giving it to %s",
+                               menu.get("id"), guild.id, role.id, member.id)
+                return None
+            return role
+
+        to_add, to_remove = [r for r in map(grantable, add_ids) if r], [r for r in map(usable, remove_ids) if r]
         try:
             if to_remove:
                 await member.remove_roles(*to_remove, reason="Role menu")
@@ -246,7 +269,7 @@ class RoleMenus(commands.Cog):
         skipped = len(add_ids) + len(remove_ids) - len(to_add) - len(to_remove)
         text = ". ".join(parts) + "." if parts else "Nothing changed."
         if skipped:
-            text += f" {skipped} role(s) couldn't be changed because they no longer exist or are above my role."
+            text += f" {skipped} role(s) couldn't be changed because they no longer exist, are above my role, or carry moderation permissions."
         await interaction.response.send_message(text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 

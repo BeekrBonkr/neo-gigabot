@@ -18,7 +18,7 @@ MODULES: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "member_roles": ("member_roles_enabled", "Member roles", ()),
     "moderation": ("moderation_enabled", "Moderation", (
         "kick", "ban", "tempban", "unban", "softban", "slowmode", "mute", "unmute", "warn", "warnings",
-        "purge", "clean", "lock", "unlock", "prune", "modhistory", "note",
+        "purge", "clean", "lockchannel", "unlockchannel", "prune", "modhistory", "note",
     )),
     "automod": ("automod_enabled", "Automod", ()),
     "antiraid": ("raid_protection_enabled", "Anti-raid", ("lockdown",)),
@@ -32,11 +32,13 @@ MODULES: dict[str, tuple[str, str, tuple[str, ...]]] = {
     "starboard": ("starboard_enabled", "Starboard", ()),
     "music": ("music_enabled", "Music", ("music", "playlist")),
     "tags": ("tags_enabled", "Tags", ("tag", "tags")),
-    "stickies": ("stickies_enabled", "Sticky messages", ("stick", "stickembed", "stickslow", "stickstop", "stickstart", "stickremove", "getstickies")),
+    "forms": ("forms_enabled", "Forms", ("form",)),
+    "stickies": ("stickies_enabled", "Sticky messages", ("sticky",)),
     "rolemenus": ("rolemenus_enabled", "Role menus", ("rolemenu",)),
     "reactionroles": ("reactionroles_enabled", "Reaction roles", ("reactionrole",)),
     "schedules": ("schedules_enabled", "Scheduled actions", ("schedule",)),
     "snipe": ("snipe_enabled", "Snipe", ("snipe",)),
+    "automations": ("automations_enabled", "Automations", ("automation",)),
 }
 _COMMAND_MODULE = {command: module for module, (_, _, commands) in MODULES.items() for command in commands}
 

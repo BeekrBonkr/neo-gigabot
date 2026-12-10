@@ -6,6 +6,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from utils.automations import hooks
 from utils.numbers import is_digits
 from utils import suggestions as store
 from utils.modules import enabled_in
@@ -43,11 +44,11 @@ class SuggestionView(discord.ui.View):
             for item in self.children:
                 item.disabled = True
 
-    @discord.ui.button(emoji="👍", style=discord.ButtonStyle.secondary, custom_id=UP_ID)
+    @discord.ui.button(label="Upvote", emoji="👍", style=discord.ButtonStyle.secondary, custom_id=UP_ID)
     async def up(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await self.cog.handle_vote(interaction, 1)
 
-    @discord.ui.button(emoji="👎", style=discord.ButtonStyle.secondary, custom_id=DOWN_ID)
+    @discord.ui.button(label="Downvote", emoji="👎", style=discord.ButtonStyle.secondary, custom_id=DOWN_ID)
     async def down(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await self.cog.handle_vote(interaction, -1)
 
@@ -85,7 +86,7 @@ class Suggestions(commands.Cog):
         await interaction.response.edit_message(embed=build_embed(suggestion, author))
 
     @app_commands.command(name="suggest", description="Suggest something for this server. Everyone can vote on it.")
-    @app_commands.describe(idea="Your suggestion")
+    @app_commands.describe(idea="Your suggestion.")
     @app_commands.checks.cooldown(1, 60.0)
     @app_commands.guild_only()
     async def suggest(self, interaction: discord.Interaction, idea: app_commands.Range[str, 5, store.MAX_SUGGESTION_LENGTH]) -> None:
@@ -95,19 +96,27 @@ class Suggestions(commands.Cog):
                 interaction, "Suggestions Are Off", "This server hasn't set a suggestions channel. An admin can pick one with `/suggestion channel`.", ephemeral=True
             )
             return
+        if not await hooks.gate(self.bot, interaction.guild, "suggestions", member=interaction.user, channel=getattr(interaction, "channel", None)):
+            await self.bot.embeds.error_interaction(interaction, "Not Now", "You can't make a suggestion here right now.", ephemeral=True)
+            return
         suggestion = store.create(self.bot.storage_path, interaction.guild.id, interaction.user.id, idea)
         try:
-            message = await channel.send(embed=build_embed(suggestion, interaction.user), view=SuggestionView(self))
+            view = SuggestionView(self)
+            view.stop()  # the persistent registration (bot.add_view) answers its buttons; a live copy per message would never be released
+            message = await channel.send(embed=build_embed(suggestion, interaction.user), view=view)
         except discord.HTTPException:
             store.delete(self.bot.storage_path, suggestion["id"])
             await self.bot.embeds.error_interaction(interaction, "Could Not Post", f"I can't send messages in {channel.mention}.", ephemeral=True)
             return
         store.set_message(self.bot.storage_path, suggestion["id"], channel.id, message.id)
+        hooks.suggestion_posted(self.bot, interaction.guild, interaction.user, channel, suggestion, message.jump_url)
+        hooks.after(self.bot, interaction.guild, "suggestions", member=interaction.user, channel=channel, message=message,
+                    values={"suggestion.text": hooks._plain(suggestion.get("text")), "suggestion.number": str(suggestion.get("number")), "suggestion.link": message.jump_url})
         await self.bot.embeds.success_interaction(interaction, "Suggestion Posted", f"Suggestion #{suggestion['number']} is up in {channel.mention}: {message.jump_url}", ephemeral=True)
 
     @suggestion.command(name="channel", description="Choose the channel suggestions are posted in, or turn them off.")
-    @app_commands.describe(channel="Where suggestions go (leave empty to turn suggestions off)")
-    @app_commands.checks.has_permissions(manage_guild=True)
+    @app_commands.describe(channel="Where suggestions go (leave empty to turn suggestions off).")
+    @app_commands.checks.has_permissions(manage_messages=True)  # the group's default, so everyone who sees it can use it
     async def set_channel(self, interaction: discord.Interaction, channel: discord.TextChannel | None = None) -> None:
         update_guild_settings(self.bot.storage_path, interaction.guild.id, {"suggestions_channel_id": str(channel.id) if channel else ""})
         if channel is None:
@@ -128,7 +137,9 @@ class Suggestions(commands.Cog):
         if channel is not None and suggestion["message_id"]:
             try:
                 message = await channel.fetch_message(suggestion["message_id"])
-                await message.edit(embed=build_embed(suggestion, self.bot.get_user(suggestion["author_id"])), view=SuggestionView(self, closed=True))
+                view = SuggestionView(self, closed=True)
+                view.stop()  # disabled buttons: nothing to answer, so no live copy is kept
+                await message.edit(embed=build_embed(suggestion, self.bot.get_user(suggestion["author_id"])), view=view)
                 updated = True
             except discord.HTTPException:
                 pass
@@ -147,13 +158,13 @@ class Suggestions(commands.Cog):
         )
 
     @suggestion.command(name="approve", description="Approve a suggestion and close its voting.")
-    @app_commands.describe(number="The suggestion's number", reason="Shown on the suggestion and sent to its author")
+    @app_commands.describe(number="The suggestion's number.", reason="Shown on the suggestion and sent to its author.")
     @app_commands.checks.has_permissions(manage_messages=True)
     async def approve(self, interaction: discord.Interaction, number: int, reason: str | None = None) -> None:
         await self._decide(interaction, number, "approved", reason)
 
     @suggestion.command(name="deny", description="Deny a suggestion and close its voting.")
-    @app_commands.describe(number="The suggestion's number", reason="Shown on the suggestion and sent to its author")
+    @app_commands.describe(number="The suggestion's number.", reason="Shown on the suggestion and sent to its author.")
     @app_commands.checks.has_permissions(manage_messages=True)
     async def deny(self, interaction: discord.Interaction, number: int, reason: str | None = None) -> None:
         await self._decide(interaction, number, "denied", reason)

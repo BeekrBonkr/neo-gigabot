@@ -59,6 +59,8 @@ def test_role_refuses_a_role_at_or_above_the_moderators_own(server):
 def test_role_still_works_for_roles_below_the_moderator(server):
     interaction = make_interaction(server.guild, server.helper)
     asyncio.run(Moderation.role.callback(server.cog, interaction, choice("add"), MEMBER_ROLE))
+    view = interaction.response.sent[0][1]["view"]          # /role asks first (UX-06)
+    asyncio.run(view.children[0].callback(make_interaction(server.guild, server.helper)))
     assert MEMBER_ROLE in server.plain.roles and MEMBER_ROLE in server.admin.roles
 
 
@@ -68,23 +70,50 @@ def test_the_server_owner_is_only_held_to_the_bots_rank(server):
     assert "my highest role" in server.cog._role_problem(make_interaction(server.guild, server.helper), BOT_ROLE)
 
 
-def test_autoroles_refuse_roles_above_the_moderator_and_roles_with_moderation_permissions(server):
-    for user, role, expected in ((server.helper, ADMIN, "your highest role"), (server.admin, HELPER, "moderation permissions")):
-        interaction = make_interaction(server.guild, user)
-        asyncio.run(Moderation.autorole.callback(server.cog, interaction, choice("add"), role))
-        assert expected in said(interaction)
-    assert get_guild_settings(server.storage, server.guild.id)["autoroles"] == []
+def test_autorole_now_points_to_automations_and_names_the_moved_ones(server):
+    from utils.automations import store
 
     interaction = make_interaction(server.guild, server.helper)
-    asyncio.run(Moderation.autorole.callback(server.cog, interaction, choice("add"), MEMBER_ROLE))
-    assert get_guild_settings(server.storage, server.guild.id)["autoroles"] == [MEMBER_ROLE.id]
+    asyncio.run(Moderation.autorole.callback(server.cog, interaction))
+    assert "moved to automations" in said(interaction).lower() and "/automation new" in said(interaction)
+    saved = store.save(server.storage, server.guild.id, "Auto roles (from /autorole)", {"trigger": {"type": "member_join"},
+                       "steps": [{"type": "add_role", "options": {"role": str(MEMBER_ROLE.id)}}]}, server.helper.id, limit_exempt=True)
+    interaction = make_interaction(server.guild, server.helper)
+    asyncio.run(Moderation.autorole.callback(server.cog, interaction))
+    assert "**Auto roles (from /autorole)**" in said(interaction) and saved["limit_exempt"]
 
 
-def test_an_admin_role_saved_as_an_autorole_some_other_way_is_not_given_on_join(server):
-    update_guild_settings(server.storage, server.guild.id, {"autoroles": [ADMIN.id, MEMBER_ROLE.id, BOOSTER.id]})
+def test_joining_no_longer_hands_out_autoroles_but_sticky_roles_still_come_back(server):
+    from utils.sticky_roles import save_roles as save_sticky_roles
+
+    update_guild_settings(server.storage, server.guild.id, {"autoroles": [MEMBER_ROLE.id], "sticky_roles": True, "member_roles_enabled": True})
     newcomer = Member(13, "newcomer", [EVERYONE], guild=server.guild)
     asyncio.run(server.cog.on_member_join(newcomer))
-    assert MEMBER_ROLE in newcomer.roles and ADMIN not in newcomer.roles and BOOSTER not in newcomer.roles
+    assert MEMBER_ROLE not in newcomer.roles  # the automation does this now
+    save_sticky_roles(server.storage, server.guild.id, 14, [MEMBER_ROLE.id, ADMIN.id])
+    returning = Member(14, "returning", [EVERYONE], guild=server.guild)
+    asyncio.run(server.cog.on_member_join(returning))
+    assert MEMBER_ROLE in returning.roles and ADMIN not in returning.roles
+
+
+def test_prune_default_counts_the_roles_join_automations_give_as_default(server, monkeypatch):
+    from utils.automations import store
+
+    class Yes:
+        value, message = True, None
+
+        def __init__(self, **kwargs): pass
+
+        async def wait(self): pass
+
+    monkeypatch.setattr(moderation, "ConfirmView", Yes)
+    server.plain.roles.append(MEMBER_ROLE)
+    store.save(server.storage, server.guild.id, "Auto roles (from /autorole)", {"trigger": {"type": "member_join"},
+               "conditions": [{"type": "is_bot", "options": {"value": False}}],
+               "steps": [{"type": "add_role", "options": {"role": str(MEMBER_ROLE.id)}}]}, server.helper.id, limit_exempt=True)
+    interaction = make_interaction(server.guild, server.helper)
+    asyncio.run(Moderation.prune.callback(server.cog, interaction, choice("default"), None))
+    assert server.plain.kicked  # only has @everyone and the role every newcomer gets
 
 
 def test_prune_leaves_alone_anyone_the_moderator_could_not_kick(server, monkeypatch):
@@ -109,7 +138,7 @@ def test_prune_leaves_alone_anyone_the_moderator_could_not_kick(server, monkeypa
 
 
 def test_a_permission_on_one_channel_does_not_pass_a_server_wide_check(server):
-    for command in (Moderation.role, Moderation.autorole):
+    for command in (Moderation.role,):
         (check,) = [each for each in command.checks if each.__module__ == "utils.checks"]
         with pytest.raises(app_commands.MissingPermissions) as caught:
             check(NS(user=server.plain, permissions=discord.Permissions(manage_roles=True)))  # the overwrite Discord reports for this channel

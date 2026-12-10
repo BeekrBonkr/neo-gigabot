@@ -25,6 +25,7 @@ from discord import app_commands
 from discord.ext import commands
 from PIL import Image, ImageEnhance, ImageFont, ImageSequence
 
+from utils import content_filter
 from utils.discord_links import fetch_message_from_link
 from utils.richtext import PLACEHOLDER_BASE, RichText
 from utils.user_app import home_guild
@@ -53,7 +54,15 @@ DISCORD_IMAGE_PROXY_HOST = re.compile(r"images-ext-\d+\.discordapp\.net")
 
 
 def is_discord_image_host(url: str | None) -> bool:
-    host = (urlparse(url or "").hostname or "").lower()
+    """An https link, on the standard port, to Discord's own image hosts."""
+    try:
+        parsed = urlparse(url or "")
+        port = parsed.port
+    except ValueError:
+        return False
+    if parsed.scheme.lower() != "https" or port not in (None, 443):
+        return False
+    host = (parsed.hostname or "").lower()
     return host in ALLOWED_IMAGE_HOSTS or DISCORD_IMAGE_PROXY_HOST.fullmatch(host) is not None
 
 
@@ -183,6 +192,11 @@ MAX_CONCURRENT_CPU_BOUND = 2
 # kept short: past this many waiting, a command is turned away at once.
 MAX_QUEUED_JOBS = 6
 BUSY_MESSAGE = "I'm busy with other pictures right now. Try again in a minute."
+# One member's commands, running or waiting, at once, so one person firing off
+# different slow commands cannot keep the line full for everyone else. Checked
+# before the picture is downloaded.
+MAX_JOBS_PER_USER = 2
+USER_BUSY_MESSAGE = "You already have two pictures in the works. Wait for one of them to finish, then try again."
 CPU_BOUND_TIMEOUT_SECONDS = 14 * 60.0
 # What a bot can upload where the server has no boosts (and in DMs).
 DEFAULT_UPLOAD_LIMIT_BYTES = 10 * 1024 * 1024
@@ -199,7 +213,7 @@ MAX_CUSTOM_EMOJI = 20  # distinct ones fetched for one piece of text
 # channel) so the snark below is aimed at whoever's actually causing the pile-up.
 HEAVY_COMMANDS = frozenset(
     {"contentaware", "facebox", "blurfaces", "facecrop", "faceswap", "googlyeyes", "deepfry", "swirl", "shake",
-     "removebg", "wave", "rainbow", "spin", "pet", "bonk"}
+     "removebg", "wave", "rainbow", "spin", "pet", "bonk", "quote_gif"}
 )
 HEAVY_COMMAND_WINDOW_SECONDS = 30.0
 HEAVY_COMMAND_SNARK_THRESHOLD = 3
@@ -242,14 +256,15 @@ class Frames:
         return self.frames[0].size
 
 
-def frame_edge_limit(size: tuple[int, int], frames: int, max_edge: int | None = None) -> int | None:
+def frame_edge_limit(size: tuple[int, int], frames: int, max_edge: int | None = None, budget: int | None = None) -> int | None:
     """The longest edge frames of an animation may keep so that `frames` of
-    them fit in MAX_TOTAL_PIXELS, or `max_edge` if that is smaller. None when
-    they fit as they are."""
+    them fit in `budget` pixels (MAX_TOTAL_PIXELS when not given), or
+    `max_edge` if that is smaller. None when they fit as they are."""
     width, height = size
-    if width * height * max(1, frames) <= MAX_TOTAL_PIXELS:
+    budget = MAX_TOTAL_PIXELS if budget is None else budget
+    if width * height * max(1, frames) <= budget:
         return max_edge
-    scale = (MAX_TOTAL_PIXELS / (width * height * frames)) ** 0.5
+    scale = (budget / (width * height * frames)) ** 0.5
     edge = max(64, int(max(width, height) * scale))
     return min(edge, max_edge) if max_edge else edge
 
@@ -275,6 +290,10 @@ def frame_budget(gif: int = MAX_GIF_FRAMES, video: int = VIDEO_MAX_FRAMES) -> in
     frames cheaply), `gif` otherwise."""
     return video if _video_job.get() is not None else gif
 
+
+# The interaction (by id()) whose reply this command deferred publicly, so an
+# error can replace the public "thinking" message with a private one.
+_public_thinking: contextvars.ContextVar[int | None] = contextvars.ContextVar("image_public_thinking", default=None)
 
 # Things a command's work wants said in its reply, such as that the clip was
 # cut. A dict the work can write to from its thread; started by defer().
@@ -308,11 +327,16 @@ def _frames_to_keep(image: Image.Image, limit: int) -> tuple[int, set[int] | Non
     return count, {round(index * count / limit) for index in range(limit)}
 
 
-def load_frames(image_bytes: bytes, filename: str | None = None, *, max_edge: int | None = None, first_only: bool = False) -> Frames:
+def load_frames(
+    image_bytes: bytes, filename: str | None = None, *, max_edge: int | None = None, first_only: bool = False,
+    budget: int | None = None,
+) -> Frames:
     """Decode an upload into RGBA frames. An animation with more frames than
     the command may work on (frame_budget) is thinned evenly, so it lasts as
     long as it did. `max_edge` shrinks big inputs; `first_only` takes a GIF's
-    first frame as a still."""
+    first frame as a still. `budget` is the pixels this one picture may hold
+    (MAX_TOTAL_PIXELS when not given): a command that loads several pictures
+    shares one budget between them (load_inputs)."""
     with Image.open(io.BytesIO(image_bytes)) as image:
         animated = bool(getattr(image, "is_animated", False)) and not first_only
         loop = int(image.info.get("loop", 0) or 0)
@@ -320,9 +344,11 @@ def load_frames(image_bytes: bytes, filename: str | None = None, *, max_edge: in
         durations: list[int] = []
         if not animated:
             converted = image.convert("RGBA")
+            if budget is not None:
+                max_edge = frame_edge_limit(converted.size, 1, max_edge, budget)
             return Frames([fit_within(converted, max_edge) if max_edge else converted], [int(image.info.get("duration", 100) or 100)], loop)
         count, keep = _frames_to_keep(image, frame_budget())
-        max_edge = frame_edge_limit(image.size, count if keep is None else len(keep), max_edge)
+        max_edge = frame_edge_limit(image.size, count if keep is None else len(keep), max_edge, budget)
         for index, frame in enumerate(itertools.islice(ImageSequence.Iterator(image), count)):
             if keep is not None and index not in keep:
                 frame.load()  # decoded even so: some formats only know a frame's timing once it is read
@@ -332,6 +358,14 @@ def load_frames(image_bytes: bytes, filename: str | None = None, *, max_edge: in
             durations.append(int(frame.info.get("duration", 100) or 100))
             frames.append(fit_within(converted, max_edge) if max_edge else converted)
     return Frames(frames, durations, loop, len(frames) > 1)
+
+
+def load_inputs(datas: list[bytes] | tuple[bytes, ...], *, max_edge: int | None = None) -> list[Frames]:
+    """Decode every picture a command was given, sharing one MAX_TOTAL_PIXELS
+    between them, so a command that takes six inputs holds no more than one
+    that takes one."""
+    budget = MAX_TOTAL_PIXELS // max(1, len(datas))
+    return [load_frames(data, max_edge=max_edge, budget=budget) for data in datas]
 
 
 def gif_durations(durations: list[int] | list[float]) -> list[int]:
@@ -565,6 +599,11 @@ def apply_to_frames(image_bytes: bytes, filename: str | None, processor: Callabl
 # The message an image command should read its image from, set by
 # ImageToolkit.pinned_source for the length of one command.
 _pinned_message: contextvars.ContextVar[discord.Message | None] = contextvars.ContextVar("pinned_image_message", default=None)
+# Who posted the picture _find_source_image found last in this task: the person
+# who ran the command for their own upload, the author for a message, None when
+# nobody is known (a saved link). Only the person's own picture can get them
+# automatically banned by the content filter.
+_source_author: contextvars.ContextVar[int | None] = contextvars.ContextVar("image_source_author", default=None)
 
 
 class ImageSourceStore:
@@ -601,6 +640,22 @@ class ImageSourceStore:
         return self._sources.get(user_id)
 
 
+_BOT_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _raised_by_bot_code(exc: BaseException) -> bool:
+    """Whether the innermost frame `exc` was raised from is the bot's own
+    code (not a library in the venv). An exception that was never raised
+    has no frames and counts as the bot's."""
+    tb = exc.__traceback__
+    if tb is None:
+        return True
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    filename = Path(tb.tb_frame.f_code.co_filename).resolve()
+    return "site-packages" not in filename.parts and filename.is_relative_to(_BOT_ROOT)
+
+
 class ImageToolkit:
     """Shared image-command plumbing: access checks, source resolution (attachment
     -> message link -> selected source -> latest image in channel), GIF-aware frame
@@ -614,6 +669,32 @@ class ImageToolkit:
         self._heavy_command_uses: dict[tuple[int, int], list[float]] = {}
         self._cpu_semaphore = asyncio.Semaphore(MAX_CONCURRENT_CPU_BOUND)
         self._cpu_waiting = 0  # jobs standing in line for a slot
+        self._user_jobs: dict[int, int] = {}  # user id -> their commands holding a job slot
+        self._job_tasks: set[asyncio.Task] = set()  # the command tasks counted there
+
+    def claim_user_job(self, interaction: discord.Interaction) -> None:
+        """Count the running command against its user until its task ends, or
+        refuse it (RuntimeError, shown as is) when they already have
+        MAX_JOBS_PER_USER image commands running or waiting. A command that
+        has claimed once is not counted again."""
+        task = asyncio.current_task()
+        user_id = getattr(getattr(interaction, "user", None), "id", None)
+        if task is None or user_id is None or task in self._job_tasks:
+            return
+        if self._user_jobs.get(user_id, 0) >= MAX_JOBS_PER_USER:
+            raise RuntimeError(USER_BUSY_MESSAGE)
+        self._user_jobs[user_id] = self._user_jobs.get(user_id, 0) + 1
+        self._job_tasks.add(task)
+
+        def release(_task: asyncio.Task) -> None:
+            self._job_tasks.discard(_task)
+            left = self._user_jobs.get(user_id, 1) - 1
+            if left > 0:
+                self._user_jobs[user_id] = left
+            else:
+                self._user_jobs.pop(user_id, None)
+
+        task.add_done_callback(release)
 
     # ---------- running image work ----------
 
@@ -686,12 +767,15 @@ class ImageToolkit:
         work: the place for slow preparation such as `prepare_text`."""
         if not await self.ensure_command_allowed(interaction, command_name):
             return
-        await self.note_heavy_command(interaction, command_name)
         await self.defer(interaction)
+        await self.note_heavy_command(interaction, command_name)  # after the defer: the reply window is short
         try:
+            self.claim_user_job(interaction)  # before anything is downloaded
             if before is not None:
                 await before()
             image_bytes, filename = await (source() if source else self.get_source_image(interaction, attachment, message_link))
+            if source is not None:  # get_source_image checks its own pictures
+                await self.screen(interaction, image_bytes)
             extras = [(await self.get_source_image(interaction, extra, link))[0] for extra, link in extra_sources or []]
             result = await self.run_cpu_bound(lambda: work(image_bytes, filename, *extras))
             data, out_name = result[0], result[1]
@@ -701,6 +785,34 @@ class ImageToolkit:
             )
         except Exception as exc:
             await self.send_error(interaction, f"{title} Failed", self.user_error_message(exc))
+
+    async def screen(self, interaction: discord.Interaction, data: bytes, *, source_user_id: int | None = None,
+                     avatar: bool = False) -> None:
+        """Refuse a sexual picture outside an NSFW place, and anything minors-related
+        anywhere (utils/content_filter.py). Raises ContentRefused. A profile picture
+        (`avatar`) skips the adult check, which flagged ordinary ones, and keeps the
+        minors check: Discord already moderates avatars. `source_user_id`
+        is whoever posted the picture; only when that is the person who ran the
+        command can a very sure hit ban them (an avatar, someone else's post or an
+        unknown source is refused and alerted, never banned)."""
+        from utils.settings import content_filter_images_on
+
+        if not content_filter.models_ready():
+            return  # logged once by models_ready: pictures pass until the models are downloaded
+        guild_id = getattr(interaction, "guild_id", None) or getattr(getattr(interaction, "guild", None), "id", None)
+        channel = getattr(interaction, "channel", None)
+        adult_allowed = avatar or content_filter.channel_allows_adult(channel)
+        classifier_on = guild_id is None or content_filter_images_on(self.bot.storage_path, guild_id)
+        verdict = await self.run_cpu_bound(
+            lambda: content_filter.check_picture(data, adult_allowed=adult_allowed, classifier_on=classifier_on))
+        if verdict.refused:
+            command = getattr(getattr(interaction, "command", None), "qualified_name", None) or "an image command"
+            user_id = getattr(interaction.user, "id", None)
+            await content_filter.handle_refusal(self.bot, verdict, guild_id=guild_id, channel_id=getattr(channel, "id", None),
+                                                user=interaction.user, command=command,
+                                                own_picture=source_user_id is not None and source_user_id == user_id,
+                                                source_user_id=source_user_id)
+            raise content_filter.ContentRefused(verdict=verdict)
 
     # ---------- access / response helpers ----------
 
@@ -740,6 +852,7 @@ class ImageToolkit:
         _run_notes.set({})
         if not interaction.response.is_done():
             await interaction.response.defer(thinking=True)
+            _public_thinking.set(id(interaction))
 
     async def send_processed_file(
         self,
@@ -752,7 +865,9 @@ class ImageToolkit:
     ) -> None:
         job = _video_job.get()
         data, filename = await self.finish_video(interaction, data, filename)
-        file = discord.File(io.BytesIO(data), filename=filename)
+        # alt text for screen readers: what the command made, in its own words
+        alt_text = f"{title}: {description}" if description else f"{title}: the picture this command made."
+        file = discord.File(io.BytesIO(data), filename=filename, description=alt_text[:1024])
         description = description or f"Generated `{filename}`."
         notes = _run_notes.get() or {}
         cut_at = job.cut_at if job is not None and job.frames is not None else notes.get("cut_at")
@@ -795,19 +910,23 @@ class ImageToolkit:
         return write_animation(frames, durations, int(image.info.get("loop", 0) or 0))
 
     def user_error_message(self, exc: Exception) -> str:
-        """ValueError/RuntimeError raised inside the image pipeline carry
+        """ValueError/RuntimeError raised by the bot's own code carry
         deliberately user-facing text ("No recent image was found...", "That
-        took too long..."). Anything else is a bug - log it and keep
-        PIL/aiohttp internals out of the embed."""
+        took too long..."). The same errors raised inside a library (Pillow,
+        numpy, aiohttp) and anything else are bugs: logged, and people see a
+        fixed message instead of the library's internals."""
         if isinstance(exc, Image.DecompressionBombError):
             return TOO_LARGE_MESSAGE
-        if isinstance(exc, (ValueError, RuntimeError)):
+        if isinstance(exc, (ValueError, RuntimeError)) and _raised_by_bot_code(exc):
             return str(exc)
         logging.getLogger(__name__).exception("Unexpected image-command error", exc_info=exc)
         return "Something went wrong while processing that image."
 
     async def send_error(self, interaction: discord.Interaction, title: str, description: str) -> None:
-        if interaction.response.is_done():
+        if interaction.response.is_done() and _public_thinking.get() == id(interaction):
+            _public_thinking.set(None)
+            await self.bot.embeds.error_after_public_defer(interaction, title, description)
+        elif interaction.response.is_done():
             await interaction.followup.send(embed=self.bot.embeds.error_embed(title, description), ephemeral=True)
         else:
             await self.bot.embeds.error_interaction(interaction, title, description, ephemeral=True)
@@ -874,8 +993,14 @@ class ImageToolkit:
             raise ValueError("I only fetch embedded images hosted on Discord's CDN - upload the image or attach it directly.")
 
         max_bytes = MAX_IMAGE_DOWNLOAD_BYTES
-        async with self.bot.http_session.get(url, timeout=aiohttp.ClientTimeout(total=20)) as response:
-            response.raise_for_status()
+        # No redirects: the host was checked above, and a redirect could lead anywhere.
+        async with self.bot.http_session.get(url, timeout=aiohttp.ClientTimeout(total=20), allow_redirects=False) as response:
+            if 300 <= getattr(response, "status", 200) < 400:
+                raise ValueError("That image link leads somewhere else. Upload the image or attach it directly.")
+            if getattr(response, "status", 200) >= 400:
+                # Discord's copy of a picture from another site can be refused (a GIPHY link's copy answered
+                # 401) or gone: the person can't fix that link, so say so plainly instead of reporting a bug.
+                raise ValueError("Discord wouldn't hand over that embedded image. Save it and attach it to the command instead.")
             if response.content_length is not None and response.content_length > max_bytes:
                 raise ValueError(f"That image is too large (max {max_bytes // (1024 * 1024)} MB).")
             data = bytearray()
@@ -924,6 +1049,7 @@ class ImageToolkit:
         return (url, "embedded_image.png") if url else None
 
     async def extract_image_from_message(self, message: discord.Message) -> tuple[bytes, str]:
+        _source_author.set(getattr(getattr(message, "author", None), "id", None))
         for attachment in message.attachments:
             if self.supported_attachment(attachment):
                 self._checked_attachment_size(attachment)
@@ -954,6 +1080,7 @@ class ImageToolkit:
             # picture's link was kept when it was picked: fetch that.
             if source.get("url"):
                 try:
+                    _source_author.set(None)  # only the link was kept: the poster isn't known
                     return await self.fetch_bytes_from_url(str(source["url"])), str(source.get("filename") or "image.png")
                 except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
                     pass
@@ -1009,12 +1136,16 @@ class ImageToolkit:
         """The image a command should work on. A video comes back as an
         animated WebP, and starts a video job: the command's result will be
         sent as a video with this one's sound (see VideoJob)."""
+        self.claim_user_job(interaction)  # before anything is downloaded
         job = _video_job.get()
         if job is not None and job.interaction is not interaction:
             _video_job.set(None)  # left by an earlier command
             job = None
+        _source_author.set(None)
         data, filename = await self._find_source_image(interaction, attachment, message_link)
+        source_user_id = _source_author.get()
         if video_container(data) is None:
+            await self.screen(interaction, data, source_user_id=source_user_id)
             return data, filename
 
         def read() -> tuple[bytes, int, float | None]:
@@ -1022,6 +1153,7 @@ class ImageToolkit:
             return animation, animation_ms(animation), video_seconds(data)
 
         animation, covered, seconds = await self.run_cpu_bound(read)
+        await self.screen(interaction, animation, source_user_id=source_user_id)
         if job is None:  # with several videos in one command, the first one's sound is used
             cut_at = covered / 1000.0 if seconds and seconds * 1000 > covered + 1000 else None
             _video_job.set(VideoJob(source=data, source_ms=covered, interaction=interaction, cut_at=cut_at))
@@ -1037,6 +1169,7 @@ class ImageToolkit:
             if not self.supported_attachment(attachment):
                 raise ValueError("That attachment is not a supported image.")
             self._checked_attachment_size(attachment)
+            _source_author.set(getattr(interaction.user, "id", None))  # their own upload
             return await attachment.read(), attachment.filename
 
         if message_link:

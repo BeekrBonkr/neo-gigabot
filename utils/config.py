@@ -6,6 +6,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from utils.scamlinks import DEFAULT_FEED_URL
+
 
 @dataclass(slots=True)
 class Config:
@@ -21,6 +23,7 @@ class Config:
     website_url: str = ""
     legacy_data_path: str = ""
     beta: bool = False
+    scam_feed_url: str = ""
 
     @property
     def weather_enabled(self) -> bool:
@@ -59,7 +62,10 @@ def load_config() -> Config:
     load_dotenv(env_path)
 
     token = os.getenv("DISCORD_TOKEN", "")
-    owner_id = int(os.getenv("OWNER_ID", "0"))
+    raw_owner_id = os.getenv("OWNER_ID", "0").strip() or "0"
+    if not raw_owner_id.isdigit():
+        raise RuntimeError(f"OWNER_ID in {env_path} must be your Discord user ID (a number), not {raw_owner_id[:40]!r}.")
+    owner_id = int(raw_owner_id)
     log_level = os.getenv("LOG_LEVEL", "INFO")
 
     if not token:
@@ -80,4 +86,5 @@ def load_config() -> Config:
         website_url=_http_url(os.getenv("WEBSITE_URL", "")),
         legacy_data_path=os.getenv("LEGACY_DATA_PATH", ""),
         beta=os.getenv("BETA_BUILD", "").strip() == "1",
+        scam_feed_url=_http_url(os.getenv("SCAM_FEED_URL", DEFAULT_FEED_URL)),
     )

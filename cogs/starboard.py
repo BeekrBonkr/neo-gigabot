@@ -1,16 +1,20 @@
 from __future__ import annotations
 
+import asyncio
 import logging
+import weakref
 
 import discord
 from discord.ext import commands
 
+from utils.automations import hooks
 from utils.modules import module_enabled
 from utils.settings import (
     get_starboard_channel_id,
     get_starboard_emoji,
     get_starboard_threshold,
     starboard_ignores_nsfw,
+    starboard_includes_private,
     starboard_selfstar_allowed,
 )
 from utils.starboard import delete_starboard_post, get_starboard_post, save_starboard_post
@@ -27,6 +31,9 @@ class Starboard(commands.Cog):
 
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+        # one lock per starred message, so two reactions at once can't both post it;
+        # a lock is forgotten once nobody holds or waits for it
+        self._locks: weakref.WeakValueDictionary[tuple[int, int], asyncio.Lock] = weakref.WeakValueDictionary()
 
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
@@ -69,8 +76,21 @@ class Starboard(commands.Cog):
             if callable(is_nsfw) and is_nsfw():
                 return
 
+        if not starboard_includes_private(self.bot.storage_path, guild.id) and not self._everyone_sees(guild, source_channel, starboard_channel):
+            return  # a staff-only channel's messages don't belong on a public board
+
+        key = (guild.id, payload.message_id)
+        lock = self._locks.get(key)
+        if lock is None:
+            lock = self._locks[key] = asyncio.Lock()
+        async with lock:
+            await self._sync_post(guild, starboard_channel, source_channel, payload.message_id, star_emoji)
+
+    async def _sync_post(self, guild: discord.Guild, starboard_channel: discord.TextChannel, source_channel,
+                         message_id: int, star_emoji: str) -> None:
+        """Post a starred message, or update its post, from its current star count."""
         try:
-            message = await source_channel.fetch_message(payload.message_id)
+            message = await source_channel.fetch_message(message_id)
         except (discord.NotFound, discord.Forbidden, discord.HTTPException):
             return
 
@@ -91,6 +111,8 @@ class Starboard(commands.Cog):
 
         if star_count < get_starboard_threshold(self.bot.storage_path, guild.id):
             return
+        if not await hooks.gate(self.bot, guild, "starboard", member=message.author, channel=source_channel, message=message):
+            return  # the server's "Only post if" said no (asked again on the next star)
 
         try:
             starboard_message = await starboard_channel.send(
@@ -98,10 +120,58 @@ class Starboard(commands.Cog):
                 embed=self._build_star_embed(message),
             )
         except (discord.Forbidden, discord.HTTPException) as exc:
-            LOGGER.warning("Could not post to starboard channel %s in guild %s: %s", starboard_channel_id, guild.id, exc)
+            LOGGER.warning("Could not post to starboard channel %s in guild %s: %s", starboard_channel.id, guild.id, exc)
             return
 
         save_starboard_post(self.bot.storage_path, guild.id, message.id, starboard_message.id, star_count)
+        hooks.after(self.bot, guild, "starboard", member=message.author, channel=source_channel, message=message,
+                    values={"starboard.stars": str(star_count), "starboard.link": getattr(starboard_message, "jump_url", ""),
+                            "starboard.message_link": getattr(message, "jump_url", "")})
+
+    @staticmethod
+    def _everyone_sees(guild: discord.Guild, channel, board=None) -> bool:
+        """Whether this channel is as public as the starboard: @everyone can
+        see it, or every role (and @everyone) that can see the starboard can
+        see it too, as in a server closed to unverified accounts. A thread
+        counts as its channel; private threads never do."""
+        if isinstance(channel, discord.Thread):
+            if channel.type == discord.ChannelType.private_thread:
+                return False
+            channel = channel.parent
+            if channel is None:
+                return False
+        everyone = guild.default_role
+        if Starboard._role_sees(everyone, everyone, channel):
+            return True
+        if board is None:
+            return False
+        roles = [everyone, *getattr(guild, "roles", ())]
+        for source in (board, channel):
+            roles += [target for target in getattr(source, "overwrites", {}) if hasattr(target, "permissions")]  # roles, not members
+        board_viewers = [role for role in roles if Starboard._role_sees(everyone, role, board)]
+        if not board_viewers:
+            return False  # a starboard only staff see: keep to the old rule
+        return all(Starboard._role_sees(everyone, role, channel) for role in board_viewers)
+
+    @staticmethod
+    def _role_sees(everyone, role, channel) -> bool:
+        """Whether a member holding only `role` (and @everyone) can see the
+        channel, by Discord's order: base permissions, Administrator, then the
+        @everyone overwrite, then the role's own. Administrators are left out
+        (they see everything, so they never make a channel count as public)."""
+        if role.permissions.administrator and role is not everyone:
+            return False
+        if everyone.permissions.administrator:
+            return True
+        view = bool(everyone.permissions.view_channel or role.permissions.view_channel)
+        base = channel.overwrites_for(everyone).view_channel
+        if base is not None:
+            view = base
+        if role is not everyone:
+            own = channel.overwrites_for(role).view_channel
+            if own is not None:
+                view = own
+        return view
 
     async def _author_reacted(self, reaction: discord.Reaction, author_id: int) -> bool:
         """Whether the message author is among a reaction's reactors. Costs a

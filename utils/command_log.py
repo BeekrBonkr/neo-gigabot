@@ -34,16 +34,16 @@ def log_path_for_date(storage_path: Path, day: date) -> Path:
 def rotate_command_logs(storage_path: Path, *, max_age_days: int = DEFAULT_LOG_RETENTION_DAYS) -> int:
     """Delete daily command logs older than `max_age_days`. Returns how many
     files were removed. Files that don't match the commands-YYYY-MM-DD.log
-    naming are left alone - this only manages what this module wrote."""
+    (or events-YYYY-MM-DD.log, utils/error_alerts.py) naming are left alone - this only manages what this module wrote."""
     cutoff = date.today() - timedelta(days=max_age_days)
     removed = 0
     log_dir = storage_path / LOG_DIR_NAME
     if not log_dir.is_dir():
         return 0
 
-    for path in log_dir.glob("commands-*.log"):
+    for path in [*log_dir.glob("commands-*.log"), *log_dir.glob("events-*.log")]:
         try:
-            file_date = datetime.strptime(path.name, LOG_FILENAME_FORMAT).date()
+            file_date = datetime.strptime(path.name.split("-", 1)[1], "%Y-%m-%d.log").date()
         except ValueError:
             continue
         if file_date < cutoff:
@@ -68,6 +68,17 @@ def _get_lock(path: Path) -> asyncio.Lock:
     return lock
 
 
+_ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": " "}
+
+
+def one_line(text: str) -> str:
+    """Typed text made safe for one log line: line breaks and other control
+    characters are written as escapes, and the field separator " | " cannot
+    appear, so a value can never start or fake another entry or field."""
+    escaped = "".join(_ESCAPES.get(char) or (char if char.isprintable() else f"\\x{ord(char):02x}") for char in str(text))
+    return escaped.replace(" | ", " / ")
+
+
 def _format_option_value(value: Any) -> str:
     if isinstance(value, discord.Attachment):
         text = f"attachment:{value.filename}"
@@ -82,6 +93,7 @@ def _format_option_value(value: Any) -> str:
     else:
         text = str(value)
 
+    text = one_line(text)
     if len(text) > MAX_OPTION_VALUE_LENGTH:
         text = text[: MAX_OPTION_VALUE_LENGTH - 1].rstrip() + "…"
     return text
@@ -97,6 +109,40 @@ def _format_options(interaction: discord.Interaction) -> str:
     return ", ".join(items)
 
 
+# How a line says where a command was run. A server that has the bot is written
+# with its name and ID. People who added the bot to their own account can also
+# run it in a server that has not added it, where Discord tells the bot the
+# server's ID and nothing else, and in private chats between people. Both get a
+# form no real server can have: a server's name is never empty, and a server
+# always comes with an ID. The web panel reads these (panel/cmdlog.py).
+OUTSIDE_SERVER_NAME = ""  # guild= (123) channel=#unknown (456)
+PRIVATE_CHAT = "PRIVATE"  # guild=PRIVATE
+BOT_DM = "DM"  # guild=DM
+
+
+def _location(interaction: discord.Interaction) -> str:
+    guild = interaction.guild
+    if guild is not None:
+        try:
+            is_home = bool(interaction.is_guild_integration())
+        except Exception:  # noqa: BLE001 - an interaction that cannot say is taken at its word
+            is_home = True
+        channel_name = getattr(interaction.channel, "name", None) or "unknown"
+        name = guild.name if is_home else OUTSIDE_SERVER_NAME
+        return f"guild={name} ({guild.id}) channel=#{channel_name} ({interaction.channel_id})"
+    context = getattr(interaction, "context", None)
+    return f"guild={PRIVATE_CHAT}" if getattr(context, "private_channel", False) else f"guild={BOT_DM}"
+
+
+def place_label(guild: str) -> str:
+    """A log line's guild field as a person would say it."""
+    if guild == PRIVATE_CHAT:
+        return "Personal app (private chats)"
+    if guild.startswith(" ("):
+        return "Personal app (servers without the bot)"
+    return guild
+
+
 def format_entry(
     interaction: discord.Interaction,
     command: app_commands.Command | app_commands.ContextMenu | app_commands.Group | None,
@@ -106,14 +152,7 @@ def format_entry(
 ) -> str:
     timestamp = discord.utils.utcnow().strftime("%Y-%m-%d %H:%M:%S UTC")
 
-    if interaction.guild is not None:
-        channel_name = getattr(interaction.channel, "name", None) or "unknown"
-        location = (
-            f"guild={interaction.guild.name} ({interaction.guild.id}) "
-            f"channel=#{channel_name} ({interaction.channel_id})"
-        )
-    else:
-        location = "guild=DM"
+    location = _location(interaction)
 
     name = getattr(command, "qualified_name", None) or "unknown"
     options = _format_options(interaction)
@@ -128,7 +167,7 @@ def format_entry(
         parts.append(f"options=[{options}]")
     parts.append(f"status={status}")
     if error:
-        parts.append(f"error={error}")
+        parts.append(f"error={one_line(error)}")
 
     return " | ".join(parts)
 
@@ -201,7 +240,7 @@ def summarize_log(path: Path) -> CommandLogStats:
             stats.by_command[entry["command"]] += 1
             stats.by_status[entry.get("status", "UNKNOWN")] += 1
             stats.by_user[entry.get("user", "unknown")] += 1
-            stats.by_guild[entry.get("guild", "unknown")] += 1
+            stats.by_guild[place_label(entry.get("guild", "unknown"))] += 1
     return stats
 
 

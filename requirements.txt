@@ -1,13 +1,19 @@
-# discord.py[voice] pulls in PyNaCl, required for the music cog's voice playback
-# (join/play/etc.) - without it discord.py logs "voice will NOT be supported" and
-# every voice-dependent command fails.
-discord.py[voice]>=2.4.0
+discord.py>=2.7,<2.8  # utils/discord_patches.py reads its private rate limit fields (audit 5, F-268)
+# Voice for the music cog (join/play/etc.): PyNaCl and davey (Discord's voice
+# encryption) are what discord.py's [voice] extra installs. Listed here instead of
+# the extra because discord.py up to 2.7.1 caps it at PyNaCl<1.6, and 1.5.0 bundles
+# a libsodium with a known advisory (CVE-2025-69277). Without them discord.py logs
+# "voice will NOT be supported" and every voice-dependent command fails.
+PyNaCl>=1.6
+davey>=0.1.0
 PyYAML>=6.0.2
 python-dotenv>=1.0.1
 # yt-dlp is a floor, not a pin: YouTube breaks stale releases every few weeks
 # (symptom: ffmpeg "HTTP error 403 Forbidden" on every track). Keep it fresh with
 # scripts/update_ytdlp.sh / the neo-gigabot-ytdlp-update.timer unit.
-yt-dlp>=2026.10.26
+# [default] brings yt-dlp-ejs, the exact version that release needs: with deno on the PATH
+# (~/.local/bin/deno on frog-03) it solves YouTube's JavaScript challenges.
+yt-dlp[default]>=2026.10.26
 Pillow>=11.2.1
 aiohttp>=3.11.18
 pyfiglet>=1.0.2
@@ -20,9 +26,16 @@ psutil>=6.0.0
 # numpy, used directly by the seam-carving implementation.
 opencv-python-headless>=4.9.0,<5.0
 numpy>=1.26.0
+# The content filter's models (utils/content_filter.py) run on onnxruntime. onnx is
+# only needed once, by scripts/fetch_safety_models.py, to shrink the age model.
+onnxruntime>=1.20
+onnx>=1.17
 # Reads which characters each bundled font can draw, so text on images can fall
 # back to another font (or the emoji font) instead of showing empty boxes.
 fonttools>=4.50
+# Patterns typed into automations are matched with RE2 (linear time): Python's re can
+# backtrack for hours on a pattern like (a+)+$ and member text, freezing the bot.
+google-re2>=1.1
 
 # Dev-only: runs the tests/ suite (python -m pytest tests/). Not needed to run the bot.
 pytest>=8.0
