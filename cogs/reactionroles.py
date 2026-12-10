@@ -9,6 +9,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from cogs.verification import role_is_elevated
+from utils import health
 from utils.checks import server_permissions
 from utils.website import site_link
 from utils.discord_links import fetch_message_from_link
@@ -432,6 +433,8 @@ class ReactionRoles(
 
         try:
             await payload.member.add_roles(role, reason="Reaction role")
+        except discord.Forbidden:
+            health.refused(self.bot, guild, "reactionroles", "cant_give_role", role)
         except discord.HTTPException:
             pass
 
@@ -456,6 +459,8 @@ class ReactionRoles(
 
         try:
             await member.remove_roles(role, reason="Reaction role removed")
+        except discord.Forbidden:
+            health.refused(self.bot, guild, "reactionroles", "cant_give_role", role)
         except discord.HTTPException:
             pass
 

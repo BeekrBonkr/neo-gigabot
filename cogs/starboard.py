@@ -7,6 +7,7 @@ import weakref
 import discord
 from discord.ext import commands
 
+from utils import health
 from utils.automations import hooks
 from utils.modules import module_enabled
 from utils.settings import (
@@ -119,8 +120,10 @@ class Starboard(commands.Cog):
                 content=f"{star_emoji} **{star_count}** {source_channel.mention}",
                 embed=self._build_star_embed(message),
             )
-        except (discord.Forbidden, discord.HTTPException) as exc:
+        except discord.HTTPException as exc:
             LOGGER.warning("Could not post to starboard channel %s in guild %s: %s", starboard_channel.id, guild.id, exc)
+            if isinstance(exc, discord.Forbidden):
+                health.refused(self.bot, guild, "starboard", "cant_post", starboard_channel, needs=("send_messages", "embed_links"))
             return
 
         save_starboard_post(self.bot.storage_path, guild.id, message.id, starboard_message.id, star_count)

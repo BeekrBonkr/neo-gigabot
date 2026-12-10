@@ -9,6 +9,7 @@ from typing import Any
 import discord
 from discord.ext import commands
 
+from utils import health
 from utils import ratelimits
 from utils.automations import hooks
 from utils.numbers import is_digits
@@ -470,6 +471,9 @@ class TempVoice(commands.Cog):
             return
         except discord.HTTPException as exc:
             LOGGER.warning("Could not create a temporary voice channel in guild %s: %s", guild.id, exc)
+            if isinstance(exc, discord.Forbidden):
+                health.refused(self.bot, guild, "tempvoice", "cant_create_room", hub.category or hub, needs=("view_channel", "manage_channels", "move_members"),
+                               title="Temporary voice couldn't make a room")
             return
         store.add(self.bot.storage_path, channel.id, guild.id, member.id)
         if not await self._move(member, channel):

@@ -6,6 +6,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from utils import health
 from utils import ratelimits
 from utils.automations import hooks
 from utils.numbers import is_digits
@@ -100,6 +101,8 @@ class Honeypot(commands.Cog):
         reason = f"Posted in the honeypot channel #{getattr(message.channel, 'name', message.channel.id)}"
         try:
             await message.delete()
+        except discord.Forbidden:
+            health.refused(self.bot, guild, "honeypot", "cant_delete", message.channel, needs=("view_channel", "manage_messages"))
         except discord.HTTPException:
             pass
         if guild.me is None or member.top_role >= guild.me.top_role:
@@ -114,6 +117,9 @@ class Honeypot(commands.Cog):
                     await guild.unban(member, reason=reason)
         except discord.HTTPException as exc:
             LOGGER.warning("Honeypot could not remove %s in guild %s: %s", member.id, guild.id, exc)
+            if isinstance(exc, discord.Forbidden):
+                health.refused(self.bot, guild, "honeypot", "cant_kick" if action == "kick" else "cant_ban",
+                               needs=("kick_members",) if action == "kick" else ("ban_members",), title="Honeypot couldn't remove someone")
             return
         LOGGER.info("Honeypot: %s was %s in guild %s", member.id, outcome, guild.id)
         store.record_catch(self.bot.storage_path, guild.id)

@@ -8,6 +8,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+from utils import health
 from utils.numbers import is_digits
 from utils.checks import may_manage_channel, server_permissions
 from utils.automations import hooks
@@ -343,7 +344,9 @@ class Moderation(commands.Cog):
 
         try:
             await channel.send(embed=self.bot.embeds.create(title=title, description=description, color=color, timestamp=True))
-        except (discord.Forbidden, discord.HTTPException):
+        except discord.Forbidden:
+            health.refused(self.bot, guild, "modlog", "cant_post", channel, needs=("send_messages", "embed_links"))
+        except discord.HTTPException:
             pass
 
     async def _maybe_escalate_warning(self, interaction: discord.Interaction, user: discord.Member, warning_count: int) -> None:

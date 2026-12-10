@@ -48,6 +48,8 @@ from utils import tiers
 from utils import votes
 from utils import vote_perks
 from utils import entitlements
+from utils import health
+from utils import health_checks
 from utils import content_filter
 from utils import bot_settings
 from utils import site_access
@@ -433,6 +435,9 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         r.add_post("/v1/guilds/{guild_id}/tags", self.h_tags_action)
         r.add_post("/v1/guilds/{guild_id}/schedules", self.h_schedules_action)
         r.add_post("/v1/guilds/{guild_id}/stickies", self.h_stickies_action)
+        r.add_get("/v1/guilds/{guild_id}/health", self.h_health_get)
+        r.add_post("/v1/guilds/{guild_id}/health", self.h_health_action)
+        r.add_get("/v1/health/summary", self.h_health_summary)
         r.add_post("/v1/guilds/{guild_id}/rolemenus", self.h_rolemenus_action)
         r.add_post("/v1/guilds/{guild_id}/honeypot", self.h_honeypot_action)
         r.add_post("/v1/guilds/{guild_id}/welcome/card", self.h_welcome_card)
@@ -766,6 +771,12 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         # immediately - the change is live for the very next command.
         save_guild_settings(self.storage, int(raw), cleaned)
         log.info("Panel updated settings for guild %s", raw)
+        guild = self.bot.get_guild(int(raw))
+        if guild is not None:
+            try:  # a fix made on the settings page clears its Server health problem right away
+                self._health_scan(guild)
+            except Exception:  # noqa: BLE001 - the save stands either way
+                log.exception("Health scan after a settings save in guild %s", raw)
         return web.json_response({"before": before, "settings": get_guild_settings(self.storage, int(raw))})
 
     @staticmethod
@@ -1165,6 +1176,11 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
         """Every guild the bot shares with this user, with their standing in each."""
         user_id = self._user_id(request)
         guilds = []
+        try:  # the Server health badge on admins' server cards
+            broken = health.broken_counts(self.storage, [g.id for g in self.bot.guilds])
+        except Exception:  # noqa: BLE001 - the cards work without it
+            log.exception("Health counts for the server list")
+            broken = {}
         for guild in self.bot.guilds:
             access = self._member_access(guild, user_id)
             if not access["member"]:
@@ -1185,6 +1201,7 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
                     # The user's own voice channel here, if the bot could be
                     # brought into it right now.
                     "join_channel": getattr(self._join_target(guild, user_id)[0], "name", None),
+                    "health_broken": broken.get(guild.id, 0) if access["admin"] else 0,
                 }
             )
             try:  # the tier badge and streak on the site's server cards (owner, 2026-12-08)
@@ -2844,6 +2861,71 @@ class PanelBridge(FormsRoutes, AutomationRoutes, commands.Cog):
                     pass
             return web.json_response({"ok": True, "detail": f"Removed the sticky in {name}", "before": existing})
         raise BridgeError(400, "Unknown action.")
+
+    # ---------- Server health ----------
+
+    def _health_scan(self, guild: discord.Guild) -> None:
+        findings, covered = health_checks.scan(guild, self.storage)
+        health.replace_scan(self.storage, guild.id, findings, modules=covered)
+
+    def _health_payload(self, guild: discord.Guild) -> dict[str, Any]:
+        settings = get_guild_settings(self.storage, guild.id)
+        problems = health.open_problems(self.storage, guild.id)
+        modules = []
+        for module in [*health_checks.checkable(), health_checks.SERVER]:
+            mine = [p for p in problems if p["module"] == module]
+            modules.append({"key": module, "name": health_checks.module_name(module), "on": health_checks.is_on(settings, module),
+                            "problems": len(mine), "broken": sum(1 for p in mine if p["level"] == "broken")})
+        ignored, fixed = health.ignored_problems(self.storage, guild.id), health.recently_fixed(self.storage, guild.id)
+        for problem in problems + ignored + fixed:
+            problem["module_name"] = health_checks.module_name(problem["module"])
+        return {
+            "problems": problems,
+            "ignored": ignored,
+            "fixed": fixed,
+            "modules": modules,
+            "alerts": settings.get("health_alerts", "off"),
+            "checked_at": int(time.time()),
+        }
+
+    async def h_health_get(self, request: web.Request) -> web.Response:
+        """The Server health page: a fresh scan of every module that is on,
+        plus failures recorded while modules ran."""
+        guild = self._guild(request)
+        self._health_scan(guild)
+        return web.json_response(self._health_payload(guild))
+
+    async def h_health_action(self, request: web.Request) -> web.Response:
+        """Check again, hide or show a problem, or choose daily alerts, as a server admin."""
+        guild = self._guild(request)
+        body = await self._json(request)
+        self._rr_admin(guild, self._user_id(request, str(body.get("user_id", ""))))
+        action = str(body.get("action", ""))
+        if action == "recheck":
+            self._health_scan(guild)
+            return web.json_response({"ok": True, "detail": "Checked again", **self._health_payload(guild)})
+        if action in ("ignore", "unignore"):
+            target = str(body.get("target_id", "0"))
+            if not is_digits(target):
+                raise BridgeError(400, "Invalid problem.")
+            if not health.set_ignored(self.storage, guild.id, str(body.get("module", "")), str(body.get("problem", "")), int(target), action == "ignore"):
+                raise BridgeError(404, "That problem no longer exists.")
+            return web.json_response({"ok": True, "detail": "Hidden" if action == "ignore" else "Shown again"})
+        if action == "alerts":
+            value = str(body.get("value", ""))
+            if value not in ("off", "dm", "modlog"):
+                raise BridgeError(400, "Pick off, dm or modlog.")
+            update_guild_settings(self.storage, guild.id, {"health_alerts": value})
+            return web.json_response({"ok": True, "detail": {"off": "Daily alerts are off", "dm": "Daily alerts go to the server owner",
+                                                             "modlog": "Daily alerts go to the mod log"}[value]})
+        raise BridgeError(400, "Unknown action.")
+
+    async def h_health_summary(self, request: web.Request) -> web.Response:
+        """For the bot owner: Broken problems across servers, and per-server counts."""
+        raw = request.query.get("since", "")
+        summary = health.summary(self.storage, since=int(raw) if is_digits(raw) else None)
+        summary["per_guild"] = health.per_guild_counts(self.storage)
+        return web.json_response(summary)
 
     async def h_rolemenus_action(self, request: web.Request) -> web.Response:
         """Post or delete a role menu, as a server admin. Creating one goes

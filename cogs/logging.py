@@ -7,6 +7,7 @@ from typing import Iterable
 import discord
 from discord.ext import commands, tasks
 
+from utils import health
 from utils.activity_log import prune_all as prune_activity
 from utils.automations import hooks
 from utils.activity_log import record as record_activity
@@ -169,7 +170,9 @@ class Logging(commands.Cog):
 
         try:
             await channel.send(embed=embed)
-        except (discord.Forbidden, discord.HTTPException) as exc:
+        except discord.Forbidden:
+            health.refused(self.bot, guild, "logging", "cant_post", channel, needs=("send_messages", "embed_links"))
+        except discord.HTTPException as exc:
             LOGGER.debug("Failed to send activity log in guild %s: %s", guild.id, exc)
 
     def _embed(

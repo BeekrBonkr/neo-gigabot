@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from utils.command_log import rotate_command_logs
+from utils.health import ensure_table as ensure_health_table
 from utils.playlists import ensure_playlists_table
 from utils.reactionroles import ensure_reaction_roles_table
 from utils.settings import (
@@ -37,6 +38,7 @@ def ensure_storage_layout(storage_path: Path) -> None:
     ensure_reaction_roles_table(storage_path)
     ensure_tempbans_table(storage_path)
     ensure_starboard_table(storage_path)
+    ensure_health_table(storage_path)  # at startup: the problem recorder writes from inside other modules' work
     rotate_command_logs(storage_path)
 
 

@@ -126,6 +126,10 @@ old bot's data (see [Migrating from legacy gigabot](#migrating-from-legacy-gigab
 - **Sticky roles**: restores a returning member's roles (never roles with elevated permissions)
 - **Mod log**: kick/ban/mute/warn actions posted to a channel, filterable per action type,
   with optional DM notices to the actioned member
+- **Troubleshooting**: `/why member|role|bot|command` explains, step by step, why someone, a role or
+  the bot can or can't do something in a channel, or use a command, and gives the fix. `/debug` and
+  the website's Server health tab check every module that is on for missing permissions and deleted
+  channels or roles, list what Discord refused while the bot worked, and can send a daily alert
 
 ### ✨ Community
 - **Reaction roles** (`/reactionrole …`): map emoji on any message to roles, one at a time,

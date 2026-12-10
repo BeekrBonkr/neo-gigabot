@@ -93,6 +93,7 @@ DEFAULT_GUILD_SETTINGS: dict[str, Any] = {
     # Honeypot: a channel nobody should post in. Whoever does is removed.
     "honeypot_channel_id": "",
     "honeypot_action": "ban",
+    "health_alerts": "off",  # Server health: a daily message about new Broken problems (off, dm the owner, modlog)
     "honeypot_exempt_roles": [],
     "honeypot_exempt_users": [],
     # Ban appeals: banned users can answer these questions on the website.
@@ -222,6 +223,7 @@ SETTING_CHOICES: dict[str, tuple[str, ...]] = {
     "automod_crosspost_action": AUTOMOD_ACTIONS,
     "automod_spam_action": AUTOMOD_ACTIONS,
     "honeypot_action": ("ban", "softban", "kick"),
+    "health_alerts": ("off", "dm", "modlog"),
     "welcome_card_background": ("gradient", "image"),
     "welcome_card_gradient": ("horizontal", "vertical", "diagonal", "radial", "solid"),
 }

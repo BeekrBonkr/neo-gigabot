@@ -9,6 +9,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from utils import health
 from utils.automations import hooks
 from utils.cases import add_case
 from utils.durations import format_duration, parse_duration
@@ -132,6 +133,8 @@ class AntiRaid(commands.Cog):
             return
         try:
             await channel.send(embed=self.bot.embeds.warning_embed(title, description))
+        except discord.Forbidden:
+            health.refused(self.bot, guild, "antiraid", "cant_post", channel, needs=("send_messages", "embed_links"))
         except discord.HTTPException:
             pass
 
@@ -146,6 +149,8 @@ class AntiRaid(commands.Cog):
             await member.kick(reason=why)
         except discord.HTTPException as exc:
             LOGGER.warning("Anti-raid could not kick %s in guild %s: %s", member.id, member.guild.id, exc)
+            if isinstance(exc, discord.Forbidden):
+                health.refused(self.bot, member.guild, "antiraid", "cant_kick", needs=("kick_members",), title="Anti-raid couldn't kick someone")
             if told:  # as the moderation commands do (audit F-16): they aren't left believing they were removed (audit 5, F-232)
                 try:
                     await member.send(embed=self.bot.embeds.info_embed(

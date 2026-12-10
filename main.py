@@ -13,6 +13,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from utils import health
 from utils import boot_commit, busy, discord_patches, error_alerts, tier_rules, tiers, usage_counts, user_app
 from cogs.voting import uncredited_notice
 from utils.automations import hooks as automation_hooks
@@ -63,6 +64,7 @@ COGS = [
     "cogs.voting",
     "cogs.premium",
     "cogs.owner",
+    "cogs.why",
     "cogs.panel_bridge",
 ]
 
@@ -448,6 +450,24 @@ class GigaBot(commands.Bot):
             self.logger.warning("The interaction for /%s expired before the bot answered",
                                 getattr(command, "qualified_name", "?"))
             await record_command(self.storage_path, interaction, command, status="EXPIRED", error="interaction expired")
+            return
+
+        if isinstance(original, discord.Forbidden) and interaction.guild is not None:
+            # Discord refused the bot partway through a command: a permission or role problem in this server, not a bug.
+            # Say so, and keep it on the server's health page with the cause.
+            name = getattr(command, "qualified_name", "?")
+            from utils.modules import module_of
+
+            module = module_of(name) or "commands"
+            health.refused(self, interaction.guild, module, "command_refused", interaction.channel, title=f"/{name} was refused by Discord")
+            await record_command(self.storage_path, interaction, command, status="ERROR", error="Forbidden")
+            await self.embeds.error_interaction(
+                interaction,
+                "Missing Permission",
+                "Discord didn't let me finish that: I'm missing a permission here, or a role is above mine. "
+                "An admin can run `/why bot` or `/debug` to see which.",
+                ephemeral=True,
+            )
             return
 
         # Anything else is a genuine bug, not routine control flow - this is the

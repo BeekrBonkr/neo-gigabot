@@ -7,6 +7,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from utils import health
 from utils import stickies as store
 from utils.modules import module_enabled
 
@@ -45,6 +46,9 @@ class Stickies(commands.Cog):
                     message = await channel.send(store.HEADER + sticky["content"], allowed_mentions=NO_MENTIONS)
             except discord.HTTPException as exc:
                 LOGGER.warning("Could not post the sticky in channel %s: %s", channel.id, exc)
+                if isinstance(exc, discord.Forbidden):
+                    health.refused(self.bot, channel.guild, "stickies", "cant_post", channel,
+                                   needs=("send_messages", "embed_links") if sticky["embed"] else ("send_messages",))
                 store.set_last_message(self.bot.storage_path, channel.id, None)
                 return
             store.set_last_message(self.bot.storage_path, channel.id, message.id)

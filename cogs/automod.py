@@ -8,6 +8,7 @@ import aiohttp
 import discord
 from discord.ext import commands, tasks
 
+from utils import health
 from utils.automations import hooks
 from utils.numbers import is_digits
 from utils import automod as rules
@@ -323,8 +324,10 @@ class Automod(commands.Cog):
         try:
             await message.delete()
             deleted = True
+        except discord.Forbidden:  # the warn or mute still applies
+            health.refused(self.bot, guild, "automod", "cant_delete", message.channel, needs=("view_channel", "manage_messages"))
         except discord.HTTPException:
-            pass  # already gone, or the bot can't delete here; the warn or mute still applies
+            pass  # already gone; the warn or mute still applies
         try:
             await message.channel.send(f"{member.mention}, {label} isn't allowed here.", delete_after=NOTICE_SECONDS,
                                        allowed_mentions=discord.AllowedMentions(users=[member]))
@@ -353,6 +356,9 @@ class Automod(commands.Cog):
                 return "delete" if deleted else None
             try:
                 await member.timeout(delta, reason=reason)
+            except discord.Forbidden:
+                health.refused(self.bot, guild, "automod", "cant_timeout", needs=("moderate_members",), title="Automod couldn't time someone out")
+                return "delete" if deleted else None
             except discord.HTTPException:
                 return "delete" if deleted else None
             if moderation is not None:

@@ -74,6 +74,7 @@ SETTINGS_DB_TABLES = (
     "usage_counts",
     "onboarding_sent",
     "activity_log_caps",
+    "guild_problems",
 )
 # In scam.db: what this server's rules flagged and reported.
 SCAM_DB_TABLES = ("scam_flags", "scam_alerts", "scam_post_guilds")

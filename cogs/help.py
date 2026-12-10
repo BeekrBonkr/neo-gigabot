@@ -55,7 +55,7 @@ CATEGORY_DEFS: Final[list[tuple[str, str, str, list[str]]]] = [
         [
             "kick", "ban", "tempban", "unban", "mute", "unmute", "warn", "warnings",
             "purge", "clean", "lockchannel", "unlockchannel", "prune", "role",
-            "nick", "poll", "say", "modhistory", "note", "softban", "slowmode", "lockdown", "verification", "honeypot",
+            "nick", "poll", "say", "modhistory", "note", "softban", "slowmode", "lockdown", "verification", "honeypot", "why", "debug",
         ],
     ),
     ("community", "💬", "Community", ["suggest", "suggestion", "tag", "tags", "form", "automation", "sticky"]),

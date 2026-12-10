@@ -8,6 +8,7 @@ import discord
 from discord.ext import commands
 
 from cogs import antiraid
+from utils import health
 from utils.automations import hooks
 from utils.modules import enabled_in
 from utils.settings import WELCOME_STYLES, get_embed_color_value, get_guild_settings, get_welcome_delete_after, parse_hex_color
@@ -57,7 +58,8 @@ class Welcome(commands.Cog):
     _ALLOWED_MENTIONS = discord.AllowedMentions(users=True, everyone=False, roles=False)
 
     async def _send_to_configured_channels(self, guild: discord.Guild, channel_ids: list, content: str | None, *,
-                                           embed: discord.Embed | None = None, image: bytes | None = None) -> list[discord.Message]:
+                                           embed: discord.Embed | None = None, image: bytes | None = None,
+                                           module: str = "welcome") -> list[discord.Message]:
         """Post in each channel; the messages that went out, in order."""
         sent: list[discord.Message] = []
         # 0 means keep the greeting; anything else auto-deletes it after that
@@ -77,7 +79,10 @@ class Welcome(commands.Cog):
                     kwargs["file"] = discord.File(io.BytesIO(image), filename="welcome.png", description="Welcome card")
                 try:
                     sent.append(await channel.send(content, allowed_mentions=self._ALLOWED_MENTIONS, delete_after=delete_after, **kwargs))
-                except (discord.Forbidden, discord.HTTPException):
+                except discord.Forbidden:
+                    health.refused(self.bot, guild, module, "cant_post", channel,
+                                   needs=("send_messages", "embed_links", "attach_files") if image is not None else ("send_messages", "embed_links"))
+                except discord.HTTPException:
                     pass
         return sent
 
@@ -183,7 +188,7 @@ class Welcome(commands.Cog):
             return
         if not await hooks.gate(self.bot, member.guild, "leave", member=member):  # the server's own conditions (module nodes)
             return
-        sent = await self._send_to_configured_channels(member.guild, channel_ids, _substitute(message, member))
+        sent = await self._send_to_configured_channels(member.guild, channel_ids, _substitute(message, member), module="leave")
         if sent:
             first = sent[0]
             hooks.after(self.bot, member.guild, "leave", member=member, channel=getattr(first, "channel", None), message=first)

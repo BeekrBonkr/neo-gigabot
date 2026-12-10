@@ -30,6 +30,7 @@
   "coinflip": "/coinflip",
   "cursed": "/cursed",
   "cute": "/cute",
+  "debug": "/debug module:welcome",
   "divorce": "/divorce user:@Avery",
   "edit border": "/edit border color:#5865F2 thickness:8 rounding:20 attachment:screenshot.png",
   "edit circle": "/edit circle user:@Alex",
@@ -236,5 +237,9 @@
   "wave": "/wave user:@Alex",
   "weather": "/weather city:Lisbon",
   "whatsnew": "/whatsnew",
+  "why bot": "/why bot channel:#welcome",
+  "why command": "/why command command:play member:@Sam",
+  "why member": "/why member member:@Sam channel:#general action:send",
+  "why role": "/why role role:@Members channel:#rules",
   "wiki": "/wiki query:Northern lights"
 }
