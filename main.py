@@ -65,6 +65,7 @@ COGS = [
     "cogs.premium",
     "cogs.owner",
     "cogs.why",
+    "cogs.typed_commands",
     "cogs.panel_bridge",
 ]
 
